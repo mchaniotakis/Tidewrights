@@ -446,7 +446,7 @@ html.calm *, html.calm *::before, html.calm *::after { animation-duration: .01ms
 /* phones and tablets pinch to zoom, so only the "fit" button is needed */
 @media (pointer: coarse) { #zoom button[data-zoom="in"], #zoom button[data-zoom="out"] { display: none; } }
 
-/* ---------------------------------------------------------- info card, recap, payouts */
+/* ---------------------------------------------------------- info card, payouts */
 #info { border-color: var(--line); gap: 8px; padding: 10px 12px; }
 .info-head { display: flex; align-items: center; gap: 9px; font-weight: 750; }
 .info-head > span { flex: 1; min-width: 0; }

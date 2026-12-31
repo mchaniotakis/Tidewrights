@@ -183,7 +183,7 @@ function freshUi() {
     hideOver: false,
     lastLogN: 0, diceKey: '', lastDice: null, freshRoll: false,
     prevHand: null, handDelta: {}, known: null, fresh: new Set(),
-    info: null, recap: null, snap: null, recent: new Map(), fogMove: null,
+    info: null, recent: new Map(), fogMove: null,
     counterFor: null, cGive: {}, cWant: {}, quietKey: '', quietSince: Date.now(),
   };
 }
@@ -632,12 +632,6 @@ function noticeChanges(prev, g) {
   for (const k of ui.fresh) if (k[0] !== 'f') ui.recent.set(k, now);
   if (prev && prev.fog !== g.fog) ui.fogMove = { from: prev.fog, at: now };
 
-  // "While you were away": remember the table when my turn ends, compare when it returns.
-  const wasMine = !!prev && prev.phase === 'play' && prev.turn.player === prev.you;
-  const isMine = me >= 0 && g.phase === 'play' && g.turn.player === me;
-  if (wasMine && !isMine && me >= 0) { ui.snap = snapshot(g); ui.recap = null; }
-  if (!wasMine && isMine && ui.snap) { ui.recap = recapOf(ui.snap, g); ui.snap = null; }
-  if (ui.recap && !(isMine && g.turn.step === 'roll')) ui.recap = null;
   if (ui.freshRoll) announceRoll(g);
 }
 
@@ -756,7 +750,7 @@ function cancelPlacement() {
   renderPanel();
 }
 
-// ------------------------------------------------------------------ roll payouts, recap and tap-for-info
+// ------------------------------------------------------------------ roll payouts and tap-for-info
 
 // Who gets what from the roll that just happened (the same sum the server did).
 function rollGains(g) {
@@ -827,38 +821,6 @@ function playRollFx() {
   }
 }
 
-function snapshot(g) {
-  const per = g.players.map((p) => ({ hut: 0, keep: 0, walkway: 0, renown: p.renown }));
-  for (const b of Object.values(g.buildings)) per[b.owner][b.kind]++;
-  for (const o of Object.values(g.walkways)) per[o].walkway++;
-  return { per, titles: { ...g.titles }, fog: g.fog, hand: { ...g.players[g.you].hand } };
-}
-// What changed between the end of my last turn and now.
-function recapOf(old, g) {
-  const now = snapshot(g);
-  const me = g.you;
-  const titles = [['wayfinder', 'Wayfinder'], ['fogwarden', 'Fogwarden']];
-  const lines = [];
-  g.players.forEach((p, i) => {
-    if (i === me || !old.per[i]) return;
-    const a = old.per[i], c = now.per[i];
-    const keeps = c.keep - a.keep, huts = c.hut - a.hut + keeps, ways = c.walkway - a.walkway;
-    const parts = [];
-    if (huts > 0) parts.push(huts === 1 ? `built a ${rules.terms.hut}` : 'built ' + huts + ` ${rules.terms.huts}`);
-    if (keeps > 0) parts.push(keeps === 1 ? `raised a ${rules.terms.keep}` : 'raised ' + keeps + ` ${rules.terms.keeps}`);
-    if (ways > 0) parts.push(ways === 1 ? `built a ${rules.terms.walkway}` : 'built ' + ways + ` ${rules.terms.walkways}`);
-    for (const [key, label] of titles) if (now.titles[key] === i && old.titles[key] !== i) parts.push('became the ' + label);
-    if (parts.length) lines.push({ i, text: listText(parts) });
-  });
-  const lost = titles.filter(([key]) => old.titles[key] === me && now.titles[key] !== me).map((t) => t[1]);
-  const delta = {};
-  for (const r of rules.resources) if (now.hand[r] !== old.hand[r]) delta[r] = now.hand[r] - old.hand[r];
-  const fogMoved = now.fog !== old.fog;
-  const fogOnMe = fogMoved && !!S.board && S.board.hexes[g.fog].verts.some((v) => g.buildings[v] && g.buildings[v].owner === me);
-  if (!lines.length && !lost.length && !Object.keys(delta).length && !fogMoved) return null;
-  return { lines, lost, delta, fogMoved, fogOnMe };
-}
-
 function tapInfo(type, id) {
   const pl = placement();
   if (pl && pl.kind === 'fog') return;
@@ -868,8 +830,7 @@ function tapInfo(type, id) {
   renderPieces();
 }
 function closeInfo() {
-  if (S.ui.info) S.ui.info = null;
-  else S.ui.recap = null;
+  S.ui.info = null;
   renderInfo();
   renderPieces();
 }
@@ -907,25 +868,13 @@ function infoContent(g, inf) {
     h('div', { text: bd.kind === 'keep' ? 'Worth 2 renown. Gathers 2 from each tile around it and stores 1 extra card through the fog.' : 'Worth 1 renown. Gathers 1 from each tile around it.' }),
     market && h('div', { text: 'Sits on a market corner: ' + (market === 'any' ? '3 of a kind for 1.' : '2 ' + market + ' for 1.') }))];
 }
-function recapContent(g, rc) {
-  return [
-    h('div', { class: 'info-head' }, h('span', { text: 'While you were away' }), h('button', { class: 'x-btn', 'aria-label': 'Close', text: '\u00D7', onclick: closeInfo })),
-    h('div', { class: 'info-lines' },
-      rc.lines.map((l) => h('div', { class: 'logline' }, h('span', { class: 'dot', style: 'background:' + colorOf(g.players[l.i]) }), h('span', { text: g.players[l.i].name + ' ' + l.text + '.' }))),
-      rc.fogMoved && h('div', { class: rc.fogOnMe ? 'warn' : null, text: rc.fogOnMe ? 'The fog moved onto one of your tiles.' : 'The fog moved.' }),
-      rc.lost.length > 0 && h('div', { class: 'warn', text: 'You lost the ' + listText(rc.lost) + ' title.' }),
-      Object.keys(rc.delta).length > 0 && h('div', { class: 'bundle', style: 'justify-content:flex-start;align-items:center' }, h('span', { text: 'Your cards:' }),
-        rules.resources.filter((r) => rc.delta[r]).map((r) => h('span', { class: 'qty' }, ic(r), (rc.delta[r] > 0 ? '+' : '\u2212') + Math.abs(rc.delta[r]))))),
-  ];
-}
-// The small card at the bottom of the map: info about something tapped, or the recap.
+// The small card at the bottom of the map: info about something tapped.
 function renderInfo() {
   const box = $('#info');
   const g = S.game;
   let content = null;
   if (g && $('#offer').hidden) {
     if (S.ui.info) content = infoContent(g, S.ui.info);
-    else if (S.ui.recap) content = recapContent(g, S.ui.recap);
   }
   box.textContent = '';
   box.hidden = !content;
