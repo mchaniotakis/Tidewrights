@@ -4,8 +4,9 @@
 // applyAction(); viewFor() produces what a given player is allowed to see.
 
 const { generateBoard, shuffle } = require('./board');
-const modes = require('../public/modes');
-const rulesFor = (state) => modes.get(state.options.mode);
+const styles = require('../public/styles');
+// Saves from before teams existed kept the style under "mode".
+const rulesFor = (state) => styles.get(state.options.style || state.options.mode);
 
 const PIECES = { walkway: 16, hut: 5, keep: 4 };
 const STOREHOUSE = 8; // cards that survive a fog roll (+1 per keep)
@@ -38,6 +39,18 @@ function log(state, who, text, priv) {
 
 const nm = (state, i) => state.players[i].name;
 
+// ---------------------------------------------------------------- teams
+
+// In a team game every player carries a team number; in a free-for-all nobody does.
+const teamOf = (state, pi) => (state.players[pi] && isInt(state.players[pi].team) ? state.players[pi].team : null);
+const teamsOn = (state) => teamOf(state, 0) !== null;
+const allied = (state, a, b) => a === b || (teamOf(state, a) !== null && teamOf(state, a) === teamOf(state, b));
+const mates = (state, pi) => state.players.map((_, i) => i).filter((i) => i !== pi && allied(state, pi, i));
+const side = (state, pi) => state.players.map((_, i) => i).filter((i) => allied(state, pi, i));
+const teamName = (state, pi) => styles.teams[teamOf(state, pi)].name;
+// The renown a game is played to: each player's own, or a team's two scores together.
+const goal = (state) => (teamsOn(state) ? state.options.teamTarget : state.options.target);
+
 // ---------------------------------------------------------------- creation
 
 function buildDeck(nPlayers, rng) {
@@ -52,8 +65,28 @@ function buildDeck(nPlayers, rng) {
 
 function normalizeOptions(o = {}) {
   const target = isInt(o.target) ? Math.max(6, Math.min(15, o.target)) : 10;
+  const teamTarget = isInt(o.teamTarget) ? Math.max(10, Math.min(24, o.teamTarget)) : 16;
   const mapSize = ['small', 'auto', 'large'].includes(o.mapSize) ? o.mapSize : 'auto';
-  return { mode: modes.get(o.mode).id, target, mapSize, fairWinds: o.fairWinds !== false };
+  // Tables saved before teams existed kept the style under "mode".
+  const style = styles.get(o.style !== undefined ? o.style : o.mode).id;
+  return { style, mode: styles.mode(o.mode).id, target, teamTarget, mapSize, fairWinds: o.fairWinds !== false };
+}
+
+// Who sits where. A free-for-all is shuffled; in a team game the teams take
+// turns, so nobody plays straight after their own teammate.
+function seating(defs, mode, rng) {
+  const all = defs.map((_, i) => i);
+  if (!mode.teams) return { order: shuffle(all, rng), teamAt: () => null };
+  if (defs.length !== mode.teams * 2) fail(mode.name + ' needs exactly ' + mode.teams * 2 + ' players.');
+  const valid = (t) => isInt(t) && t >= 0 && t < mode.teams;
+  const picked = defs.every((d) => valid(d.team));
+  const teamAt = (i) => (picked ? defs[i].team : i % mode.teams);
+  const groups = Array.from({ length: mode.teams }, () => []);
+  for (const i of all) groups[teamAt(i)].push(i);
+  if (groups.some((g) => g.length !== 2)) fail('Every team needs exactly 2 players.');
+  const first = shuffle(groups.map((_, t) => t), rng);
+  for (const g of groups) shuffle(g, rng);
+  return { order: [0, 1].flatMap((k) => first.map((t) => groups[t][k])), teamAt };
 }
 
 function createGame(defs, options, rng = Math.random) {
@@ -63,14 +96,15 @@ function createGame(defs, options, rng = Math.random) {
   let tiles = TILES_BY_PLAYERS[n];
   if (opts.mapSize === 'small') tiles -= 3;
   if (opts.mapSize === 'large') tiles += 4;
-  const { board, fog } = generateBoard(tiles, rng, opts.mode);
-  const order = shuffle(defs.map((_, i) => i), rng);
+  const { board, fog } = generateBoard(tiles, rng, opts.style);
+  const { order, teamAt } = seating(defs, styles.mode(opts.mode), rng);
   const players = order.map((i) => ({
     id: defs[i].id,
     name: defs[i].name,
     color: defs[i].color,
     bot: !!defs[i].bot,
-    hand: emptyHand(modes.get(opts.mode)),
+    team: teamAt(i),
+    hand: emptyHand(styles.get(opts.style)),
     lore: [],
     scouts: 0,
     pieces: { ...PIECES },
@@ -99,6 +133,12 @@ function createGame(defs, options, rng = Math.random) {
     winner: null,
   };
   log(state, null, 'A new archipelago rises from the tide. ' + players.map((p) => p.name).join(', ') + ' set sail.');
+  if (teamsOn(state)) {
+    const sides = [];
+    players.forEach((p, i) => { if (!sides.some((x) => allied(state, x, i))) sides.push(i); });
+    log(state, null, sides.map((i) => teamName(state, i) + ' (' + side(state, i).map((m) => nm(state, m)).join(' and ') + ')').join(' against ') +
+      '. First team to ' + goal(state) + ' renown together wins.');
+  }
   log(state, queue[0], nm(state, queue[0]) + ` places the first ${rulesFor(state).terms.hut}.`);
   return state;
 }
@@ -129,6 +169,11 @@ function score(state, pi, includeHidden) {
   if (state.titles.fogwarden === pi) s += 2;
   if (includeHidden) s += state.players[pi].lore.filter((c) => c.type === 'heirloom').length;
   return s;
+}
+
+// What counts towards winning: a player's own renown, or their whole team's.
+function standing(state, pi, includeHidden) {
+  return side(state, pi).reduce((sum, i) => sum + score(state, i, includeHidden), 0);
 }
 
 function storehouseCap(state, pi) {
@@ -164,10 +209,8 @@ function canPlaceWalkway(state, pi, e) {
   if (!edge || state.walkways[e] !== undefined) return false;
   for (const v of [edge.a, edge.b]) {
     const b = state.buildings[v];
-    if (b) {
-      if (b.owner === pi) return true;
-      continue; // an opponent's building blocks passage through this corner
-    }
+    if (b && b.owner === pi) return true;
+    if (b && !allied(state, pi, b.owner)) continue; // an opponent's building blocks passage through this corner
     if (state.board.vertices[v].edges.some((x) => x !== e && state.walkways[x] === pi)) return true;
   }
   return false;
@@ -217,7 +260,8 @@ function hints(state, pi) {
   return h;
 }
 
-// Longest unbroken chain of one player's walkways. Opponent buildings cut it.
+// Longest unbroken chain of one player's walkways. Opponent buildings cut it;
+// a teammate's do not.
 function longestChain(state, pi) {
   const { vertices, edges } = state.board;
   const mine = Object.keys(state.walkways).filter((e) => state.walkways[e] === pi).map(Number);
@@ -227,7 +271,7 @@ function longestChain(state, pi) {
   const walk = (v, len) => {
     if (len > best) best = len;
     const b = state.buildings[v];
-    if (len > 0 && b && b.owner !== pi) return;
+    if (len > 0 && b && !allied(state, pi, b.owner)) return;
     for (const e of vertices[v].edges) {
       if (state.walkways[e] !== pi || used.has(e)) continue;
       used.add(e);
@@ -272,11 +316,13 @@ function updateFogwarden(state, pi) {
 function checkWin(state) {
   if (state.phase !== 'play') return;
   const pi = state.turn.player;
-  if (score(state, pi, true) >= state.options.target) {
+  const total = standing(state, pi, true);
+  if (total >= goal(state)) {
     state.phase = 'over';
     state.winner = pi;
     state.trade = null;
-    log(state, pi, nm(state, pi) + ' reaches ' + score(state, pi, true) + ' renown and wins the game!');
+    if (teamsOn(state)) log(state, pi, teamName(state, pi) + ' (' + side(state, pi).map((i) => nm(state, i)).join(' and ') + ') reach ' + total + ' renown together and win the game!');
+    else log(state, pi, nm(state, pi) + ' reaches ' + total + ' renown and wins the game!');
   }
 }
 
@@ -465,7 +511,7 @@ const ACTIONS = {
     const targets = [];
     for (const v of hex.verts) {
       const b = state.buildings[v];
-      if (b && b.owner !== pi && !targets.includes(b.owner) && handSize(state.players[b.owner].hand) > 0) targets.push(b.owner);
+      if (b && !allied(state, pi, b.owner) && !targets.includes(b.owner) && handSize(state.players[b.owner].hand) > 0) targets.push(b.owner);
     }
     if (targets.length === 0) return finishFog(state);
     if (targets.length === 1) {
@@ -581,7 +627,7 @@ const ACTIONS = {
       t.lorePlayed = true;
       let total = 0;
       state.players.forEach((o, i) => {
-        if (i === pi) return;
+        if (allied(state, pi, i)) return; // a toll is never charged to your own side
         const n = Math.min(2, o.hand[a.res]);
         o.hand[a.res] -= n;
         p.hand[a.res] += n;
@@ -693,6 +739,23 @@ const ACTIONS = {
     state.trade = null;
   },
 
+  // Team games: hand cards straight to your teammate, nothing asked in return.
+  give(state, pi, a) {
+    requireTurn(state, pi, ['main']);
+    if (!teamsOn(state)) fail('There are no teams in this game.');
+    if (!isInt(a.to) || a.to === pi || !state.players[a.to] || !allied(state, pi, a.to)) fail('You can only give cards to your teammate.');
+    const cards = sanitizeCards(state, a.cards);
+    if (!handSize(cards)) fail('Pick at least one card to give.');
+    const me = state.players[pi];
+    const them = state.players[a.to];
+    if (!canAfford(me.hand, cards)) fail('You do not have those cards.');
+    for (const r of rulesFor(state).resources) {
+      me.hand[r] -= cards[r];
+      them.hand[r] += cards[r];
+    }
+    log(state, pi, nm(state, pi) + ' gives ' + fmtCards(cards) + ' to ' + them.name + '.');
+  },
+
   endTurn(state, pi) {
     requireTurn(state, pi, ['main']);
     newTurn(state, (pi + 1) % state.players.length);
@@ -714,23 +777,33 @@ function applyAction(state, pi, action, rng = Math.random) {
 // What player `pi` may see (-1 for a spectator). The static board is sent separately.
 function viewFor(state, pi) {
   const over = state.phase === 'over';
+  const teams = teamsOn(state);
+  const seated = isInt(pi) && pi >= 0 && !!state.players[pi];
+  // Teammates play with open hands: each sees the other's cards and secrets.
+  const open = (i) => over || (seated && allied(state, pi, i));
   const rates = {};
   if (pi >= 0) for (const r of rulesFor(state).resources) rates[r] = bankRate(state, pi, r);
   return {
     id: state.id,
     phase: state.phase,
-    options: state.options,
+    options: { ...state.options, style: rulesFor(state).id, mode: teams ? state.options.mode : 'ffa' },
+    goal: goal(state),
+    teams: !teams ? null : styles.teams.slice(0, styles.mode(state.options.mode).teams).map((t, k) => {
+      const members = state.players.map((_, i) => i).filter((i) => teamOf(state, i) === k);
+      return { name: t.name, members, renown: members.reduce((sum, i) => sum + score(state, i, open(i)), 0) };
+    }),
     you: pi,
     fog: state.fog,
     buildings: state.buildings,
     walkways: state.walkways,
     players: state.players.map((p, i) => {
-      const mine = i === pi || over;
+      const mine = open(i);
       return {
         name: p.name,
         color: p.color,
         bot: p.bot,
         id: p.id,
+        team: teamOf(state, i),
         cards: handSize(p.hand),
         loreCount: p.lore.length,
         scouts: p.scouts,
@@ -754,6 +827,7 @@ function viewFor(state, pi) {
       return { n: e.n, who: e.who, text: personal ? e.priv[pi] : e.text, personal };
     }),
     winner: state.winner,
+    winners: state.winner === null ? [] : side(state, state.winner),
     hints: hints(state, pi),
     rates,
     costs: rulesFor(state).costs,
@@ -763,6 +837,7 @@ function viewFor(state, pi) {
 module.exports = {
   rulesFor, PIECES, LORE_TYPES, GameError,
   createGame, applyAction, viewFor, normalizeOptions,
+  teamOf, teamsOn, allied, mates, goal, standing,
   currentPlayer, actors, score, hints, handSize, canAfford, bankRate, storehouseCap,
   canPlaceHut, canPlaceWalkway, legalHuts, legalWalkways, setupWalkways, ownHuts, longestChain,
 };

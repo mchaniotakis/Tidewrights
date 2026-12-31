@@ -17,12 +17,39 @@ beyond Node.js.
 
 A server can hold many tables at once; each one is separate.
 
-## Game modes
+## Modes
 
-The host chooses **Game mode** in the lobby before starting. **Tidewrights**
-keeps the original setup and is the default for new tables and older saves.
-**Classic** changes the resources, building names and costs. Both modes use
-the same island generator, fog, card effects, titles and renown rules.
+The host chooses the **Mode** in the lobby before starting: who plays against
+whom.
+
+- **Free for all** (the default) - everyone for themselves, 2 to 6 players.
+- **2v2** - two teams of two, exactly 4 players.
+- **2v2v2** - three teams of two, exactly 6 players.
+
+In a team game:
+
+- A seat's colour is its team: red and orange are the Embers, blue and violet
+  the Tides, white and black the Gulls. In the lobby, tap **Sit here** on an
+  empty place, or **Swap** to change places with a bot. The host can swap with
+  anyone and can **Shuffle teams**.
+- The teams take turns, so nobody plays straight after their own teammate.
+- A team's renown is added together. The first team to reach the **team
+  renown to win** (16 unless the host changes it) on one of its own turns wins.
+- Teammates see each other's cards, and on your turn you can hand your
+  teammate cards for nothing (Trade, then Teammate).
+- The fog never raids your teammate and a Toll is never charged to them.
+- A teammate's buildings do not block your walkways or cut your chain. You
+  still build only from your own network.
+- Bots play for their team: they leave their teammate alone, accept their
+  offers when they can spare the cards, and pass on cards they have no use for.
+
+## Styles
+
+The host also chooses the **Style**: what the game looks and sounds like.
+**Tidewrights** keeps the original setup and is the default for new tables and
+older saves. **Classic** changes the resources, building names and costs. Both
+styles use the same island generator, fog, card effects, titles and renown
+rules, and both can be played in any mode.
 
 | Tidewrights | Cost | Classic | Cost |
 | --- | --- | --- | --- |
@@ -139,7 +166,8 @@ only. The server limits how many tables and requests one visitor can make.
 - `game/board.js` - random island generator and hex geometry
 - `game/engine.js` - all the rules
 - `game/bot.js` - the computer players
-- `public/modes.js` - resources, terrain, names and costs shared by the game and browser
+- `public/styles.js` - the styles (resources, terrain, names and costs), the modes
+  and the teams, shared by the game and the browser
 - `public/` - the page players see (`index.html`, `style.css`, `client.js`,
   `qr.js` for the invite QR code, and `dice3d.js` for the 3D dice)
 - `public/vendor/` - three.js and cannon-es (both MIT), copied in as files so

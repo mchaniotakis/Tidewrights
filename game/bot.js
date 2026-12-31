@@ -2,6 +2,8 @@
 // Tidewrights - a simple computer player. It is not a strategist, but it plays
 // legal, sensible turns: good enough to fill a seat or cover for a friend who
 // dropped out. It never proposes trades and only accepts ones that help it.
+// In a team game it leaves its teammate alone, says yes to their offers when it
+// can spare the cards, and passes on cards it has no use for.
 
 const E = require('./engine');
 
@@ -47,7 +49,7 @@ function walkwayValue(state, pi, e) {
       const next = [];
       for (const v of frontier) {
         const b = state.buildings[v];
-        if (b && b.owner !== pi) continue;
+        if (b && !E.allied(state, pi, b.owner)) continue;
         if (siteFree(state, v) && !vertices[v].edges.some((x) => state.walkways[x] === pi)) {
           value = Math.max(value, vertexValue(state, v) / (depth + 1));
         }
@@ -157,7 +159,25 @@ function mainAction(state, pi, rng) {
       return { type: 'bankTrade', give: best(give, (r) => hand[r] - (cost[r] || 0) - E.bankRate(state, pi, r), rng), want: target };
     }
   }
-  return { type: 'endTurn' };
+  return giftAction(state, pi, cost) || { type: 'endTurn' };
+}
+
+// Team games: cards this bot is not saving for go to a teammate who is short of them.
+function giftAction(state, pi, keep) {
+  const { costs, resources } = E.rulesFor(state);
+  const hand = state.players[pi].hand;
+  for (const mate of E.mates(state, pi)) {
+    const theirs = state.players[mate].hand;
+    const sites = { huts: E.legalHuts(state, mate, false), walkways: E.legalWalkways(state, mate), keeps: E.ownHuts(state, mate) };
+    const need = missing(theirs, costs[goalOf(state, mate, sites)]);
+    const cards = {};
+    for (const r of resources) {
+      const n = Math.min(need[r] || 0, hand[r] - (keep[r] || 0));
+      if (n > 0) cards[r] = n;
+    }
+    if (Object.keys(cards).length) return { type: 'give', to: mate, cards };
+  }
+  return null;
 }
 
 function discardAction(state, pi) {
@@ -175,7 +195,7 @@ function discardAction(state, pi) {
 }
 
 function fogAction(state, pi, rng) {
-  const target = state.options.target;
+  const target = E.goal(state);
   const hexes = state.board.hexes.filter((h) => h.id !== state.fog);
   const value = (h) => {
     let s = 0;
@@ -183,7 +203,8 @@ function fogAction(state, pi, rng) {
       const b = state.buildings[v];
       if (!b) continue;
       if (b.owner === pi) { s -= 50; continue; }
-      s += pip(h.number) * (b.kind === 'keep' ? 2 : 1) * (1 + E.score(state, b.owner, false) / target);
+      if (E.allied(state, pi, b.owner)) { s -= 30; continue; }
+      s += pip(h.number) * (b.kind === 'keep' ? 2 : 1) * (1 + E.standing(state, b.owner, false) / target);
       if (E.handSize(state.players[b.owner].hand) > 0) s += 1;
     }
     return s;
@@ -197,15 +218,17 @@ function respondAction(state, pi) {
   const p = state.players[pi];
   const decline = { type: 'respondTrade', id: tr.id, accept: false };
   if (!E.canAfford(p.hand, tr.want)) return decline;
-  // Do not feed a player who is about to win.
-  if (E.score(state, tr.from, false) >= state.options.target - 2) return decline;
+  const mate = E.allied(state, pi, tr.from);
+  // Do not feed a player (or a team) who is about to win.
+  if (!mate && E.standing(state, tr.from, false) >= E.goal(state) - 2) return decline;
   const fakeHints = { huts: E.legalHuts(state, pi, false), walkways: E.legalWalkways(state, pi), keeps: E.ownHuts(state, pi) };
   const cost = costs[goalOf(state, pi, fakeHints)];
   // tr.want is what the bot gives away, tr.give is what it receives.
   const dipsIntoNeeds = resources.some((r) => tr.want[r] > 0 && p.hand[r] - tr.want[r] < (cost[r] || 0));
   const helps = resources.some((r) => tr.give[r] > 0 && p.hand[r] < (cost[r] || 0));
   const fair = E.handSize(tr.give) >= E.handSize(tr.want);
-  return { type: 'respondTrade', id: tr.id, accept: !dipsIntoNeeds && helps && fair };
+  // A teammate gets whatever the bot is not saving for, fair swap or not.
+  return { type: 'respondTrade', id: tr.id, accept: !dipsIntoNeeds && (mate || (helps && fair)) };
 }
 
 // The next thing some bot should do, as { pi, action }, or null if no bot is due.
@@ -253,7 +276,7 @@ function nextBotAction(state, rng = Math.random) {
     case 'roll': return { pi, action: { type: 'roll' } };
     case 'fog': return { pi, action: fogAction(state, pi, rng) };
     case 'raid': {
-      const target = best(t.raidTargets, (o) => E.score(state, o, false) * 10 + E.handSize(state.players[o].hand), rng);
+      const target = best(t.raidTargets, (o) => E.standing(state, o, false) * 10 + E.handSize(state.players[o].hand), rng);
       return { pi, action: { type: 'raid', target } };
     }
     case 'boon': return { pi, action: { type: 'boon', res: mostMissing(state, pi, rng) } };

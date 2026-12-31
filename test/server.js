@@ -10,6 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const styles = require('../public/styles');
 
 const ROOT = path.join(__dirname, '..');
 const PORT = 20000 + Math.floor(Math.random() * 20000);
@@ -93,17 +94,22 @@ function stream(code, token, rev) {
   return s;
 }
 
-const A = 'tokenAAAAAAAAAAAA', B = 'tokenBBBBBBBBBBBB', C = 'tokenCCCCCCCCCCCC';
+const A = 'tokenAAAAAAAAAAAA', B = 'tokenBBBBBBBBBBBB', C = 'tokenCCCCCCCCCCCC', D = 'tokenDDDDDDDDDDDD';
 
 async function main() {
   // ---- an old single-table save is picked up and given a code
   fs.writeFileSync(path.join(DIR, 'save.json'), JSON.stringify({
-    seats: [{ id: 's1', token: A, name: 'Old Hand', color: 'red', bot: false }], options: { target: 8 }, game: null, seq: 1,
+    seats: [{ id: 's1', token: A, name: 'Old Hand', color: 'red', bot: false }], options: { target: 8, mode: 'classic' }, game: null, seq: 1,
   }));
   await start({ TIDEWRIGHTS_SECRET: 'first-secret' });
   let r = await api({ type: 'mine', token: A });
   ok(r.ok && r.tables.length === 1 && r.tables[0].you === 'Old Hand' && /^[A-Z2-9]{6}$/.test(r.tables[0].code), 'an old save becomes a table with a code');
   ok((await api({ type: 'mine', token: B })).tables.length === 0, 'other people do not see that table as theirs');
+  const old = stream(r.tables[0].code, A);
+  await old.wait((s) => s.state, 'the old table is served');
+  ok(old.state.options.style === 'classic' && old.state.options.mode === 'ffa' && old.state.options.target === 8, 'what old saves called the mode is now the style');
+  old.close();
+  ok((await fetch(BASE + '/styles.js')).ok, 'the shared styles and modes are served');
 
   // ---- pages and headers
   const page = await fetch(BASE + '/?t=ABCDEF');
@@ -147,11 +153,13 @@ async function main() {
   ok((await api({ type: 'join', token: B, t: code, name: 'Ben' })).ok, 'Ben joins');
   await a.wait((s) => s.state.seats.length === 2 && s.state.seats.every((x) => x.connected), 'both are seated and connected');
   ok(a.state.you === 's1' && a.state.hostId === 's1' && b.state.you === 's2', 'each stream knows its own seat; the first is host');
-  ok(a.state.options.mode === 'tidewrights', 'new tables use Tidewrights');
-  const classic = { type: 'options', t: code, options: { mode: 'classic' } };
-  ok(!(await api({ ...classic, token: B })).ok, 'only the host can pick the mode');
+  ok(a.state.options.style === 'tidewrights' && a.state.options.mode === 'ffa', 'new tables are a Tidewrights free-for-all');
+  const classic = { type: 'options', t: code, options: { style: 'classic' } };
+  ok(!(await api({ ...classic, token: B })).ok, 'only the host can pick the style');
   ok((await api({ ...classic, token: A })).ok, 'the host selects Classic');
-  await b.wait((s) => s.state.options.mode === 'classic', 'everyone sees the mode change');
+  await b.wait((s) => s.state.options.style === 'classic', 'everyone sees the style change');
+  ok(b.state.options.mode === 'ffa', 'changing the style leaves the mode alone');
+  ok(!(await api({ type: 'shuffleTeams', token: A, t: code })).ok, 'there are no teams to shuffle in a free-for-all');
   ok((await api({ type: 'join', token: C, t: other, name: 'Cy' })).ok, 'the other table is separate');
   await sleep(100);
   ok(a.state.seats.length === 2, 'joining another table does not touch this one');
@@ -177,12 +185,62 @@ async function main() {
   await b2.wait((s) => s.state && s.state.you === 's2', 'and gets the same seat');
   ok(a.state.seats.filter((x) => !x.bot).length === 2, 'no duplicate seat was made');
 
+  // ---- team games: a seat's colour is its team
+  const T = (body) => api({ t: other, ...body });
+  const c = stream(other, C);
+  await c.wait((s) => s.state && s.state.seats.length === 1, 'Cy sees the other table');
+  const colorsOf = (s) => s.state.seats.map((x) => x.color).sort().join();
+  const sides = (s) => s.state.seats.reduce((n, x) => { const t = styles.teamOfColor(x.color); n[t] = (n[t] || 0) + 1; return n; }, {});
+  ok((await T({ type: 'options', token: C, options: { mode: '2v2' } })).ok, 'the host picks 2v2');
+  await c.wait((s) => s.state.options.mode === '2v2', 'the table is in 2v2');
+  ok(c.state.options.style === 'tidewrights' && c.state.options.teamTarget === 16, 'the style is untouched and teams play to 16');
+  ok(!(await T({ type: 'color', token: C, color: 'white' })).ok, 'a third team\'s colours are not in play in 2v2');
+  ok(!(await T({ type: 'start', token: C })).ok, 'a team game does not start with a seat empty');
+  for (let i = 0; i < 3; i++) ok((await T({ type: 'addBot', token: C })).ok, 'a bot fills a seat');
+  await c.wait((s) => s.state.seats.length === 4, 'four are seated');
+  ok(colorsOf(c) === 'blue,orange,red,violet' && sides(c)[0] === 2 && sides(c)[1] === 2, 'newcomers are spread over two teams of two');
+  ok(!(await T({ type: 'addBot', token: C })).ok, 'a 2v2 table is full at four');
+  r = await T({ type: 'join', token: D, name: 'Dee' });
+  ok(!r.ok && /full/.test(r.error), 'and a fifth player cannot join it');
+  const cy = () => c.state.seats.find((x) => x.id === c.state.you);
+  const was = cy().color;
+  const rival = c.state.seats.find((x) => x.bot && styles.teamOfColor(x.color) !== styles.teamOfColor(was));
+  ok((await T({ type: 'color', token: C, color: rival.color })).ok, 'taking a bot\'s colour swaps places with it');
+  await c.wait((s) => cy().color === rival.color && s.state.seats.find((x) => x.id === rival.id).color === was, 'the two changed sides');
+  ok(sides(c)[0] === 2 && sides(c)[1] === 2, 'the teams are still even');
+  ok((await T({ type: 'shuffleTeams', token: C })).ok, 'the host shuffles the teams');
+  await sleep(100);
+  ok(colorsOf(c) === 'blue,orange,red,violet', 'shuffling keeps two teams of two');
+  ok((await T({ type: 'options', token: C, options: { mode: '2v2v2' } })).ok, 'the host picks 2v2v2');
+  ok(!(await T({ type: 'start', token: C })).ok, '2v2v2 does not start with four players');
+  ok((await T({ type: 'join', token: D, name: 'Dee', color: 'white' })).ok, 'Dee joins the third team');
+  ok((await T({ type: 'addBot', token: C })).ok, 'a sixth player is added');
+  await c.wait((s) => s.state.seats.length === 6, 'six are seated');
+  ok([0, 1, 2].every((t) => sides(c)[t] === 2), 'three teams of two');
+  r = await T({ type: 'color', token: D, color: cy().color });
+  ok(!r.ok, 'a player cannot take another player\'s place');
+  ok((await T({ type: 'color', token: C, color: 'white' })).ok, 'but the host can swap with anyone');
+  await c.wait((s) => cy().color === 'white', 'the host moved');
+  ok([0, 1, 2].every((t) => sides(c)[t] === 2), 'and the teams are still even');
+  r = await T({ type: 'options', token: C, options: { mode: '2v2' } });
+  ok(!r.ok && /Remove 2 players/.test(r.error), 'a full 2v2v2 table cannot be turned into 2v2');
+  ok((await T({ type: 'start', token: C })).ok, 'the team game starts');
+  await c.wait((s) => s.state.game, 'the team game arrives');
+  const tg = c.state.game;
+  ok(tg.options.mode === '2v2v2' && tg.goal === 16 && tg.teams.length === 3 && tg.teams.every((t) => t.members.length === 2), 'three teams of two play to 16');
+  ok(tg.players.every((p) => p.team === styles.teamOfColor(p.color)), 'each player is on the team of their colour');
+  ok(tg.players.every((p, i) => p.team !== tg.players[(i + 1) % 6].team), 'teammates never play straight after each other');
+  ok(tg.players.every((p, i) => (p.team === tg.players[tg.you].team) === (p.hand !== undefined)), 'you see your teammate\'s cards and nobody else\'s');
+  c.close();
+
   // ---- game, sealed copies
   ok((await api({ type: 'start', token: A, t: code })).ok, 'the host starts the game');
   await a.wait((s) => s.state.game && s.state.board, 'the game and the board arrive');
   const gameId = a.state.game.id;
-  ok(a.state.game.options.mode === 'classic' && a.state.game.costs.keep.ore === 3, 'the game uses Classic costs');
-  ok(!(await api({ type: 'options', t: code, token: A, options: { mode: 'tidewrights' } })).ok, 'mode is locked during play');
+  ok(a.state.game.options.style === 'classic' && a.state.game.costs.keep.ore === 3, 'the game uses Classic costs');
+  ok(a.state.game.teams === null && a.state.game.goal === 10, 'a free-for-all has no teams');
+  ok(!(await api({ type: 'options', t: code, token: A, options: { style: 'tidewrights' } })).ok, 'style is locked during play');
+  ok(!(await api({ type: 'options', t: code, token: A, options: { mode: '2v2' } })).ok, 'and so is the mode');
   const copy = await a.wait((s) => { const k = s.last('backup'); return k && k.rev >= s.state.rev - 1 ? k : null; }, 'players are sent a sealed copy');
   ok(typeof copy.blob === 'string' && copy.blob.length > 500 && !/Ann|Ben|token/.test(copy.blob), 'the copy is not readable');
   const watcher = stream(code, C);
@@ -211,7 +269,7 @@ async function main() {
   let a2 = stream(code, A, finalCopy.rev);
   await a2.wait((s) => s.state && s.state.game, 'after a restart the game is back from the save file');
   ok(a2.state.game.id === gameId && a2.state.you === 's1', 'same game, same seat');
-  ok(a2.state.game.options.mode === 'classic', 'mode survives a restart');
+  ok(a2.state.game.options.style === 'classic', 'style survives a restart');
   ok(!a2.last('stale') && !a2.last('gone'), 'no copy is asked for when the disk has it');
   a2.close();
   await stop();
@@ -234,7 +292,7 @@ async function main() {
   a2 = stream(code, A, finalCopy.rev);
   await a2.wait((s) => s.state && s.state.game, 'the restored game is served');
   ok(a2.state.game.id === gameId && a2.state.you === 's1' && a2.state.rev === finalCopy.rev, 'same game, same seat, same version');
-  ok(a2.state.game.options.mode === 'classic' && a2.state.game.costs.hut.wool === 1, 'restored games keep their mode and prices');
+  ok(a2.state.game.options.style === 'classic' && a2.state.game.costs.hut.wool === 1, 'restored games keep their style and prices');
   ok(a2.state.game.players.find((p) => p.id === 's2').bot === true, 'including the very last change');
   const b3 = stream(code, NEW);
   await b3.wait((s) => s.state && s.state.you === 's2', 'the other player is still seated too');

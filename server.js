@@ -23,6 +23,7 @@ const crypto = require('crypto');
 const { execFile } = require('child_process');
 const E = require('./game/engine');
 const bot = require('./game/bot');
+const styles = require('./public/styles');
 
 const PORT = Number(process.env.PORT) || 8787;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -254,11 +255,35 @@ function hostSeat(room) {
   return h.find((s) => isConnected(room, s)) || h[0] || null;
 }
 const playerIndex = (room, seat) => (room.game && seat ? room.game.players.findIndex((p) => p.id === seat.id) : -1);
+// In a team game a seat's colour is its team, so only the colours of the teams
+// in play can be worn and the table is full when every team has two players.
+const modeOf = (room) => styles.mode(room.options.mode);
+const teamsOf = (mode) => styles.teams.slice(0, mode.teams);
+const seatLimit = (mode) => (mode.teams ? mode.teams * 2 : MAX_SEATS);
+const palette = (mode) => (mode.teams ? teamsOf(mode).flatMap((t) => t.colors) : COLORS);
+const fullText = (mode) => 'The table is full (' + seatLimit(mode) + ' players' + (mode.teams ? ' in ' + mode.name : '') + ').';
 const freeColor = (room, wanted, exceptId) => {
+  const mode = modeOf(room);
+  const allowed = palette(mode);
   const taken = new Set(room.seats.filter((s) => s.id !== exceptId).map((s) => s.color));
-  if (COLORS.includes(wanted) && !taken.has(wanted)) return wanted;
-  return COLORS.find((c) => !taken.has(c)) || COLORS[0];
+  if (allowed.includes(wanted) && !taken.has(wanted)) return wanted;
+  if (mode.teams) {
+    // Seat newcomers on the emptiest team so the sides stay even.
+    const open = teamsOf(mode).map((t) => t.colors.filter((c) => !taken.has(c))).sort((a, b) => b.length - a.length)[0];
+    if (open.length) return open[0];
+  }
+  return allowed.find((c) => !taken.has(c)) || allowed[0];
 };
+// After a change of mode: anyone wearing a colour that is not in play gets one that is.
+function fitColors(room) {
+  const allowed = palette(modeOf(room));
+  const seen = new Set();
+  for (const s of room.seats) {
+    if (!allowed.includes(s.color) || seen.has(s.color)) s.color = null;
+    else seen.add(s.color);
+  }
+  for (const s of room.seats) if (s.color === null) s.color = freeColor(room, null, s.id);
+}
 function cleanName(raw) {
   if (typeof raw !== 'string') return '';
   return raw.replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 14);
@@ -369,7 +394,7 @@ const HANDLERS = {
     if (seat) {
       if (room.game) refuse('You are already in this game.');
       seat.name = uniqueName(room, name, seat.id);
-      seat.color = freeColor(room, msg.color, seat.id);
+      if (freeColor(room, msg.color, seat.id) === msg.color) seat.color = msg.color;
       return;
     }
     // A friend who lost their connection or switched device takes their seat back by name.
@@ -383,16 +408,39 @@ const HANDLERS = {
       return;
     }
     if (old && !isConnected(room, old)) { old.token = token; return; }
-    if (room.seats.length >= MAX_SEATS) refuse('The table is full (6 players).');
+    if (room.seats.length >= seatLimit(modeOf(room))) refuse(fullText(modeOf(room)));
     room.seats.push({ id: 's' + (++room.seq), token, name: uniqueName(room, name, null), color: freeColor(room, msg.color, null), bot: false });
   },
 
   color(room, seat, msg) {
     if (!seat) refuse('Join the table first.');
     if (room.game) refuse('Colours are locked once the game starts.');
+    const mode = modeOf(room);
     if (!COLORS.includes(msg.color)) refuse('Unknown colour.');
-    if (freeColor(room, msg.color, seat.id) !== msg.color) refuse('Somebody already has that colour.');
+    if (!palette(mode).includes(msg.color)) refuse('That colour is not in play in a ' + mode.name + ' game.');
+    const holder = room.seats.find((s) => s.id !== seat.id && s.color === msg.color);
+    if (holder) {
+      // Taking a bot's colour swaps with it. In a team game that is how you change
+      // sides at a full table, and the host may swap with anyone.
+      const host = hostSeat(room);
+      if (!holder.bot && !(mode.teams && host && host.id === seat.id)) {
+        refuse(mode.teams ? holder.name + ' has that place. The host can swap with anyone.' : 'Somebody already has that colour.');
+      }
+      holder.color = seat.color;
+    }
     seat.color = msg.color;
+  },
+
+  // Host: deal everyone onto teams at random.
+  shuffleTeams(room, seat) {
+    requireHost(room, seat);
+    if (room.game) refuse('The game has already started.');
+    const mode = modeOf(room);
+    if (!mode.teams) refuse('There are no teams in a free-for-all.');
+    const teams = teamsOf(mode);
+    const places = [0, 1].flatMap((k) => teams.map((t) => t.colors[k])); // one per team first, so sides stay even
+    const order = room.seats.map((s) => [Math.random(), s]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+    order.forEach((s, i) => { s.color = places[i]; });
   },
 
   leave(room, seat) {
@@ -404,7 +452,7 @@ const HANDLERS = {
   addBot(room, seat) {
     requireHost(room, seat);
     if (room.game) refuse('The game has already started.');
-    if (room.seats.length >= MAX_SEATS) refuse('The table is full (6 players).');
+    if (room.seats.length >= seatLimit(modeOf(room))) refuse(fullText(modeOf(room)));
     const used = new Set(room.seats.map((s) => s.name));
     const name = BOT_NAMES.find((n) => !used.has(n)) || 'Bot';
     room.seats.push({ id: 's' + (++room.seq), token: null, name, color: freeColor(room, null, null), bot: true });
@@ -420,14 +468,31 @@ const HANDLERS = {
   options(room, seat, msg) {
     requireHost(room, seat);
     if (room.game) refuse('The game has already started.');
-    room.options = E.normalizeOptions({ ...room.options, ...(msg.options && typeof msg.options === 'object' ? msg.options : {}) });
+    const next = E.normalizeOptions({ ...room.options, ...(msg.options && typeof msg.options === 'object' ? msg.options : {}) });
+    const mode = styles.mode(next.mode);
+    const extra = room.seats.length - seatLimit(mode);
+    if (extra > 0) refuse(mode.name + ' is for ' + seatLimit(mode) + ' players. Remove ' + extra + (extra > 1 ? ' players' : ' player') + ' first.');
+    room.options = next;
+    fitColors(room);
   },
 
   start(room, seat) {
     requireHost(room, seat);
     if (room.game) refuse('The game has already started.');
     if (room.seats.length < 2) refuse('You need at least 2 players. Add a friend or a bot.');
-    room.game = E.createGame(room.seats.map((s) => ({ id: s.id, name: s.name, color: s.color, bot: s.bot })), room.options);
+    const mode = modeOf(room);
+    if (mode.teams) {
+      if (room.seats.length !== seatLimit(mode)) refuse(mode.name + ' needs exactly ' + seatLimit(mode) + ' players. Add a friend or a bot.');
+      fitColors(room);
+    }
+    try {
+      room.game = E.createGame(room.seats.map((s) => ({
+        id: s.id, name: s.name, color: s.color, bot: s.bot, team: mode.teams ? styles.teamOfColor(s.color) : undefined,
+      })), room.options);
+    } catch (err) {
+      if (err instanceof E.GameError) refuse(err.message);
+      throw err;
+    }
   },
 
   action(room, seat, msg) {

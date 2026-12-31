@@ -1,7 +1,12 @@
 'use strict';
-// Shared by the browser and the rules engine. Piece IDs stay the same on the
-// wire and in saves, while each mode has its own vocabulary and resource IDs.
-const TideModes = (() => {
+// Shared by the browser and the rules engine.
+//
+// A "style" is what a game looks and sounds like: its resources, tiles, piece
+// names and prices. Piece IDs stay the same on the wire and in saves, while
+// each style has its own vocabulary and resource IDs.
+//
+// A "mode" is who plays against whom: everyone for themselves, or teams of two.
+const TideStyles = (() => {
   function define(id, name, terrain, weights, costs, terms) {
     const resources = Object.values(terrain).map((tile) => tile.res);
     const terrainByResource = Object.fromEntries(Object.entries(terrain).map(([key, tile]) => [tile.res, key]));
@@ -41,7 +46,27 @@ const TideModes = (() => {
     keep: 'city', keeps: 'cities', lore: 'development', cardLabel: 'Dev card',
   });
 
-  return { all: [tidewrights, classic], get: (id) => id === 'classic' ? classic : tidewrights };
+  const modes = [
+    { id: 'ffa', name: 'Free for all', teams: 0 },
+    { id: '2v2', name: '2v2', teams: 2 },
+    { id: '2v2v2', name: '2v2v2', teams: 3 },
+  ];
+  // Teammates wear neighbouring colours, so allies are easy to tell apart from
+  // opponents on the map. A seat's colour is its team.
+  const teams = [
+    { name: 'Embers', colors: ['red', 'orange'] },
+    { name: 'Tides', colors: ['blue', 'violet'] },
+    { name: 'Gulls', colors: ['white', 'black'] },
+  ];
+
+  return {
+    all: [tidewrights, classic],
+    get: (id) => id === 'classic' ? classic : tidewrights,
+    modes,
+    mode: (id) => modes.find((m) => m.id === id) || modes[0],
+    teams,
+    teamOfColor: (color) => teams.findIndex((t) => t.colors.includes(color)),
+  };
 })();
 
-if (typeof module !== 'undefined') module.exports = TideModes;
+if (typeof module !== 'undefined') module.exports = TideStyles;

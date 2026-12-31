@@ -3,7 +3,7 @@
 // Flat-top hexes on axial coordinates (q, r). Corners live on an integer
 // lattice so shared vertices and edges are matched exactly, with no float fuzz.
 
-const modes = require('../public/modes');
+const styles = require('../public/styles');
 
 const S = 60; // hex size in board units (centre to corner)
 const SQ3 = Math.sqrt(3);
@@ -112,8 +112,8 @@ function apportion(total, weights) {
 
 const NUMBER_CYCLE = [6, 8, 5, 9, 4, 10, 3, 11, 5, 9, 6, 8, 4, 10, 3, 11, 2, 12];
 
-function generateBoard(tileCount, rng = Math.random, mode) {
-  const { resources, weights, terrainByResource } = modes.get(mode);
+function generateBoard(tileCount, rng = Math.random, style) {
+  const { resources, weights, terrainByResource } = styles.get(style);
   const cells = growLand(tileCount, rng);
   const hexes = cells.map((c, id) => ({ id, q: c.q, r: c.r }));
   const byKey = new Map(hexes.map((h) => [key(h.q, h.r), h.id]));

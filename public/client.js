@@ -5,7 +5,7 @@
 
 // ------------------------------------------------------------------ constants
 
-let rules = TideModes.get();
+let rules = TideStyles.get();
 const capitalize = (word) => word[0].toUpperCase() + word.slice(1);
 const buildName = (kind) => capitalize(rules.terms[kind]) + (kind === 'lore' ? ' card' : '');
 const costText = (cost) => Object.entries(cost).map(([res, count]) => count + ' ' + res).join(' + ');
@@ -15,7 +15,7 @@ const LORE = {
   scout: { name: 'Scout', icon: 'scout', text: 'Move the fog to any tile and raid one neighbour there. You may play it before you roll. Send out 3 scouts to become the Fogwarden.' },
   bounty: { name: 'Bounty', icon: 'bounty', text: 'Take any 2 resources from the supply.' },
   surveyor: { name: 'Surveyor', icon: 'surveyor', get text() { return `Build 2 ${rules.terms.walkways} for free this turn.`; } },
-  toll: { name: 'Toll', icon: 'toll', text: 'Name a resource. Every other player hands you up to 2 of it.' },
+  toll: { name: 'Toll', icon: 'toll', get text() { return 'Name a resource. Every ' + (teamPlay() ? 'opponent' : 'other player') + ' hands you up to 2 of it.'; } },
   heirloom: { name: 'Heirloom', icon: 'heirloom', text: 'Worth 1 renown. It stays secret until the game ends and never needs to be played.' },
 };
 const BUILD = ['walkway', 'hut', 'keep', 'lore'];
@@ -65,8 +65,21 @@ function sv(tag, attrs, ...kids) {
   append(el, kids);
   return el;
 }
+// A resource is always shown on the colour of the tile it comes from, and a
+// hut or keep on the same pale disc it stands on when it is on the board.
+const TILE_OF = {};
+for (const style of TideStyles.all) for (const t of Object.values(style.terrain)) if (t.res) TILE_OF[t.res] = t;
 function ic(name, cls, color) {
-  const s = sv('svg', { class: 'ic' + (cls ? ' ' + cls : '') }, sv('use', { href: '#i-' + name }));
+  const tile = TILE_OF[name];
+  const token = cls === 'piece' && (name === 'hut' || name === 'keep');
+  const use = sv('use', { href: '#i-' + name });
+  const s = sv('svg', { class: 'ic i-' + name + (tile ? ' chip' : '') + (cls ? ' ' + cls : '') }, use);
+  if (tile || token) {
+    const r = tile ? 17 : 15.5;
+    s.setAttribute('viewBox', '-20 -20 40 40');
+    for (const [k, v] of [['x', -r], ['y', -r], ['width', r * 2], ['height', r * 2]]) use.setAttribute(k, v);
+  }
+  if (tile) s.style.background = 'linear-gradient(160deg,' + tile.a + ',' + tile.b + ')';
   if (color) s.style.color = color;
   return s;
 }
@@ -162,10 +175,10 @@ const S = {
 };
 function freshUi() {
   return {
-    color: null, spectate: false,
+    color: null, picked: false, spectate: false,
     mode: null, sel: null, freeOff: null,
     modal: null, modalKey: null,
-    tradeTab: 'bank', bankGive: null, bankWant: null, give: {}, want: {},
+    tradeTab: 'bank', bankGive: null, bankWant: null, give: {}, want: {}, gift: {},
     discard: {}, pick: [],
     hideOver: false,
     lastLogN: 0, diceKey: '', lastDice: null, freshRoll: false,
@@ -516,12 +529,12 @@ function applyState(msg) {
   S.loaded = true;
   if (msg.board && msg.game) { S.board = msg.board; S.boardId = msg.game.id; }
   S.game = msg.game;
-  rules = TideModes.get((S.game ? S.game.options : S.options).mode);
+  rules = TideStyles.get((S.game ? S.game.options : S.options).style);
   const mySeat = S.seats.find((x) => x.id === S.you);
   if (mySeat) rememberTable(CODE, { you: mySeat.name, names: S.seats.map((x) => x.name), state: !S.game ? 'lobby' : S.game.phase === 'over' ? 'over' : 'playing' });
 
   if (!S.game) {
-    const keep = { color: S.ui.color };
+    const keep = { color: S.ui.color, picked: S.ui.picked };
     S.ui = Object.assign(freshUi(), keep);
     S.builtBoardId = null;
   } else {
@@ -647,6 +660,8 @@ function tidyUi() {
   if (me >= 0) {
     const hand = g.players[me].hand;
     for (const r of rules.resources) if ((ui.give[r] || 0) > hand[r]) ui.give[r] = hand[r];
+    for (const r of rules.resources) if ((ui.gift[r] || 0) > hand[r]) ui.gift[r] = hand[r];
+    if (ui.tradeTab === 'mate' && mateOf(g) < 0) ui.tradeTab = 'bank';
     if (ui.bankGive && hand[ui.bankGive] < g.rates[ui.bankGive]) ui.bankGive = null;
   }
 }
@@ -654,6 +669,30 @@ function tidyUi() {
 const isHost = () => !!S.you && S.you === S.hostId;
 const colorOf = (p) => COLORS[p.color] || '#888';
 const seatOf = (p) => S.seats.find((s) => s.id === p.id);
+
+// ------------------------------------------------------------------ teams
+
+// The mode the table is set to (lobby), and whether the game on screen has teams.
+const lobbyMode = () => TideStyles.mode(S.options.mode);
+const teamPlay = () => (S.game ? !!S.game.teams : lobbyMode().teams > 0);
+const allyOf = (g, i) => !!g.teams && g.you >= 0 && i !== g.you && g.players[i].team === g.players[g.you].team;
+const mateOf = (g) => g.players.findIndex((_, i) => allyOf(g, i));
+const iWon = (g) => g.you >= 0 && (g.winners || [g.winner]).includes(g.you);
+// A team is shown as its two colours side by side.
+function teamDot(t) {
+  const [a, b] = TideStyles.teams[t].colors.map((c) => COLORS[c]);
+  return h('span', { class: 'dot duo', style: 'background:linear-gradient(115deg,' + a + ' 50%,' + b + ' 50%)' });
+}
+function winText(g, long) {
+  const mine = iWon(g);
+  if (g.teams) {
+    const team = g.teams[g.players[g.winner].team];
+    if (!long) return (mine && g.you >= 0 ? 'Your team wins' : team.name + ' win') + '!';
+    return mine ? 'Your team won the game!' : team.name + ' won the game.';
+  }
+  if (!long) return (mine ? 'You win' : g.players[g.winner].name + ' wins') + '!';
+  return mine ? 'You won the game!' : g.players[g.winner].name + ' won the game.';
+}
 
 // What, if anything, the player should be tapping on the board right now.
 function placement() {
@@ -862,6 +901,7 @@ function infoContent(g, inf) {
   const owner = g.players[bd.owner];
   const market = b.vertices[inf.id].market;
   return [head(bd.kind, (bd.owner === g.you ? 'Your ' : owner.name + "'s ") + rules.terms[bd.kind], colorOf(owner)), h('div', { class: 'info-lines' },
+    allyOf(g, bd.owner) && h('div', { text: owner.name + ` is your teammate: this ${rules.terms[bd.kind]} does not block your ${rules.terms.walkways}.` }),
     h('div', { text: bd.kind === 'keep' ? 'Worth 2 renown. Gathers 2 from each tile around it and stores 1 extra card through the fog.' : 'Worth 1 renown. Gathers 1 from each tile around it.' }),
     market && h('div', { text: 'Sits on a market corner: ' + (market === 'any' ? '3 of a kind for 1.' : '2 ' + market + ' for 1.') }))];
 }
@@ -916,8 +956,12 @@ function render() {
 function takenColors(exceptId) {
   return new Set(S.seats.filter((s) => s.id !== exceptId).map((s) => s.color));
 }
-function swatches(selected, taken, onPick) {
-  return COLOR_ORDER.map((c) => h('button', {
+// The places still free on the team with the most room (the server seats newcomers the same way).
+function openPlace(taken, mode) {
+  return TideStyles.teams.slice(0, mode.teams).map((t) => t.colors.filter((c) => !taken.has(c))).sort((a, b) => b.length - a.length)[0][0] || null;
+}
+function swatches(selected, taken, onPick, list) {
+  return (list || COLOR_ORDER).map((c) => h('button', {
     class: 'swatch' + (c === selected ? ' sel' : '') + (taken.has(c) ? ' taken' : ''),
     style: 'background:' + COLORS[c], 'aria-label': c, title: c,
     onclick: () => onPick(c),
@@ -942,11 +986,26 @@ function renderJoin() {
   $('#join-btn').hidden = inGame;
   $('#watch-btn').hidden = !inGame;
   const taken = takenColors(null);
-  if (!S.ui.color || taken.has(S.ui.color)) S.ui.color = COLOR_ORDER.find((c) => !taken.has(c)) || COLOR_ORDER[0];
+  const mode = lobbyMode();
+  const teams = TideStyles.teams.slice(0, mode.teams);
+  const full = !inGame && S.seats.length >= (mode.teams ? mode.teams * 2 : 6);
+  if (mode.teams) {
+    // A colour is a place on a team. Unless the player chose one, offer the team with the most room.
+    if (!S.ui.picked || taken.has(S.ui.color) || !teams.some((t) => t.colors.includes(S.ui.color))) S.ui.color = openPlace(taken, mode);
+  } else if (!S.ui.color || taken.has(S.ui.color)) {
+    S.ui.color = COLOR_ORDER.find((c) => !taken.has(c)) || COLOR_ORDER[0];
+  }
+  $('#join-btn').disabled = full;
+  $('#join-btn').textContent = full ? 'The table is full' : 'Join the table';
   const box = $('#join-colors');
+  const pick = (c) => { S.ui.color = c; S.ui.picked = true; store('color', c); renderJoin(); };
   box.parentElement.hidden = inGame;
+  box.previousElementSibling.textContent = mode.teams ? 'Your team' : 'Your colour';
+  box.className = 'swatches' + (mode.teams ? ' by-team' : '');
   box.textContent = '';
-  append(box, swatches(S.ui.color, taken, (c) => { S.ui.color = c; store('color', c); renderJoin(); }));
+  append(box, mode.teams
+    ? teams.map((t, k) => h('div', { class: 'team-pick' }, h('small', null, teamDot(k), t.name), swatches(S.ui.color, taken, pick, t.colors)))
+    : swatches(S.ui.color, taken, pick));
 }
 async function doJoin() {
   const input = $('#join-name');
@@ -1070,45 +1129,82 @@ function renderLobby() {
   const host = isHost();
   const hostSeat = S.seats.find((s) => s.id === S.hostId);
   const o = S.options;
+  const mode = lobbyMode();
+  const limit = mode.teams ? mode.teams * 2 : 6;
   const setOpt = (patch) => send('options', { options: patch });
-  const rows = S.seats.map((s) => h('div', { class: 'seat' },
+  const place = (c) => { store('color', c); send('color', { color: c }); };
+  const seatRow = (s, extra) => h('div', { class: 'seat' },
     h('span', { class: 'dot', style: 'background:' + COLORS[s.color] }),
     h('span', { class: 'name', text: s.name }),
     s.id === S.you && h('span', { class: 'tag gold', text: 'You' }),
     s.id === S.hostId && h('span', { class: 'tag', text: 'Host' }),
     s.bot && h('span', { class: 'tag', text: 'Bot' }),
     !s.connected && h('span', { class: 'tag red', text: 'Offline' }),
-    host && s.id !== S.you && h('button', { class: 'x-btn', 'aria-label': 'Remove ' + s.name, text: '\u00D7', onclick: () => send('removeSeat', { id: s.id }) })));
-  for (let i = S.seats.length; i < 2; i++) rows.push(h('div', { class: 'seat empty', text: 'Waiting for a player\u2026' }));
+    extra,
+    host && s.id !== S.you && h('button', { class: 'x-btn', 'aria-label': 'Remove ' + s.name, text: '\u00D7', onclick: () => send('removeSeat', { id: s.id }) }));
+  let rows;
+  if (mode.teams) {
+    // One box per team, one line per place. A place is a colour: sitting down
+    // on it, or swapping with whoever holds it, is how you choose your side.
+    rows = TideStyles.teams.slice(0, mode.teams).map((t, k) => {
+      const members = t.colors.map((c) => S.seats.find((x) => x.color === c));
+      return h('div', { class: 'team-box' },
+        h('div', { class: 'team-head' }, teamDot(k), h('span', { text: t.name }), h('span', { class: 'count', text: members.filter(Boolean).length + ' / 2' })),
+        t.colors.map((c, j) => {
+          const x = members[j];
+          if (!x) {
+            return h('div', { class: 'seat empty slot' }, h('span', { class: 'dot', style: 'background:' + COLORS[c] }), h('span', { class: 'name', text: 'Empty seat' }),
+              me && h('button', { class: 'btn small', text: 'Sit here', onclick: () => place(c) }));
+          }
+          const swap = me && x.id !== me.id && (x.bot || host);
+          return seatRow(x, swap && h('button', { class: 'btn small', text: 'Swap', title: 'Change places with ' + x.name, onclick: () => place(c) }));
+        }));
+    });
+  } else {
+    rows = S.seats.map((s) => seatRow(s));
+    for (let i = S.seats.length; i < 2; i++) rows.push(h('div', { class: 'seat empty', text: 'Waiting for a player\u2026' }));
+  }
+  const need = mode.teams ? limit : 2;
+  const short = S.seats.length < need;
 
   const seg = (value, items, onPick) => h('div', { class: 'seg' }, items.map(([v, label]) =>
     h('button', { class: v === value ? 'on' : '', 'aria-pressed': String(v === value), text: label, onclick: host ? () => onPick(v) : null, disabled: !host && v !== value })));
 
   card.textContent = '';
   append(card, [
-    h('div', { class: 'logo' }, h('h2', null, 'Table ', h('span', { class: 'code-big', text: CODE })), h('span', { class: 'tag', style: 'margin-left:auto', text: S.seats.length + ' / 6' })),
+    h('div', { class: 'logo' }, h('h2', null, 'Table ', h('span', { class: 'code-big', text: CODE })), h('span', { class: 'tag', style: 'margin-left:auto', text: S.seats.length + ' / ' + limit })),
     h('div', { class: 'field' }, h('span', { text: 'Invite your friends' }), shareBox(renderLobby)),
     h('div', { class: 'seat-list' }, rows),
-    me && h('div', { class: 'field' }, h('span', { text: 'Your colour' }),
-      h('div', { class: 'swatches' }, swatches(me.color, takenColors(me.id), (c) => { store('color', c); send('color', { color: c }); }))),
+    me && !mode.teams && h('div', { class: 'field' }, h('span', { text: 'Your colour' }),
+      h('div', { class: 'swatches' }, swatches(me.color, takenColors(me.id), place))),
     h('div', { class: 'opts' },
-      h('div', { class: 'opt mode-option' }, h('div', null, 'Game mode',
+      h('div', { class: 'opt mode-option' }, h('div', null, 'Mode',
+        h('div', { class: 'hint', text: !mode.teams ? 'Everyone for themselves, 2 to 6 players' : (mode.teams === 2 ? 'Two' : 'Three') + ' teams of two, ' + limit + ' players' })),
+        seg(mode.id, TideStyles.modes.map((m) => [m.id, m.name]), (v) => setOpt({ mode: v }))),
+      h('div', { class: 'opt mode-option' }, h('div', null, 'Style',
         h('div', { class: 'hint mode-resources' }, rules.resources.map((r) => h('span', { title: capitalize(r) }, ic(r))))),
-        seg(rules.id, TideModes.all.map((m) => [m.id, m.name]), (mode) => setOpt({ mode }))),
-      h('div', { class: 'opt' }, h('div', null, 'Renown to win', h('div', { class: 'hint', text: 'Higher means a longer game' })),
-        h('div', { class: 'stepper' },
-          h('button', { text: '\u2212', disabled: !host, onclick: () => setOpt({ target: o.target - 1 }) }),
-          h('b', { text: o.target }),
-          h('button', { text: '+', disabled: !host, onclick: () => setOpt({ target: o.target + 1 }) }))),
+        seg(rules.id, TideStyles.all.map((m) => [m.id, m.name]), (style) => setOpt({ style }))),
+      mode.teams
+        ? h('div', { class: 'opt' }, h('div', null, 'Team renown to win', h('div', { class: 'hint', text: 'Both teammates added together' })),
+          h('div', { class: 'stepper' },
+            h('button', { text: '\u2212', disabled: !host, onclick: () => setOpt({ teamTarget: o.teamTarget - 1 }) }),
+            h('b', { text: o.teamTarget }),
+            h('button', { text: '+', disabled: !host, onclick: () => setOpt({ teamTarget: o.teamTarget + 1 }) })))
+        : h('div', { class: 'opt' }, h('div', null, 'Renown to win', h('div', { class: 'hint', text: 'Higher means a longer game' })),
+          h('div', { class: 'stepper' },
+            h('button', { text: '\u2212', disabled: !host, onclick: () => setOpt({ target: o.target - 1 }) }),
+            h('b', { text: o.target }),
+            h('button', { text: '+', disabled: !host, onclick: () => setOpt({ target: o.target + 1 }) }))),
       h('div', { class: 'opt' }, h('div', null, 'Map size', h('div', { class: 'hint', text: 'Auto fits the number of players' })),
         seg(o.mapSize, [['small', 'Small'], ['auto', 'Auto'], ['large', 'Large']], (v) => setOpt({ mapSize: v }))),
       h('div', { class: 'opt' }, h('div', null, 'Fair winds', h('div', { class: 'hint', text: 'Rolling doubles earns a free resource' })),
         seg(o.fairWinds ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], (v) => setOpt({ fairWinds: v === 'on' })))),
     host
-      ? [h('div', { class: 'row' },
-          h('button', { class: 'btn', text: '+ Add a bot', disabled: S.seats.length >= 6, onclick: () => send('addBot') }),
+      ? [h('div', { class: 'row wrap' },
+          h('button', { class: 'btn', text: '+ Add a bot', disabled: S.seats.length >= limit, onclick: () => send('addBot') }),
+          mode.teams > 0 && h('button', { class: 'btn', text: 'Shuffle teams', disabled: S.seats.length < 2, onclick: () => send('shuffleTeams') }),
           h('button', { class: 'btn ghost', text: 'How to play', onclick: () => openModal({ type: 'rules' }) })),
-        h('button', { class: 'btn primary big', text: S.seats.length < 2 ? 'Need 2 players to start' : 'Start the game', disabled: S.seats.length < 2, onclick: () => send('start') })]
+        h('button', { class: 'btn primary big', text: !short ? 'Start the game' : mode.teams ? mode.name + ' needs ' + need + ' players' : 'Need 2 players to start', disabled: short, onclick: () => send('start') })]
       : [h('p', { class: 'muted', text: 'Waiting for ' + (hostSeat ? hostSeat.name : 'the host') + ' to start the game\u2026' }),
         h('button', { class: 'btn ghost', text: 'How to play', onclick: () => openModal({ type: 'rules' }) })],
     h('button', { class: 'btn ghost small', text: 'Leave the table', onclick: async () => { if (await send('leave')) forgetTable(CODE); } }),
@@ -1191,12 +1287,13 @@ function buildBoard() {
     }
     mg.append(sv('ellipse', { cx: cx + 5, cy: cy + 9, rx: 19, ry: 16, fill: 'rgba(4,20,27,.3)' }));
     mg.append(sv('circle', { cx, cy: cy + 4, r: 18, fill: '#061a22', stroke: '#b8ad92', 'stroke-width': 2 }));
-    mg.append(sv('circle', { cx, cy, r: 18, fill: '#0d2731', stroke: '#f3ead2', 'stroke-width': 2 }));
+    const tile = TILE_OF[m.type];
+    mg.append(sv('circle', { cx, cy, r: 18, fill: tile ? tile.a : '#0d2731', stroke: '#f3ead2', 'stroke-width': 2 }));
     if (m.type === 'any') {
       mg.append(sv('text', { x: cx, y: cy + 5, 'text-anchor': 'middle', 'font-size': 14, 'font-weight': 800, fill: '#f3ead2', text: '3:1' }));
     } else {
-      mg.append(sv('use', { href: '#i-' + m.type, x: cx - 10.5, y: cy - 16, width: 21, height: 21 }));
-      mg.append(sv('text', { x: cx, y: cy + 13, 'text-anchor': 'middle', 'font-size': 10.5, 'font-weight': 800, fill: '#ffc857', text: '2:1' }));
+      mg.append(sv('use', { href: '#i-' + m.type, x: cx - 11.5, y: cy - 17, width: 23, height: 23 }));
+      mg.append(sv('text', { x: cx, y: cy + 14, 'text-anchor': 'middle', 'font-size': 10.5, 'font-weight': 800, fill: '#0a1a21', text: '2:1' }));
     }
   }
 
@@ -1292,6 +1389,7 @@ function walkwayShape(b, e, color, cls) {
       sv('line', { ...rel, stroke: 'rgba(4,20,27,.3)', 'stroke-width': 13, transform: 'translate(4,6)' }),
       sv('line', { ...rel, stroke: '#0a1a21', 'stroke-width': 13 }),
       sv('line', { ...rel, stroke: color, 'stroke-width': 8.5 }),
+      sv('line', { ...rel, stroke: 'rgba(10,26,33,.36)', 'stroke-width': 8.5, 'stroke-dasharray': '1.6 6.2', 'stroke-dashoffset': -3, 'stroke-linecap': 'butt' }),
       sv('line', { ...rel, stroke: 'rgba(255,255,255,.28)', 'stroke-width': 2, transform: 'translate(0,-2)' })));
 }
 function buildingShape(v, kind, color, cls) {
@@ -1537,7 +1635,7 @@ function renderTop() {
   pill.textContent = '';
   let el;
   if (g.phase === 'over') {
-    el = h('div', { class: 'pill' }, ic('star'), h('span', { text: (g.winner === g.you ? 'You win' : g.players[g.winner].name + ' wins') + '!' }));
+    el = h('div', { class: 'pill' }, ic('star'), h('span', { text: winText(g) }));
   } else if (g.you >= 0 && g.waiting.includes(g.you)) {
     el = h('div', { class: 'pill me' }, h('span', { text: g.phase === 'setup' ? 'Your move' : (g.turn.step === 'discard' ? 'Discard cards' : 'Your turn') }));
   } else {
@@ -1557,6 +1655,11 @@ function renderPlayers() {
     const offline = seat && !seat.connected && !p.bot;
     const discarding = g.phase === 'play' && g.turn.step === 'discard' && g.waiting.includes(i);
     const titles = [];
+    if (g.teams) {
+      const team = g.teams[p.team];
+      titles.push(h('span', { class: 'tag team' + (allyOf(g, i) || i === g.you ? ' mine' : ''), title: team.name + ': ' + team.renown + ' of ' + g.goal + ' renown together' },
+        teamDot(p.team), team.name + ' ' + team.renown + '/' + g.goal));
+    }
     if (g.titles.wayfinder === i) titles.push(h('span', { class: 'tag gold', text: 'Wayfinder +2' }));
     if (g.titles.fogwarden === i) titles.push(h('span', { class: 'tag gold', text: 'Fogwarden +2' }));
     if (offline) titles.push(h('span', { class: 'tag red', text: 'Offline' }));
@@ -1564,7 +1667,7 @@ function renderPlayers() {
       discarding && h('span', { class: 'wait', text: 'Discarding' }),
       h('div', { class: 'head' },
         h('span', { class: 'dot', style: 'background:' + colorOf(p) }),
-        h('span', { class: 'pname' }, p.name, i === g.you && h('small', { text: ' (you)' }), p.bot && h('small', { text: ' \u00B7 bot' })),
+        h('span', { class: 'pname' }, p.name, i === g.you && h('small', { text: ' (you)' }), allyOf(g, i) && h('small', { text: ' (ally)' }), p.bot && h('small', { text: ' \u00B7 bot' })),
         h('span', { class: 'renown', title: 'Renown' }, ic('star'), p.renown)),
       h('div', { class: 'stats' },
         h('span', { title: 'Resource cards in hand' }, ic('cards'), p.cards),
@@ -1653,7 +1756,7 @@ function renderOffer() {
     return;
   }
   append(box, [
-    h('div', { class: 'status' }, h('span', { class: 'dot', style: 'background:' + colorOf(from) }), from.name + ' offers a trade'),
+    h('div', { class: 'status' }, h('span', { class: 'dot', style: 'background:' + colorOf(from) }), from.name + (allyOf(g, tr.from) ? ', your teammate,' : '') + ' offers a trade'),
     swapView('You get', tr.give, 'You give', tr.want),
     tr.responses[me] === 'accept'
       ? [h('div', { class: 'muted small-text', text: 'You said yes. Waiting for ' + from.name + ' to pick a partner\u2026' }),
@@ -1671,7 +1774,7 @@ function statusOf(g) {
   const pl = placement();
   if (pl) return { text: placementText(g, pl) };
   const name = (i) => g.players[i].name;
-  if (g.phase === 'over') return { text: g.winner === me ? 'You won the game!' : name(g.winner) + ' won the game.' };
+  if (g.phase === 'over') return { text: winText(g, true) };
   if (g.phase === 'setup') {
     if (g.current === me) {
       if (g.setup.step === 'walkway') return { text: `Now place a ${rules.terms.walkway} next to that ${rules.terms.hut}.` };
@@ -1977,11 +2080,29 @@ function modalTrade(g) {
   const me = g.you;
   const ui = S.ui;
   const hand = g.players[me].hand;
-  const body = [h('div', { class: 'tabs' },
-    h('button', { class: ui.tradeTab === 'bank' ? 'on' : '', text: 'Market', onclick: () => { ui.tradeTab = 'bank'; renderModal(); } }),
-    h('button', { class: ui.tradeTab === 'players' ? 'on' : '', text: 'Other players', onclick: () => { ui.tradeTab = 'players'; renderModal(); } }))];
+  const mi = mateOf(g);
+  const tab = (id, text) => h('button', { class: ui.tradeTab === id ? 'on' : '', text, onclick: () => { ui.tradeTab = id; renderModal(); } });
+  const body = [h('div', { class: 'tabs' }, tab('bank', 'Market'), tab('players', mi >= 0 ? 'Players' : 'Other players'), mi >= 0 && tab('mate', 'Teammate'))];
 
-  if (ui.tradeTab === 'bank') {
+  if (ui.tradeTab === 'mate' && mi >= 0) {
+    const mate = g.players[mi];
+    const gift = ui.gift;
+    const n = sumCards(gift);
+    body.push(h('p', { class: 'muted small-text', text: 'Hand cards to ' + mate.name + ' for nothing in return. It happens at once.' }));
+    body.push(h('h3', { text: mate.name + ' holds' }));
+    body.push(mate.cards && mate.hand ? bundle(mate.hand) : h('p', { class: 'muted small-text', text: 'No cards.' }));
+    body.push(h('h3', { text: 'You give (tap to add)' }));
+    body.push(resGrid({
+      big: (r) => hand[r], count: (r) => gift[r] || 0, disabled: (r) => hand[r] <= 0,
+      onPick: (r) => { if ((gift[r] || 0) < hand[r]) { gift[r] = (gift[r] || 0) + 1; renderModal(); } },
+      onMinus: (r) => { if (gift[r] > 0) { gift[r]--; renderModal(); } },
+    }));
+    body.push(h('button', { class: 'btn primary big', disabled: !n, text: n ? 'Give ' + n + (n > 1 ? ' cards' : ' card') + ' to ' + mate.name : 'Pick cards to give',
+      onclick: async () => {
+        const cards = Object.fromEntries(rules.resources.filter((r) => gift[r] > 0).map((r) => [r, gift[r]]));
+        if (await act({ type: 'give', to: mi, cards })) ui.gift = {};
+      } }));
+  } else if (ui.tradeTab === 'bank') {
     const give = ui.bankGive, want = ui.bankWant;
     body.push(h('h3', { text: 'You give' }));
     body.push(resGrid({
@@ -2085,12 +2206,23 @@ function modalCounter(g) {
 
 function modalRules() {
   const g = S.game;
-  const target = g ? g.options.target : S.options.target || 10;
+  const teams = teamPlay();
+  const target = g ? g.goal : (teams ? S.options.teamTarget : S.options.target) || 10;
   const costs = g ? g.costs : rules.costs;
   const costRow = (kind, text) => [ic(kind, 'piece', '#ffc857'), h('div', null, h('b', { text: buildName(kind) }), h('div', { class: 'muted small-text', text })), bundle(costs[kind])];
   const li = (...kids) => h('li', null, ...kids);
   return sheet('How to play', 'lore', h('div', { class: 'rules', style: 'display:flex;flex-direction:column;gap:10px' },
-    h('p', { text: 'Be the first to reach ' + target + ' renown on your own turn.' }),
+    h('p', { text: teams
+      ? 'You play in teams of two. Your renown and your teammate\'s are added together: the first team to reach ' + target + ' on one of its own turns wins.'
+      : 'Be the first to reach ' + target + ' renown on your own turn.' }),
+    teams && [h('h3', { text: 'Playing as a team' }),
+      h('ul', null,
+        li('The teams take turns, so you never play straight after your teammate.'),
+        li('You see your teammate\'s cards, and they see yours.'),
+        li('On your turn you can hand your teammate cards for nothing: tap Trade, then Teammate.'),
+        li('The fog never raids your teammate, and a Toll is never charged to them. A tile under the fog still pays nobody.'),
+        li(`Your teammate's ${rules.terms.huts} and ${rules.terms.keeps} do not block your ${rules.terms.walkways} or cut your chain. You still build only from your own network.`),
+        li('Titles belong to one player and count for the team.'))],
     h('h3', { text: rules.name + ' costs' }),
     h('div', { class: 'costs' },
       costRow('walkway', 'Extends your network along an edge.'),
@@ -2118,7 +2250,7 @@ function modalRules() {
     h('ul', null,
       li(`No tile pays out. Anyone holding more than 8 cards discards down to 8 (each ${rules.terms.keep} stores 1 more).`),
       li('The roller moves the fog to any tile. That tile pays nothing while the fog sits on it.'),
-      li('The roller then raids one player with a building on that tile and takes a random card.')),
+      li('The roller then raids one ' + (teams ? 'opponent' : 'player') + ' with a building on that tile and takes a random card.')),
     h('h3', { text: 'Fair winds' }),
     h('p', { text: 'Roll doubles and you take one resource of your choice (if the host left this on).' }),
     h('h3', { text: 'Markets' }),
@@ -2199,20 +2331,36 @@ function modalConfirmEnd() {
 
 function modalOver(g) {
   const count = (i, kind) => Object.values(g.buildings).filter((b) => b.owner === i && b.kind === kind).length;
-  const order = g.players.map((p, i) => i).sort((a, b) => g.players[b].renown - g.players[a].renown || (a === g.winner ? -1 : 1));
+  const byRenown = (a, b) => g.players[b].renown - g.players[a].renown || (a === g.winner ? -1 : 1);
   const winner = g.players[g.winner];
-  return sheet(g.winner === g.you ? 'You win!' : winner.name + ' wins!', 'star', [
-    h('p', { text: winner.name + ' reached ' + winner.renown + ' renown after ' + g.turn.number + ' turns.' }),
+  const won = (i) => (g.winners || [g.winner]).includes(i);
+  const line = (i) => {
+    const p = g.players[i];
+    const titles = (g.titles.wayfinder === i ? 1 : 0) + (g.titles.fogwarden === i ? 1 : 0);
+    const heir = (p.lore || []).filter((c) => c.type === 'heirloom').length;
+    return h('tr', { class: won(i) ? 'win' : '' },
+      h('td', null, h('span', { class: 'who' }, h('span', { class: 'dot', style: 'background:' + colorOf(p) }), p.name)),
+      h('td', { text: count(i, 'hut') }), h('td', { text: count(i, 'keep') }), h('td', { text: titles }), h('td', { text: heir }), h('td', null, h('b', { text: p.renown })));
+  };
+  let lines, story;
+  if (g.teams) {
+    // Each team's total, then its two players.
+    const wt = winner.team;
+    const order = g.teams.map((t, k) => k).sort((a, b) => (b === wt) - (a === wt) || g.teams[b].renown - g.teams[a].renown);
+    lines = order.map((k) => [
+      h('tr', { class: 'team' + (k === wt ? ' win' : '') },
+        h('td', { colspan: 5 }, h('span', { class: 'who' }, teamDot(k), g.teams[k].name)), h('td', null, h('b', { text: g.teams[k].renown }))),
+      g.teams[k].members.slice().sort(byRenown).map(line)]);
+    story = g.teams[wt].name + ' (' + listText(g.teams[wt].members.map((i) => g.players[i].name)) + ') reached ' + g.teams[wt].renown + ' renown together after ' + g.turn.number + ' turns.';
+  } else {
+    lines = g.players.map((p, i) => i).sort(byRenown).map(line);
+    story = winner.name + ' reached ' + winner.renown + ' renown after ' + g.turn.number + ' turns.';
+  }
+  return sheet(winText(g), 'star', [
+    h('p', { text: story }),
     h('table', { class: 'scores' },
       h('tr', null, ['Player', capitalize(rules.terms.huts), capitalize(rules.terms.keeps), 'Titles', 'Secret', 'Total'].map((t) => h('th', { text: t }))),
-      order.map((i) => {
-        const p = g.players[i];
-        const titles = (g.titles.wayfinder === i ? 1 : 0) + (g.titles.fogwarden === i ? 1 : 0);
-        const heir = (p.lore || []).filter((c) => c.type === 'heirloom').length;
-        return h('tr', { class: i === g.winner ? 'win' : '' },
-          h('td', null, h('span', { class: 'who' }, h('span', { class: 'dot', style: 'background:' + colorOf(p) }), p.name)),
-          h('td', { text: count(i, 'hut') }), h('td', { text: count(i, 'keep') }), h('td', { text: titles }), h('td', { text: heir }), h('td', null, h('b', { text: p.renown })));
-      })),
+      lines),
     h('div', { class: 'row' },
       h('button', { class: 'btn', text: 'Look at the map', onclick: () => { S.ui.hideOver = true; renderModal(); } }),
       isHost() && h('button', { class: 'btn primary', text: 'Back to the lobby', onclick: () => send('endGame') })),
@@ -2224,11 +2372,16 @@ function modalPlayer(g, i) {
   const p = g.players[i];
   if (!p) return null;
   const mine = i === g.you;
+  const ally = allyOf(g, i);
+  const team = g.teams ? g.teams[p.team] : null;
+  const myGo = g.phase === 'play' && g.turn.player === g.you && g.turn.step === 'main';
   const count = (kind) => Object.values(g.buildings).filter((b) => b.owner === i && b.kind === kind).length;
   const huts = count('hut'), keeps = count('keep');
-  const heir = mine ? (p.lore || []).filter((c) => c.type === 'heirloom').length : 0;
+  const heir = (p.lore || []).filter((c) => c.type === 'heirloom').length; // only sent for you and your teammate
   const row = (label, n, pts) => h('tr', null, h('td', { text: label }), h('td', { text: n }), h('td', null, h('b', { text: pts })));
-  return sheet(p.name + (mine ? ' (you)' : ''), 'star', [
+  return sheet(p.name + (mine ? ' (you)' : ally ? ' (your teammate)' : ''), 'star', [
+    team && h('div', { class: 'bundle', style: 'justify-content:flex-start' },
+      h('span', { class: 'qty' }, teamDot(p.team), team.name + ': ' + team.renown + ' of ' + g.goal + ' renown together')),
     h('table', { class: 'scores' },
       h('tr', null, ['Renown from', 'Count', 'Renown'].map((t) => h('th', { text: t }))),
       row(capitalize(rules.terms.huts), huts, huts),
@@ -2236,8 +2389,11 @@ function modalPlayer(g, i) {
       g.titles.wayfinder === i && row('Wayfinder title', '', 2),
       g.titles.fogwarden === i && row('Fogwarden title', '', 2),
       heir > 0 && row('Heirloom cards (secret)', heir, heir),
-      h('tr', { class: 'win' }, h('td', { text: 'Total' }), h('td'), h('td', { text: p.renown + ' of ' + g.options.target }))),
-    !mine && h('p', { class: 'muted small-text', text: 'Secret heirloom cards could add more.' }),
+      h('tr', { class: 'win' }, h('td', { text: 'Total' }), h('td'), h('td', { text: team ? p.renown : p.renown + ' of ' + g.goal }))),
+    !p.lore && h('p', { class: 'muted small-text', text: 'Secret heirloom cards could add more.' }),
+    ally && p.hand && [h('h3', { text: p.name + ' holds' }),
+      p.cards ? bundle(p.hand) : h('p', { class: 'muted small-text', text: 'No cards.' }),
+      myGo && h('button', { class: 'btn', text: 'Give ' + p.name + ' cards', onclick: () => { S.ui.tradeTab = 'mate'; openModal({ type: 'trade' }); } })],
     h('div', { class: 'bundle', style: 'justify-content:flex-start' },
       h('span', { class: 'qty' }, ic('cards'), p.cards + ' cards'),
       h('span', { class: 'qty' }, ic('lore'), p.loreCount + ' ' + rules.terms.lore + (p.loreCount === 1 ? ' card' : ' cards')),
