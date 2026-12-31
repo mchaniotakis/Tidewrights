@@ -57,7 +57,7 @@ function buildDeck(nPlayers, rng) {
 function normalizeOptions(o = {}) {
   const target = isInt(o.target) ? Math.max(6, Math.min(15, o.target)) : 10;
   const mapSize = ['small', 'auto', 'large'].includes(o.mapSize) ? o.mapSize : 'auto';
-  return { target, mapSize, fairWinds: o.fairWinds !== false, hints: o.hints !== false };
+  return { target, mapSize, fairWinds: o.fairWinds !== false, hints: o.hints === true };
 }
 
 function createGame(defs, options, rng = Math.random) {

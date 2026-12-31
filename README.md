@@ -106,8 +106,8 @@ only. The server limits how many tables and requests one visitor can make.
   building or player card explains it.
 - Someone taking too long? Tap their player card (or the Nudge button that shows
   up after 20 seconds) to buzz their phone.
-- "Starting hints" in the lobby puts a number on each starting corner: how many
-  of the 36 dice rolls pay there. Turn it off for experienced groups.
+- "Starting hints" in the lobby (off unless the host switches it on) puts a number
+  on each starting corner: how many of the 36 dice rolls pay there.
 - Animations can be switched off in the Menu (they follow the phone's
   "reduce motion" setting by default).
 

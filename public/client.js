@@ -1025,8 +1025,8 @@ function renderLobby() {
         seg(o.mapSize, [['small', 'Small'], ['auto', 'Auto'], ['large', 'Large']], (v) => setOpt({ mapSize: v }))),
       h('div', { class: 'opt' }, h('div', null, 'Fair winds', h('div', { class: 'hint', text: 'Rolling doubles earns a free resource' })),
         seg(o.fairWinds ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], (v) => setOpt({ fairWinds: v === 'on' }))),
-      h('div', { class: 'opt' }, h('div', null, 'Starting hints', h('div', { class: 'hint', text: 'Shows how strong each starting corner is' })),
-        seg(o.hints !== false ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], (v) => setOpt({ hints: v === 'on' })))),
+      h('div', { class: 'opt' }, h('div', null, 'Starting hints', h('div', { class: 'hint', text: 'Numbers on starting corners: rolls out of 36 that pay' })),
+        seg(o.hints ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], (v) => setOpt({ hints: v === 'on' })))),
     host
       ? [h('div', { class: 'row' },
           h('button', { class: 'btn', text: '+ Add a bot', disabled: S.seats.length >= 6, onclick: () => send('addBot') }),
@@ -1475,7 +1475,7 @@ function renderDice() {
 }
 
 // What the player should tap, in words.
-const hintsOn = (g, pl) => !!pl && !!pl.setup && pl.kind === 'hut' && g.options.hints !== false;
+const hintsOn = (g, pl) => !!pl && !!pl.setup && pl.kind === 'hut' && g.options.hints === true;
 // For each corner: how many of the 36 possible dice rolls pay out there.
 function cornerStrength(b, ids) {
   const of = {};
