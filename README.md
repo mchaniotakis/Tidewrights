@@ -1,48 +1,107 @@
 # Tidewrights
 
 An original hex-tile building and trading game for 2 to 6 friends, played in the
-browser on a computer or a phone. One person runs the server; everyone else just
-opens a link. No accounts, no installs, no dependencies beyond Node.js.
+browser on a computer or a phone. Run it on your own computer or host it online;
+either way friends just open a link. No accounts, no installs, no dependencies
+beyond Node.js.
 
-## Start it
+## How a game starts
+
+1. Open the game and press **Start a new table**. The table gets a six-character
+   code, for example `KELP42`.
+2. Invite friends from the lobby: **Copy link**, **Share** (the phone's share
+   sheet), or **QR code** for a friend sitting next to you. They can also type
+   the code on the start page.
+3. The first person at the table is the host: they add bots, set the options
+   and start the game.
+
+A server can hold many tables at once; each one is separate.
+
+## Run it on your own computer
 
     ./play.sh
 
-This starts the server and opens the game in your browser (on a Mac you can also
-double-click `start.command`). Ctrl+C stops it. The terminal prints the
-addresses to share with friends.
-
-## Try it on your own
+starts the server and opens the start page (on a Mac you can also double-click
+`start.command`). Ctrl+C stops it.
 
     ./play.sh 3
 
-opens three tabs, each a separate player, so you can play a whole table by
-yourself: join in each tab, start the game in the first one, then switch tabs
-as the turn moves around. Add `--fresh` to forget the saved table first. You
-can also just join once and press "Add a bot" in the lobby.
+opens a new table in three tabs, each a separate player, so you can try a whole
+game alone. Add `--fresh` to forget all saved tables first. You can also join
+once and press "Add a bot" in the lobby.
 
 Without the script: `node server.js`, then open http://localhost:8787. Another
 port: `PORT=9000 ./play.sh`.
 
-## Playing with friends over Tailscale
+### Friends over Tailscale
 
 1. Make sure Tailscale is connected on this computer.
-2. Start the server and send friends the "Friends on Tailscale" address it prints,
-   for example `http://your-machine.your-tailnet.ts.net:8787`.
+2. Start the server and a table. On this computer the invite box already shows
+   the Tailscale address (and the Wi-Fi one under "Other"), not `localhost`.
 3. Friends must be able to reach this machine on your tailnet: either they are in
    the same tailnet, or you share this machine with them from the Tailscale admin
    console (Machines, then Share).
 
 If macOS asks whether `node` may accept incoming connections, allow it.
 
+## Host it online (Render)
+
+The repository contains `render.yaml`, which tells Render everything it needs.
+
+1. Push this folder to a GitHub repository (a private one is fine).
+2. In Render choose **New**, then **Blueprint**, pick the repository and apply.
+3. Open the `https://...onrender.com` address Render gives you, start a table
+   and share the invite link.
+
+Every later push to the repository is deployed automatically.
+
+What to expect on Render's free plan:
+
+- The server goes to sleep after 15 minutes with nobody on the page, and the
+  first visit afterwards takes about a minute. While a table is open in
+  someone's browser it stays awake.
+- Its disk is wiped on every sleep, restart and deploy. Games survive anyway:
+  after every move each player's browser receives a sealed copy of the table,
+  and hands it back when the server no longer knows the table. Players see
+  "Bringing your table back" for a moment and carry on. The copy is encrypted
+  with `TIDEWRIGHTS_SECRET` (Render generates it), so nobody can read hidden
+  cards from it. At least one player has to come back with the browser they
+  played in.
+- On a paid plan you can also keep the save file on a disk: see the comments in
+  `render.yaml`.
+
+Other hosts: anything that runs Node 22 with `node server.js` works. The server
+listens on `PORT` and answers `/healthz`. Set `TIDEWRIGHTS_SECRET` to any long
+random text, and `PUBLIC_URL` to the public address. A `Dockerfile` is included
+for hosts that run containers.
+
+Anyone who knows the address can start a table, and anyone with a table's link
+can watch it or take an empty or abandoned seat, so share links with friends
+only. The server limits how many tables and requests one visitor can make.
+
+## When someone drops out
+
+- A closed tab, a locked phone or a lost signal reconnects by itself. The seat
+  is remembered by the browser, so reopening the link (or the start page, which
+  lists "Your tables") puts the player straight back.
+- From a different browser or device: open the invite link and tap **I am
+  (name)**. The seat shows up there as soon as the old connection is gone,
+  which can take a minute or two after a lost signal.
+- To move to another device on purpose, use Menu, then **Play on another
+  device**: it shows a personal QR code and link that carry the seat.
+- Meanwhile the others see the player marked Offline. The host can let a bot
+  play that seat (the button appears next to the status after 20 seconds, or
+  Menu, then Seats), and the player takes it back on return.
+- A move sent on a bad connection is retried automatically and never applied
+  twice.
+
 ## Good to know
 
-- The first person to join is the host: they add bots, set the options and start.
-- The game is saved after every move in `data/save.json`. Stop and restart the
-  server whenever you like; everyone reconnects where they left off.
-- If a friend drops out, the host can let a bot cover their seat (Menu, then Seats).
-  The friend gets back in by opening the link and typing the same name.
-- Delete `data/save.json` to wipe the table completely.
+- Tables are saved after every move in `data/save.json`. Stop and restart the
+  server whenever you like; everyone reconnects where they left off. Delete the
+  file (or `./play.sh --fresh`) to wipe all tables.
+- Unused tables are cleared away: an empty one after 10 minutes, a lobby after
+  12 hours, a finished game after 2 days, an unfinished game after 30 days.
 - Rules are in the game under Menu, then How to play. Tapping a tile, market,
   building or player card explains it.
 - Someone taking too long? Tap their player card (or the Nudge button that shows
@@ -54,9 +113,14 @@ If macOS asks whether `node` may accept incoming connections, allow it.
 
 ## Files
 
-- `server.js` - web server, live updates, saving, bots' turns
+- `server.js` - web server, tables, live updates, saving, bots' turns
 - `game/board.js` - random island generator and hex geometry
 - `game/engine.js` - all the rules
 - `game/bot.js` - the computer players
-- `public/` - the page players see (`index.html`, `style.css`, `client.js`)
-- `test/simulate.js` - plays hundreds of bot games to check the rules: `npm test`
+- `public/` - the page players see (`index.html`, `style.css`, `client.js`,
+  and `qr.js` for the invite QR code)
+- `render.yaml`, `Dockerfile` - hosting
+- `test/simulate.js` - plays hundreds of bot games to check the rules
+- `test/server.js` - starts the server and checks codes, rejoining and recovery
+
+Run both tests with `npm test`.

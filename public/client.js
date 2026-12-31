@@ -273,6 +273,9 @@ function reconnectIfStale(limit) {
 setInterval(() => reconnectIfStale(25000), 5000);
 // Coming back to the page (phone unlocked, tab switched, signal back): check at once.
 document.addEventListener('visibilitychange', () => reconnectIfStale(12000));
+// Leaving the page (closing it, following a link) says goodbye at once, so the
+// others see it straight away; coming back to it reconnects.
+window.addEventListener('pagehide', () => { if (es) es.close(); });
 window.addEventListener('pageshow', () => reconnectIfStale(12000));
 window.addEventListener('online', () => reconnectIfStale(0));
 window.addEventListener('offline', () => { if (CODE && S.loaded) setOnline(false); });
@@ -852,17 +855,16 @@ function renderJoin() {
   note.hidden = !inGame;
   note.textContent = !inGame ? '' : away.length
     ? 'A game is being played. Were you in it? Tap your name to take your seat back. Otherwise you can watch.'
-    : 'A game is being played and everyone in it is connected. You can watch.';
+    : 'A game is being played and everyone in it is connected. You can watch. If you were playing and lost your connection, your name shows up here within a minute or two.';
   $('#join-table').textContent = 'Table ' + CODE;
   const seatsBox = $('#join-seats');
   seatsBox.hidden = !away.length;
   seatsBox.textContent = '';
   append(seatsBox, away.map((x) => h('button', { class: 'btn', onclick: () => send('join', { name: x.name, color: S.ui.color }) },
     h('span', { class: 'dot', style: 'background:' + COLORS[x.color] }), 'I am ' + x.name)));
-  $('#join-name').parentElement.hidden = inGame && !away.length;
-  $('#join-btn').hidden = inGame && !away.length;
+  $('#join-name').parentElement.hidden = inGame;
+  $('#join-btn').hidden = inGame;
   $('#watch-btn').hidden = !inGame;
-  $('#join-btn').textContent = inGame ? 'Take my seat back' : 'Join the table';
   const taken = takenColors(null);
   if (!S.ui.color || taken.has(S.ui.color)) S.ui.color = COLOR_ORDER.find((c) => !taken.has(c)) || COLOR_ORDER[0];
   const box = $('#join-colors');

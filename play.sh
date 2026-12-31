@@ -3,7 +3,7 @@
 #
 #   ./play.sh            start and open one tab (you)
 #   ./play.sh 3          open three tabs, each a separate player, to try a table alone
-#   ./play.sh --fresh    forget the saved table first (combine freely: ./play.sh 3 --fresh)
+#   ./play.sh --fresh    forget all saved tables first (combine freely: ./play.sh 3 --fresh)
 #
 # Ctrl+C stops the server. If it is already running, this only opens the tabs.
 
@@ -34,7 +34,7 @@ if running; then
   echo "Tidewrights is already running on port $PORT."
   [ "$FRESH" = 1 ] && echo "(--fresh ignored: stop the running server first, then run this again.)"
 else
-  [ "$FRESH" = 1 ] && rm -f data/save.json && echo "Starting with a fresh table."
+  [ "$FRESH" = 1 ] && rm -f data/save.json && echo "Starting with no saved tables."
   PORT="$PORT" node server.js &
   SERVER=$!
   trap 'kill "$SERVER" 2>/dev/null; exit 0' INT TERM
@@ -49,13 +49,16 @@ fi
 if [ "$TABS" = 1 ]; then
   show "http://localhost:$PORT/"
 else
-  echo "Opening $TABS tabs. Each one is a different player; the first to join is the host."
+  # One new table for all the tabs.
+  CODE=$(curl -s --max-time 5 -H 'Content-Type: application/json' -d '{"type":"create","token":"play-sh-launcher"}' "http://localhost:$PORT/api" | sed -n 's/.*"code":"\([A-Z0-9]*\)".*/\1/p')
+  [ -n "$CODE" ] || { echo "Could not open a new table."; exit 1; }
+  echo "Opening $TABS tabs at table $CODE. Each one is a different player; the first to join is the host."
   n=1
   while [ "$n" -le "$TABS" ]; do
     # Alternate between two names for this computer so the browser's per-site
     # connection limit is never hit, even with six tabs.
     if [ $((n % 2)) = 1 ]; then host=localhost; else host=127.0.0.1; fi
-    show "http://$host:$PORT/?p=$n"
+    show "http://$host:$PORT/?t=$CODE&p=$n"
     n=$((n + 1))
     sleep 0.4
   done

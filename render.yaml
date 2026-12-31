@@ -1,0 +1,26 @@
+# Render blueprint: in Render choose New, then Blueprint, and pick this repository.
+# Reference: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: tidewrights
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      # Seals the copy of each table that players' browsers keep, so a game
+      # survives the server restarting with an empty disk. Render makes up the
+      # value once and keeps it.
+      - key: TIDEWRIGHTS_SECRET
+        generateValue: true
+
+    # Optional, paid plans only: keep the save file on a disk as well.
+    # Change "plan" above to a paid one, then uncomment both parts.
+    # disk:
+    #   name: tidewrights-data
+    #   mountPath: /var/data
+    #   sizeGB: 1
+    # (and under envVars)
+    #   - key: TIDEWRIGHTS_DATA
+    #     value: /var/data
