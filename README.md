@@ -153,8 +153,10 @@ only. The server limits how many tables and requests one visitor can make.
   building or player card explains it.
 - Someone taking too long? Tap their player card (or the Nudge button that shows
   up after 20 seconds) to buzz their phone.
-- Animations can be switched off in the Menu (they follow the phone's
-  "reduce motion" setting by default).
+- Animations are on by default and can be switched off in the Menu.
+- If the game feels slow on a device, add `&perf=1` to the table's address. A small
+  meter shows the frames drawn per second, with two buttons to switch the glass
+  blur and the drifting waves off and see what each one costs.
 - The dice are thrown in 3D. The server decides the roll; the browser plays the
   throw out in a small physics world and turns each die so the rolled number
   ends on top, then the table updates when the dice come to rest. With

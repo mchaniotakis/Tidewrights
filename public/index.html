@@ -270,8 +270,13 @@
       <button id="menu-btn" class="icon-btn" aria-label="Menu"><svg class="ic"><use href="#i-menu"/></svg></button>
     </header>
     <div id="board-wrap">
-      <div id="sea"></div>
-      <svg id="board" xmlns="http://www.w3.org/2000/svg"></svg>
+      <div id="sea"><i></i></div>
+      <!-- the map is drawn once and then only moved: panning and zooming slide this layer -->
+      <div id="world">
+        <svg id="board" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div id="fogbox" hidden><svg class="fogpiece" xmlns="http://www.w3.org/2000/svg" viewBox="-48 -30 96 60"></svg></div>
+        <svg id="glow" xmlns="http://www.w3.org/2000/svg" hidden></svg>
+      </div>
       <canvas id="dice3d" hidden></canvas>
       <div id="dice" hidden></div>
       <div id="offer" hidden></div>

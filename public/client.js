@@ -23,7 +23,6 @@ const SVGNS = 'http://www.w3.org/2000/svg';
 const ODDS = { 1: 'about 1 roll in 36', 2: 'about 1 roll in 18', 3: 'about 1 roll in 12', 4: 'about 1 roll in 9', 5: 'about 1 roll in 7, the most often of all' };
 const NUDGE_AFTER = 20000; // a Nudge button appears once someone has kept the table waiting this long
 let quietTimer = null;
-const OS_REDUCED = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
 // ------------------------------------------------------------------ tiny DOM helpers
 
@@ -152,12 +151,8 @@ function readBackup(code) {
   return b && typeof b.blob === 'string' && b.rev > 0 ? b : null;
 }
 
-// Animations follow the device's "reduce motion" setting unless the player
-// chooses otherwise in the menu.
-function calm() {
-  const m = store('motion');
-  return m === 'off' || (m !== 'on' && OS_REDUCED);
-}
+// Animations are on unless the player switches them off in the menu.
+function calm() { return store('motion') === 'off'; }
 function applyMotion() { document.documentElement.classList.toggle('calm', calm()); }
 
 // ------------------------------------------------------------------ state
@@ -183,7 +178,7 @@ function freshUi() {
     hideOver: false,
     lastLogN: 0, diceKey: '', lastDice: null, freshRoll: false,
     prevHand: null, handDelta: {}, known: null, fresh: new Set(),
-    info: null, recent: new Map(), fogMove: null,
+    info: null, recent: new Map(),
     counterFor: null, cGive: {}, cWant: {}, quietKey: '', quietSince: Date.now(),
   };
 }
@@ -491,8 +486,12 @@ function diceSlots() {
 }
 function throwDice(dice, msg) {
   if (calm() || document.hidden || $('#screen-game').hidden || !window.Dice3D || !Dice3D.ready()) return false;
-  const res = Dice3D.roll(dice, { canvas: $('#dice3d'), mine: msg.game.turn.player === msg.game.you, onHit: clack, target: diceSlots });
+  const res = Dice3D.roll(dice, {
+    canvas: $('#dice3d'), mine: msg.game.turn.player === msg.game.you, onHit: clack, target: diceSlots,
+    onDone: () => { diceAt = null; $('#dice3d').style.transform = ''; },
+  });
   if (!res) return false;
+  diceAt = { cx: V.cx, cy: V.cy, scale: V.scale, off: V.off, W: V.W, H: V.H }; // they stay on this spot of the map
   rollHold = { msg, rest: [], timer: setTimeout(landDice, res.ms) };
   $('#dice').classList.add('waiting');
   renderPanel();
@@ -630,7 +629,6 @@ function noticeChanges(prev, g) {
   ui.known = keys;
   const now = Date.now();
   for (const k of ui.fresh) if (k[0] !== 'f') ui.recent.set(k, now);
-  if (prev && prev.fog !== g.fog) ui.fogMove = { from: prev.fog, at: now };
 
   if (ui.freshRoll) announceRoll(g);
 }
@@ -777,8 +775,8 @@ function announceRoll(g) {
   if (parts.length) toast('You gathered ' + listText(parts) + '.');
 }
 function boardToClient(x, y) {
-  const r = $('#board').getBoundingClientRect();
-  return { x: r.left + r.width / 2 + (x - V.cx) * V.scale, y: r.top + r.height / 2 + V.off + (y - V.cy) * V.scale };
+  measureView();
+  return { x: V.px + V.W / 2 + (x - V.cx) * V.scale, y: V.py + V.H / 2 + V.off + (y - V.cy) * V.scale };
 }
 // Resource icons fly from the tiles that paid to whoever gathered them.
 function playRollFx() {
@@ -1164,7 +1162,11 @@ function renderLobby() {
 
 // ------------------------------------------------------------------ board: static art
 
-const V = { base: null, cx: 0, cy: 0, z: 1, scale: 1, top: 0, bot: 0, off: 0 };
+// The view of the map: what is in the middle (cx, cy, in board units), how far it
+// is zoomed (z) and so how many screen pixels a board unit takes (scale). W, H,
+// px and py are the part of the screen the map lives in; box is the piece of the
+// board that is painted and R the scale it was last painted at.
+const V = { base: null, box: null, cx: 0, cy: 0, z: 1, scale: 1, top: 0, bot: 0, off: 0, W: 0, H: 0, px: 0, py: 0, R: 0, seaR: 0, seaW: 0, seaH: 0 };
 // A phone held upright: the map fills the screen and everything else floats over it (same test as in style.css).
 const PHONE = window.matchMedia('(max-width: 899.98px) and (orientation: portrait), (max-width: 619.98px)');
 let layers = null;
@@ -1197,6 +1199,20 @@ function buildBoard() {
   V.cx = V.base.x + V.base.w / 2;
   V.cy = V.base.y + V.base.h / 2;
   V.z = 1;
+  V.R = 0; // a new map: paint it
+  // The whole map is always in the picture, with a margin for the shadows that
+  // reach past its edge; moving about is done by sliding the picture (see applyView).
+  const margin = 28;
+  V.box = { x: V.base.x - margin, y: V.base.y - margin, w: V.base.w + margin * 2, h: V.base.h + margin * 2 };
+  const whole = V.box.x + ' ' + V.box.y + ' ' + V.box.w + ' ' + V.box.h;
+  svg.setAttribute('viewBox', whole);
+  const glow = $('#glow'), fogBox = $('#fogbox');
+  glow.setAttribute('viewBox', whole);
+  glow.textContent = '';
+  fogBox.firstElementChild.textContent = '';
+  fogBox.firstElementChild.append(...fogCloud());
+  fogBox.hidden = true;
+  fogSeen = null;
 
   const defs = sv('defs');
   for (const t of Object.keys(rules.terrain)) {
@@ -1317,8 +1333,7 @@ function buildBoard() {
           { opacity: 1, transform: 'none' }], { duration: 430, delay, easing: 'cubic-bezier(.3,.7,.4,1)', fill: 'backwards' });
       }
       const late = { duration: 380, delay: last + 260, easing: 'ease-out', fill: 'backwards' };
-      gMarkets.animate([{ opacity: 0 }, { opacity: 1 }], late);
-      gPieces.animate([{ opacity: 0 }, { opacity: 1 }], late);
+      for (const node of [gMarkets, gPieces, glow, fogBox]) node.animate([{ opacity: 0 }, { opacity: 1 }], late);
     } catch (e) { /* older browser: the board simply appears */ }
   }
 }
@@ -1353,15 +1368,43 @@ function buildingShape(v, kind, color, cls) {
       sv('circle', { cx: 0, cy: 0, r: kind === 'keep' ? 17.5 : 15.5, fill: '#f3ead2', stroke: '#0a1a21', 'stroke-width': 1.8 }),
       sv('use', { href: '#i-' + kind, x: -14.5, y: -15, width: 29, height: 29, style: 'color:' + color })));
 }
+// The fog cloud, drawn around its own middle.
+function fogCloud() {
+  return [
+    sv('ellipse', { cx: -17, cy: 4, rx: 25, ry: 15, fill: '#eef3f5', stroke: '#7d949f', 'stroke-width': 2 }),
+    sv('ellipse', { cx: 15, cy: -7, rx: 26, ry: 17, fill: '#eef3f5', stroke: '#7d949f', 'stroke-width': 2 }),
+    sv('ellipse', { cx: 6, cy: 10, rx: 33, ry: 13, fill: '#eef3f5', stroke: '#7d949f', 'stroke-width': 2 }),
+    sv('ellipse', { cx: 2, cy: 2, rx: 29, ry: 13, fill: '#eef3f5' }),
+    sv('path', { d: 'M-18,2 h20 M-4,9 h24', stroke: '#b9c8cf', 'stroke-width': 2.5, 'stroke-linecap': 'round' }),
+  ];
+}
+const fogShadow = (hex) => sv('ellipse', { cx: hex.x + 7, cy: hex.y + 41, rx: 34, ry: 7, fill: 'rgba(4,20,27,.22)', 'pointer-events': 'none' });
+// A cloud drawn into the map itself: the ghost shown while choosing where the fog goes.
 function fogShape(hex, cls) {
-  return sv('g', { transform: 'translate(' + hex.x + ',' + (hex.y + 14) + ')', 'pointer-events': 'none' },
-    sv('ellipse', { cx: 7, cy: 27, rx: 34, ry: 7, fill: 'rgba(4,20,27,.22)' }),
-    sv('g', { class: cls },
-      sv('ellipse', { cx: -17, cy: 4, rx: 25, ry: 15, fill: '#eef3f5', stroke: '#7d949f', 'stroke-width': 2 }),
-      sv('ellipse', { cx: 15, cy: -7, rx: 26, ry: 17, fill: '#eef3f5', stroke: '#7d949f', 'stroke-width': 2 }),
-      sv('ellipse', { cx: 6, cy: 10, rx: 33, ry: 13, fill: '#eef3f5', stroke: '#7d949f', 'stroke-width': 2 }),
-      sv('ellipse', { cx: 2, cy: 2, rx: 29, ry: 13, fill: '#eef3f5' }),
-      sv('path', { d: 'M-18,2 h20 M-4,9 h24', stroke: '#b9c8cf', 'stroke-width': 2.5, 'stroke-linecap': 'round' })));
+  return sv('g', { 'pointer-events': 'none' }, fogShadow(hex),
+    sv('g', { transform: 'translate(' + hex.x + ',' + (hex.y + 14) + ')' }, sv('g', { class: cls }, fogCloud())));
+}
+// The fog itself drifts for ever, so it is a small layer of its own lying on
+// the map: it can move without the map under it being painted again.
+const FOG_BOX = { x: -48, y: -30, w: 96, h: 60 }; // the same box as the cloud's viewBox in index.html
+let fogSeen = null; // { game, hex }: the tile the cloud was last put on
+function placeFog(b, g) {
+  const box = $('#fogbox'), hex = b.hexes[g.fog];
+  const pct = (v, of) => (v / of * 100).toFixed(3) + '%';
+  box.style.left = pct(hex.x + FOG_BOX.x - V.box.x, V.box.w);
+  box.style.top = pct(hex.y + 14 + FOG_BOX.y - V.box.y, V.box.h);
+  box.style.width = pct(FOG_BOX.w, V.box.w);
+  box.style.height = pct(FOG_BOX.h, V.box.h);
+  box.hidden = false;
+  const from = fogSeen && fogSeen.game === g.id && fogSeen.hex !== g.fog ? b.hexes[fogSeen.hex] : null;
+  fogSeen = { game: g.id, hex: g.fog };
+  // It glides to its new tile instead of jumping.
+  if (!from || calm() || document.hidden) return;
+  try {
+    box.animate([
+      { transform: 'translate(' + pct(from.x - hex.x, FOG_BOX.w) + ',' + pct(from.y - hex.y, FOG_BOX.h) + ')' },
+      { transform: 'translate(0,0)' }], { duration: 700, easing: 'ease-out' });
+  } catch (e) { /* older browser: it simply appears */ }
 }
 
 function renderPieces() {
@@ -1369,6 +1412,11 @@ function renderPieces() {
   if (!g || !b || !layers || S.builtBoardId !== g.id) return;
   const ui = S.ui;
   for (const k of Object.keys(layers)) layers[k].textContent = '';
+  // Everything that pulses (the spots that can be tapped, the piece being placed)
+  // is drawn on a sheet of its own over the map, and the sheet as a whole pulses.
+  const glow = $('#glow');
+  glow.textContent = '';
+  glow.setAttribute('hidden', '');
 
   // Tiles that just paid out glow for a moment.
   if (ui.freshRoll && g.turn && g.turn.dice) {
@@ -1389,22 +1437,9 @@ function renderPieces() {
     node.addEventListener('click', (ev) => { ev.stopPropagation(); tapInfo('building', Number(v)); });
     layers.build.append(node);
   }
-  // The fog glides to its new tile instead of jumping.
-  const fogHex = b.hexes[g.fog];
+  layers.fog.append(fogShadow(b.hexes[g.fog]));
+  placeFog(b, g);
   const nowT = Date.now();
-  const fm = ui.fogMove;
-  const gliding = !!fm && !!b.hexes[fm.from] && nowT - fm.at < 700 && !calm();
-  const fogNode = fogShape(fogHex, gliding ? null : 'fogpiece');
-  if (gliding) {
-    const left = 1 - (nowT - fm.at) / 700;
-    const from = b.hexes[fm.from];
-    try {
-      fogNode.lastChild.animate([
-        { transform: 'translate(' + (from.x - fogHex.x) * left + 'px,' + (from.y - fogHex.y) * left + 'px)' },
-        { transform: 'translate(0px,0px)' }], { duration: Math.max(60, 700 * left), easing: 'ease-out' });
-    } catch (e) { /* older browser: it simply appears */ }
-  }
-  layers.fog.append(fogNode);
 
   // A fading ring marks what other players just built.
   for (const [k, at] of ui.recent) {
@@ -1439,26 +1474,26 @@ function renderPieces() {
   const sel = ui.sel;
   for (const id of pl.ids) {
     const chosen = sel && sel.id === id;
-    let node;
+    // The spot to tap goes on the map; the ring that shows it goes on the glowing sheet.
+    let spot, ring;
     if (pl.kind === 'walkway') {
       const l = edgeLine(b, id, 0.2, 0.8);
-      node = sv('g', { class: 'hot' },
-        sv('line', { x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, stroke: 'transparent', 'stroke-width': 30, 'stroke-linecap': 'round', 'pointer-events': 'all' }),
-        !chosen && sv('line', { class: 'ring', x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, stroke: '#ffc857', 'stroke-width': 9, 'stroke-linecap': 'round', opacity: 0.9 }));
+      spot = sv('line', { x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, stroke: 'transparent', 'stroke-width': 30, 'stroke-linecap': 'round', 'pointer-events': 'all' });
+      ring = sv('line', { x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, stroke: '#ffc857', 'stroke-width': 9, 'stroke-linecap': 'round', opacity: 0.9 });
     } else if (pl.kind === 'fog') {
       const hex = b.hexes[id];
-      node = sv('g', { class: 'hot' },
-        sv('polygon', { points: hexPoints(b, hex), fill: 'transparent', 'pointer-events': 'all' }),
-        !chosen && sv('circle', { class: 'ring', cx: hex.x, cy: hex.y - 25, r: 21, fill: 'rgba(238,243,245,.16)', stroke: '#eef3f5', 'stroke-width': 2.5, 'stroke-dasharray': '6 5' }));
+      spot = sv('polygon', { points: hexPoints(b, hex), fill: 'transparent', 'pointer-events': 'all' });
+      ring = sv('circle', { cx: hex.x, cy: hex.y - 25, r: 21, fill: 'rgba(238,243,245,.16)', stroke: '#eef3f5', 'stroke-width': 2.5, 'stroke-dasharray': '6 5' });
     } else {
       const v = b.vertices[id];
       const keep = pl.kind === 'keep';
-      node = sv('g', { class: 'hot' },
-        sv('circle', { cx: v.x, cy: v.y, r: 28, fill: 'transparent', 'pointer-events': 'all' }),
-        !chosen && sv('circle', { class: 'ring', cx: v.x, cy: v.y, r: keep ? 22 : 13, fill: keep ? 'none' : 'rgba(255,200,87,.4)', stroke: '#ffc857', 'stroke-width': keep ? 4.5 : 3.5 }));
+      spot = sv('circle', { cx: v.x, cy: v.y, r: 28, fill: 'transparent', 'pointer-events': 'all' });
+      ring = sv('circle', { cx: v.x, cy: v.y, r: keep ? 22 : 13, fill: keep ? 'none' : 'rgba(255,200,87,.4)', stroke: '#ffc857', 'stroke-width': keep ? 4.5 : 3.5 });
     }
+    const node = sv('g', { class: 'hot' }, spot);
     node.addEventListener('click', () => tapSpot(pl.kind, id));
     layers.hot.append(node);
+    if (!chosen) glow.append(ring);
   }
   if (sel) {
     let ghost;
@@ -1466,17 +1501,29 @@ function renderPieces() {
     else if (sel.kind === 'fog') ghost = fogShape(b.hexes[sel.id], 'preview');
     else ghost = buildingShape(b.vertices[sel.id], sel.kind, mine, 'preview');
     ghost.setAttribute('pointer-events', 'none');
-    layers.hot.append(ghost);
+    glow.append(ghost);
   }
+  if (glow.childNodes.length) glow.removeAttribute('hidden');
 }
 
 // ------------------------------------------------------------------ board: pan and zoom
+//
+// The map is painted once, at the size it is shown. A drag or a pinch then only
+// slides and stretches that finished picture, which the phone can do at full
+// speed; once the zoom has settled the map is painted afresh so it is sharp.
 
-function applyView() {
-  const svg = $('#board');
-  const wrap = $('#board-wrap');
-  const W = wrap.clientWidth, H = wrap.clientHeight;
-  if (!W || !H || !V.base) return;
+const MAX_PAINT = 12e6; // device pixels the painted map may take; zoomed in past that, it is stretched a little
+const SEA_SLACK = 0.8;  // the sea is laid out larger than the screen, so it still covers it when shrunk this far
+let viewRaf = 0, sharpTimer = 0, fingers = 0;
+
+function measureView() {
+  const r = $('#board-wrap').getBoundingClientRect();
+  V.W = r.width; V.H = r.height; V.px = r.left; V.py = r.top;
+}
+// Works out the view (numbers only) from the pan and zoom asked for.
+function frameView() {
+  const W = V.W, H = V.H;
+  if (!W || !H || !V.base) return false;
   // Room kept clear of the map: on a phone syncHud measures what floats over it.
   if (!PHONE.matches) { V.top = W < 700 ? 54 : 0; V.bot = 0; }
   const room = Math.max(H - V.top - V.bot, Math.min(H, 140));
@@ -1484,33 +1531,93 @@ function applyView() {
   const fit = Math.min(W / V.base.w, room / V.base.h);
   V.z = clamp(V.z, 0.85, 5);
   V.scale = fit * V.z;
-  const vw = W / V.scale, vh = H / V.scale;
   V.cx = clamp(V.cx, V.base.x, V.base.x + V.base.w);
   V.cy = clamp(V.cy, V.base.y, V.base.y + V.base.h);
-  svg.setAttribute('viewBox', (V.cx - vw / 2) + ' ' + (V.cy - vh / 2 - V.off / V.scale) + ' ' + vw + ' ' + vh);
-  // The waves are a layer of their own behind the board (so they can drift
-  // without redrawing it); keep them in step with the map.
-  const sea = $('#sea').style;
-  const tile = 64 * V.scale;
-  sea.setProperty('--tile', tile.toFixed(2) + 'px');
-  sea.backgroundSize = tile.toFixed(2) + 'px ' + (34 * V.scale).toFixed(2) + 'px';
-  sea.backgroundPosition = (W / 2 - V.cx * V.scale).toFixed(1) + 'px ' + (H / 2 + V.off - V.cy * V.scale).toFixed(1) + 'px';
+  return true;
+}
+// The scale the map should be painted at for the zoom it is shown at.
+function paintScale() {
+  const most = Math.sqrt(MAX_PAINT / (V.box.w * V.box.h)) / (window.devicePixelRatio || 1);
+  return Math.min(V.scale, most);
+}
+function paintMap() {
+  V.R = paintScale();
+  const st = $('#world').style;
+  st.width = (V.box.w * V.R).toFixed(2) + 'px';
+  st.height = (V.box.h * V.R).toFixed(2) + 'px';
+}
+function paintSea() {
+  V.seaR = V.scale; V.seaW = V.W; V.seaH = V.H;
+  const sea = $('#sea'), tile = 64 * V.scale, row = 34 * V.scale;
+  sea.style.width = Math.ceil(V.W / SEA_SLACK + tile) + 'px';
+  sea.style.height = Math.ceil(V.H / SEA_SLACK + row) + 'px';
+  sea.style.setProperty('--tile', tile.toFixed(2) + 'px');
+  sea.firstElementChild.style.backgroundSize = tile.toFixed(2) + 'px ' + row.toFixed(2) + 'px';
+}
+// Puts the painted map, the sea and (while they are out) the dice where the view says.
+// sharp: paint the map afresh now if its zoom changed, instead of a moment later.
+function placeView(sharp) {
+  if (viewRaf) { cancelAnimationFrame(viewRaf); viewRaf = 0; }
+  if (!V.base || !V.W || !V.H) return;
+  const s = V.scale, dpr = window.devicePixelRatio || 1;
+  const stale = () => Math.abs(paintScale() / V.R - 1) > 0.002;
+  if (!V.R || (sharp && !fingers && stale())) paintMap();
+  const k = s / V.R;
+  let tx = V.W / 2 + (V.box.x - V.cx) * s, ty = V.H / 2 + V.off + (V.box.y - V.cy) * s;
+  if (Math.abs(k - 1) < 0.001) { tx = Math.round(tx * dpr) / dpr; ty = Math.round(ty * dpr) / dpr; } // on whole pixels, so it stays crisp
+  $('#world').style.transform = 'translate3d(' + tx.toFixed(2) + 'px,' + ty.toFixed(2) + 'px,0) scale(' + k.toFixed(5) + ')';
+
+  // The waves are a layer of their own behind the map, kept in step with it.
+  const fits = V.seaR && s / V.seaR >= SEA_SLACK && s / V.seaR <= 1.7 && V.W <= V.seaW && V.H <= V.seaH;
+  if (!fits || (sharp && !fingers && Math.abs(s / V.seaR - 1) > 0.002)) paintSea();
+  const tile = 64 * s, row = 34 * s;
+  const wrapTo = (v, n) => ((v % n) + n) % n - n;
+  const sx = wrapTo(V.W / 2 - V.cx * s, tile), sy = wrapTo(V.H / 2 + V.off - V.cy * s, row);
+  $('#sea').style.transform = 'translate3d(' + sx.toFixed(2) + 'px,' + sy.toFixed(2) + 'px,0) scale(' + (s / V.seaR).toFixed(5) + ')';
+
+  placeDice();
+  if (stale() || Math.abs(s / V.seaR - 1) > 0.002) sharpenSoon(170);
+}
+// Once nothing has moved for a moment (and no finger is down), paint the map sharp at its new zoom.
+function sharpenSoon(ms) {
+  clearTimeout(sharpTimer);
+  sharpTimer = setTimeout(() => { if (!fingers) placeView(true); }, ms);
+}
+// Measure, work out and show: for everything except a drag in progress.
+function applyView() {
+  measureView();
+  if (frameView()) placeView(true);
+}
+// While a finger is moving the view is shown once per screen refresh, however many moves came in.
+function moveView() {
+  frameView();
+  if (!viewRaf) viewRaf = requestAnimationFrame(() => { viewRaf = 0; placeView(false); });
 }
 function clientToBoard(x, y) {
-  const r = $('#board').getBoundingClientRect();
-  return { x: V.cx + (x - r.left - r.width / 2) / V.scale, y: V.cy + (y - r.top - r.height / 2 - V.off) / V.scale };
+  return { x: V.cx + (x - V.px - V.W / 2) / V.scale, y: V.cy + (y - V.py - V.H / 2 - V.off) / V.scale };
 }
 function zoomAt(x, y, factor) {
   const before = clientToBoard(x, y);
   V.z = clamp(V.z * factor, 0.85, 5);
-  applyView();
+  frameView();
   const after = clientToBoard(x, y);
   V.cx += before.x - after.x;
   V.cy += before.y - after.y;
-  applyView();
+  frameView();
+}
+// The 3D dice lie on the map: while they are out, their canvas follows the
+// spot of the map they were thrown on, however the map is moved or zoomed.
+let diceAt = null; // the view at the moment of the throw
+function placeDice() {
+  if (!diceAt) return;
+  const a = diceAt, k = V.scale / a.scale;
+  const tx = V.W / 2 + (a.cx - V.cx) * V.scale - a.W / 2 * k;
+  const ty = V.H / 2 + V.off + (a.cy - V.cy) * V.scale - (a.H / 2 + a.off) * k;
+  const still = Math.abs(k - 1) < 1e-4 && Math.abs(tx) < 0.05 && Math.abs(ty) < 0.05;
+  $('#dice3d').style.transform = still ? '' : 'translate3d(' + tx.toFixed(2) + 'px,' + ty.toFixed(2) + 'px,0) scale(' + k.toFixed(5) + ')';
 }
 function initPanZoom() {
-  const svg = $('#board');
+  const wrap = $('#board-wrap');
   const pts = new Map();
   let moved = false;
   let start = null;
@@ -1518,22 +1625,26 @@ function initPanZoom() {
     const [a, c] = [...pts.values()];
     return { d: Math.hypot(a.x - c.x, a.y - c.y) || 1, mx: (a.x + c.x) / 2, my: (a.y + c.y) / 2 };
   };
-  svg.addEventListener('pointerdown', (e) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
+  // The cards and buttons lying over the map are not the map.
+  const onMap = (e) => !e.target.closest('#zoom, #offer, #info, #banner');
+  wrap.addEventListener('pointerdown', (e) => {
+    if (!pts.size) moved = false;
+    if ((e.pointerType === 'mouse' && e.button !== 0) || !onMap(e)) return;
+    if (!pts.size) { measureView(); start = { x: e.clientX, y: e.clientY }; }
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pts.size === 1) { moved = false; start = { x: e.clientX, y: e.clientY }; }
+    fingers = pts.size;
   });
   window.addEventListener('pointermove', (e) => {
     const p = pts.get(e.pointerId);
     if (!p) return;
     if (pts.size === 1) {
       if (!moved && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 9) return;
+      if (!moved) wrap.classList.add('dragging');
       moved = true;
-      svg.classList.add('dragging');
       V.cx -= (e.clientX - p.x) / V.scale;
       V.cy -= (e.clientY - p.y) / V.scale;
       p.x = e.clientX; p.y = e.clientY;
-      applyView();
+      moveView();
     } else if (pts.size === 2) {
       const before = spread();
       p.x = e.clientX; p.y = e.clientY;
@@ -1542,32 +1653,63 @@ function initPanZoom() {
       V.cx -= (after.mx - before.mx) / V.scale;
       V.cy -= (after.my - before.my) / V.scale;
       zoomAt(after.mx, after.my, after.d / before.d);
+      moveView();
     }
   });
   const up = (e) => {
     if (!pts.delete(e.pointerId)) return;
-    if (pts.size === 0) svg.classList.remove('dragging');
+    fingers = pts.size;
+    if (fingers) return;
+    wrap.classList.remove('dragging');
+    sharpenSoon(60);
   };
   window.addEventListener('pointerup', up);
   window.addEventListener('pointercancel', up);
   // A drag must not count as a tap on whatever was under the finger.
-  svg.addEventListener('click', (e) => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);
-  svg.addEventListener('wheel', (e) => {
+  wrap.addEventListener('click', (e) => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);
+  wrap.addEventListener('wheel', (e) => {
+    if (!onMap(e)) return;
     e.preventDefault();
+    measureView();
     zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0016)));
+    moveView();
   }, { passive: false });
   // Tapping open water closes the info card.
-  svg.addEventListener('click', () => { if (S.ui.info) { S.ui.info = null; renderInfo(); renderPieces(); } });
+  wrap.addEventListener('click', (e) => { if (S.ui.info && onMap(e)) { S.ui.info = null; renderInfo(); renderPieces(); } });
   for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, (e) => e.preventDefault());
   $('#zoom').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    const r = svg.getBoundingClientRect();
-    if (b.dataset.zoom === 'fit') { V.z = 1; V.cx = V.base.x + V.base.w / 2; V.cy = V.base.y + V.base.h / 2; applyView(); }
-    else zoomAt(r.left + r.width / 2, r.top + r.height / 2, b.dataset.zoom === 'in' ? 1.4 : 1 / 1.4);
+    measureView();
+    if (b.dataset.zoom === 'fit') { V.z = 1; V.cx = V.base.x + V.base.w / 2; V.cy = V.base.y + V.base.h / 2; }
+    else zoomAt(V.px + V.W / 2, V.py + V.H / 2, b.dataset.zoom === 'in' ? 1.4 : 1 / 1.4);
+    applyView();
   });
-  new ResizeObserver(() => { syncHud(); applyView(); }).observe($('#board-wrap'));
+  // Older browsers cut the map off with a box that can still be scrolled by the page itself: keep it at rest.
+  wrap.addEventListener('scroll', () => { if (wrap.scrollTop || wrap.scrollLeft) wrap.scrollTo(0, 0); });
+  new ResizeObserver(() => { syncHud(); applyView(); }).observe(wrap);
   PHONE.addEventListener('change', () => { syncHud(); applyView(); });
+}
+
+// ------------------------------------------------------------------ a frame meter, for chasing slowness
+//
+// Add &perf=1 to the address. It shows how many frames a second the device is
+// really drawing, and lets two effects be switched off to see what they cost.
+function initMeter() {
+  if (!PARAMS.has('perf')) return;
+  const out = h('b', { text: '-- fps' });
+  const flip = (cls, label) => h('button', { text: label, onclick: (e) => e.currentTarget.classList.toggle('off', document.documentElement.classList.toggle(cls)) });
+  document.body.append(h('div', { id: 'meter' }, out, flip('noblur', 'Blur'), flip('nowaves', 'Waves')));
+  let n = 0, worst = 0, last = performance.now(), since = last;
+  const tick = (t) => {
+    n++; worst = Math.max(worst, t - last); last = t;
+    if (t - since >= 1000) {
+      out.textContent = Math.round(n * 1000 / (t - since)) + ' fps \u00B7 slowest ' + Math.round(worst) + ' ms';
+      n = 0; worst = 0; since = t;
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
 }
 
 // ------------------------------------------------------------------ game screen
@@ -1599,8 +1741,13 @@ function syncHud() {
   return true;
 }
 
+let dicePrepared = false;
 function renderGame() {
-  if (window.Dice3D && !calm()) Dice3D.warm();
+  if (window.Dice3D && !calm()) {
+    const loading = Dice3D.warm();
+    // Get the dice ready ahead of the first throw, so that throw does not stutter.
+    if (loading && !dicePrepared) { dicePrepared = true; loading.then(() => setTimeout(() => Dice3D.prepare($('#dice3d')), 500)); }
+  }
   if (S.board && S.builtBoardId !== S.game.id && S.boardId === S.game.id) buildBoard();
   renderTop();
   renderPlayers();
@@ -2265,7 +2412,7 @@ function modalRules() {
       li('The roller moves the fog to any tile. That tile pays nothing while the fog sits on it.'),
       li('The roller then raids one ' + (teams ? 'opponent' : 'player') + ' with a building on that tile and takes a random card.')),
     h('h3', { text: 'Fair winds' }),
-    h('p', { text: 'Roll doubles and you take one resource of your choice (if the host left this on).' }),
+    h('p', { text: 'Roll doubles and you take one resource of your choice (if the host switched this on).' }),
     h('h3', { text: 'Markets' }),
     h('p', { text: 'Anyone can swap 4 of one resource for 1 of another. Build on a market corner for 3 for 1, or 2 for 1 for the resource on its sign.' }),
     h('h3', { text: 'Titles (2 renown each, and they can be taken from you)' }),
@@ -2511,6 +2658,7 @@ function init() {
   $('#home-rules').addEventListener('click', () => openModal({ type: 'rules' }));
   for (const b of document.querySelectorAll('[data-home]')) b.addEventListener('click', () => go(''));
   initPanZoom();
+  initMeter();
   render();
   if (CODE) connect();
   else if (!BAD_CODE) loadMine();

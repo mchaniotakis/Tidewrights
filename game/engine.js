@@ -69,7 +69,7 @@ function normalizeOptions(o = {}) {
   const mapSize = ['small', 'auto', 'large'].includes(o.mapSize) ? o.mapSize : 'auto';
   // Tables saved before teams existed kept the style under "mode".
   const style = styles.get(o.style !== undefined ? o.style : o.mode).id;
-  return { style, mode: styles.mode(o.mode).id, target, teamTarget, mapSize, fairWinds: o.fairWinds !== false };
+  return { style, mode: styles.mode(o.mode).id, target, teamTarget, mapSize, fairWinds: o.fairWinds === true };
 }
 
 // Who sits where. A free-for-all is shuffled; in a team game the teams take

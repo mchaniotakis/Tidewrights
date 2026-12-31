@@ -344,9 +344,24 @@
   }
 
   function stop() {
+    const done = run && run.onDone;
     if (run) cancelAnimationFrame(run.raf);
     run = null;
     if (view) { view.canvas.hidden = true; view.canvas.style.opacity = '0'; }
+    if (done) { try { done(); } catch (e) { /* the caller's own tidying up */ } }
+  }
+
+  // Make the renderer and draw one tiny frame ahead of the first throw, so the
+  // shaders are already built when the dice are thrown and that throw is smooth.
+  function prepare(canvas) {
+    if (!ready() || view || run || !canvas) return;
+    try {
+      view = build(canvas);
+      view.renderer.setSize(16, 16, false);
+      view.camera.position.set(0, 20, 8);
+      view.camera.lookAt(0, 0, 0);
+      view.renderer.render(view.scene, view.camera);
+    } catch (e) { view = null; } // the throw itself will try again, and fall back to flat dice if it must
   }
 
   const HOLD = 0.8, FLY = 0.42;
@@ -376,21 +391,20 @@
     const away = t - r.rec.time - HOLD;
     if (away > 0) {
       // Shown long enough: the dice lift off and shrink into their slots in the corner.
-      if (!r.to) {
-        let spots = null;
-        try { spots = r.target ? r.target() : null; } catch (e) { spots = null; }
-        const box = v.canvas.getBoundingClientRect();
-        r.to = v.dice.map((mesh, i) => {
-          const s = spots && spots[i];
-          const p = s ? onTable(s.x - box.left, s.y - box.top) : null;
-          return { from: mesh.position.clone(), p: p || mesh.position.clone(), scale: s ? Math.max(0.3, Math.min(1, s.size / v.px)) : 0.4 };
-        });
-      }
+      if (!r.from) r.from = v.dice.map((mesh) => mesh.position.clone());
+      // Where the slots are is looked up afresh each frame: the caller may be
+      // moving or stretching the canvas (it follows the map under the dice).
+      let spots = null;
+      try { spots = r.target ? r.target() : null; } catch (e) { spots = null; }
+      const box = v.canvas.getBoundingClientRect();
+      const cs = box.width / v.w || 1;
       const u = Math.min(1, away / FLY), e = ease(u);
       v.dice.forEach((mesh, i) => {
-        const to = r.to[i];
-        const sc = 1 + (to.scale - 1) * e;
-        mesh.position.set(to.from.x + (to.p.x - to.from.x) * e, HALF * sc + Math.sin(u * Math.PI) * 1.1, to.from.z + (to.p.z - to.from.z) * e);
+        const s = spots && spots[i], from = r.from[i];
+        const p = (s && onTable((s.x - box.left) / cs, (s.y - box.top) / cs)) || from;
+        const end = s ? Math.max(0.2, Math.min(1.5, s.size / (v.px * cs))) : 0.4;
+        const sc = 1 + (end - 1) * e;
+        mesh.position.set(from.x + (p.x - from.x) * e, HALF * sc + Math.sin(u * Math.PI) * 1.1, from.z + (p.z - from.z) * e);
         mesh.scale.setScalar(sc);
       });
       fade = u < 0.7 ? 1 : 1 - (u - 0.7) / 0.3;
@@ -409,6 +423,7 @@
   //   opt.mine    my own throw comes from my side of the table
   //   opt.onHit   called with a strength for each knock, to make a sound
   //   opt.target  returns [{x, y, size}] where each die should fly to afterwards
+  //   opt.onDone  called when the dice have gone again
   function roll(values, opt) {
     if (!ready() || !opt || !opt.canvas) return null;
     try {
@@ -419,7 +434,7 @@
       const rec = simulate(C, values, { hx: view.hx, hz: view.hz, dir: opt.mine ? 1 : -1 });
       if (!rec) { stop(); return null; }
       view.floorMat.opacity = 0.4;
-      run = { rec, t0: performance.now(), hit: 0, onHit: opt.onHit, target: opt.target, to: null, raf: 0 };
+      run = { rec, t0: performance.now(), hit: 0, onHit: opt.onHit, target: opt.target, onDone: opt.onDone, from: null, raf: 0 };
       frame();
       return { ms: Math.round(rec.time * 1000) };
     } catch (e) {
@@ -429,7 +444,7 @@
     }
   }
 
-  const api = { warm, ready, roll, stop, simulate, showing, FACE };
+  const api = { warm, ready, prepare, roll, stop, simulate, showing, FACE };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Dice3D = api;
 })(typeof window !== 'undefined' ? window : globalThis);
