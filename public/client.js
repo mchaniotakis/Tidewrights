@@ -1,0 +1,2227 @@
+'use strict';
+/* Tidewrights - browser client. Draws the table the server describes and sends
+   the player's choices back. All rules live on the server. */
+(() => {
+
+// ------------------------------------------------------------------ constants
+
+const RES = ['timber', 'stone', 'reed', 'fish', 'pearl'];
+const LABEL = { timber: 'Timber', stone: 'Stone', reed: 'Reed', fish: 'Fish', pearl: 'Pearl' };
+const TERRAIN = {
+  grove: { res: 'timber', a: '#58ab72', b: '#2f7a4a', name: 'Grove' },
+  quarry: { res: 'stone', a: '#a3aeba', b: '#6c7987', name: 'Quarry' },
+  marsh: { res: 'reed', a: '#c6cc63', b: '#8f9a35', name: 'Marsh' },
+  shoal: { res: 'fish', a: '#6fcde5', b: '#3291b0', name: 'Shoal' },
+  reef: { res: 'pearl', a: '#f7c4b9', b: '#d88a80', name: 'Reef' },
+  sandbar: { res: null, a: '#f3e6bb', b: '#d6c287', name: 'Sandbar' },
+};
+const COLORS = { red: '#e23b3b', blue: '#2f74e6', orange: '#f5821f', violet: '#9156ea', white: '#f6f2e6', black: '#2a2f38' };
+const COLOR_ORDER = ['red', 'blue', 'orange', 'violet', 'white', 'black'];
+const LORE = {
+  scout: { name: 'Scout', icon: 'scout', text: 'Move the fog to any tile and raid one neighbour there. You may play it before you roll. Send out 3 scouts to become the Fogwarden.' },
+  bounty: { name: 'Bounty', icon: 'bounty', text: 'Take any 2 resources from the supply.' },
+  surveyor: { name: 'Surveyor', icon: 'surveyor', text: 'Build 2 walkways for free this turn.' },
+  toll: { name: 'Toll', icon: 'toll', text: 'Name a resource. Every other player hands you up to 2 of it.' },
+  heirloom: { name: 'Heirloom', icon: 'heirloom', text: 'Worth 1 renown. It stays secret until the game ends and never needs to be played.' },
+};
+const BUILD = {
+  walkway: { name: 'Walkway', icon: 'walkway' },
+  hut: { name: 'Hut', icon: 'hut' },
+  keep: { name: 'Keep', icon: 'keep' },
+  lore: { name: 'Lore', icon: 'lore' },
+};
+const SVGNS = 'http://www.w3.org/2000/svg';
+const ODDS = { 1: 'about 1 roll in 36', 2: 'about 1 roll in 18', 3: 'about 1 roll in 12', 4: 'about 1 roll in 9', 5: 'about 1 roll in 7, the most often of all' };
+const NUDGE_AFTER = 20000; // a Nudge button appears once someone has kept the table waiting this long
+let quietTimer = null;
+const OS_REDUCED = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+// ------------------------------------------------------------------ tiny DOM helpers
+
+const $ = (sel, root = document) => root.querySelector(sel);
+
+function append(el, kids) {
+  for (const k of kids.flat(Infinity)) {
+    if (k === null || k === undefined || k === false) continue;
+    el.append(k.nodeType ? k : document.createTextNode(String(k)));
+  }
+}
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  if (props) {
+    for (const k of Object.keys(props)) {
+      const v = props[k];
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'text') el.textContent = v;
+      else if (k === 'style') el.style.cssText = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v === true ? '' : v);
+    }
+  }
+  append(el, kids);
+  return el;
+}
+function sv(tag, attrs, ...kids) {
+  const el = document.createElementNS(SVGNS, tag);
+  if (attrs) {
+    for (const k of Object.keys(attrs)) {
+      const v = attrs[k];
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'text') el.textContent = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v);
+    }
+  }
+  append(el, kids);
+  return el;
+}
+function ic(name, cls, color) {
+  const s = sv('svg', { class: 'ic' + (cls ? ' ' + cls : '') }, sv('use', { href: '#i-' + name }));
+  if (color) s.style.color = color;
+  return s;
+}
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+const sumCards = (c) => RES.reduce((s, r) => s + (c[r] || 0), 0);
+function listText(parts) {
+  if (parts.length <= 1) return parts.join('');
+  return parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1];
+}
+// Opening the page with ?p=2, ?p=3 ... makes this tab a separate player, so one
+// person can try a whole table alone in several tabs (see play.sh).
+const PARAMS = new URLSearchParams(location.search);
+const TEST_PLAYER = (() => {
+  const p = PARAMS.get('p');
+  return p && /^[A-Za-z0-9]{1,8}$/.test(p) ? p : '';
+})();
+// The table this page is showing comes from the address: /?t=KELP42
+const CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
+const TOKEN_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const cleanCode = (raw) => String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const CODE = CODE_RE.test(cleanCode(PARAMS.get('t'))) ? cleanCode(PARAMS.get('t')) : '';
+const BAD_CODE = !CODE && !!PARAMS.get('t');
+const LOCAL_HOST = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname);
+function go(code) {
+  const q = [];
+  if (code) q.push('t=' + code);
+  if (TEST_PLAYER) q.push('p=' + TEST_PLAYER);
+  location.href = '/' + (q.length ? '?' + q.join('&') : '');
+}
+function store(key, value) {
+  const k = 'tidewrights.' + (TEST_PLAYER ? TEST_PLAYER + '.' : '') + key;
+  try {
+    if (value === undefined) return localStorage.getItem(k);
+    localStorage.setItem(k, value);
+  } catch (e) { /* private mode: carry on without saving */ }
+  return null;
+}
+function unstore(key) {
+  try { localStorage.removeItem('tidewrights.' + (TEST_PLAYER ? TEST_PLAYER + '.' : '') + key); } catch (e) { /* ignore */ }
+}
+function storeJson(key, value) {
+  if (value !== undefined) { store(key, JSON.stringify(value)); return null; }
+  try { return JSON.parse(store(key) || 'null'); } catch (e) { return null; }
+}
+
+// What this browser remembers about the tables it has sat at: a line for the
+// start page, and the sealed copy the server hands out after every move. If the
+// server ever forgets the table, the copy is sent back and play carries on.
+function knownTables() {
+  const t = storeJson('tables');
+  return t && typeof t === 'object' && !Array.isArray(t) ? t : {};
+}
+function forgetTable(code) {
+  const t = knownTables();
+  delete t[code];
+  storeJson('tables', t);
+  unstore('backup.' + code);
+}
+function rememberTable(code, info) {
+  const t = knownTables();
+  const old = t[code];
+  if (old && old.you === info.you && old.state === info.state && String(old.names) === String(info.names) && Date.now() - old.t < 60000) return;
+  t[code] = Object.assign(info, { t: Date.now() });
+  const codes = Object.keys(t).sort((a, b) => t[b].t - t[a].t);
+  for (const c of codes.slice(8)) { delete t[c]; unstore('backup.' + c); unstore('seat.' + c); }
+  storeJson('tables', t);
+}
+function readBackup(code) {
+  const b = storeJson('backup.' + code);
+  return b && typeof b.blob === 'string' && b.rev > 0 ? b : null;
+}
+
+// Animations follow the device's "reduce motion" setting unless the player
+// chooses otherwise in the menu.
+function calm() {
+  const m = store('motion');
+  return m === 'off' || (m !== 'on' && OS_REDUCED);
+}
+function applyMotion() { document.documentElement.classList.toggle('calm', calm()); }
+
+// ------------------------------------------------------------------ state
+
+const S = {
+  token: null,
+  seats: [], options: {}, hostId: null, you: null, urls: [],
+  game: null, board: null, boardId: null, builtBoardId: null,
+  sound: store('sound') !== 'off',
+  ui: null,
+  online: false,
+  loaded: false, // the table has arrived at least once
+  gone: false,   // the server does not have this table and we hold no copy of it
+  mine: null,    // start page: the tables the server says we sit at
+};
+function freshUi() {
+  return {
+    color: null, spectate: false,
+    mode: null, sel: null, freeOff: null,
+    modal: null, modalKey: null,
+    tradeTab: 'bank', bankGive: null, bankWant: null, give: {}, want: {},
+    discard: {}, pick: [],
+    hideOver: false,
+    lastLogN: 0, diceKey: '', lastDice: null, freshRoll: false,
+    prevHand: null, handDelta: {}, known: null, fresh: new Set(),
+    info: null, recap: null, snap: null, recent: new Map(), fogMove: null,
+    counterFor: null, cGive: {}, cWant: {}, quietKey: '', quietSince: Date.now(),
+  };
+}
+S.ui = freshUi();
+
+// ------------------------------------------------------------------ networking
+
+let es = null;
+let lastBeat = 0;
+let busy = false;
+let retryTimer = null;
+let fails = 0;
+let downSince = 0;
+let restoring = false;
+let streamId = null;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function setOnline(on) {
+  S.online = on;
+  if (on) downSince = 0;
+  else if (!downSince) downSince = Date.now();
+  renderBanner();
+}
+function renderBanner() {
+  const el = $('#offline');
+  const waitScreen = CODE && !S.loaded && !S.gone;
+  el.hidden = !CODE || S.gone || (S.online && !restoring) || (waitScreen && !restoring);
+  const slow = downSince && Date.now() - downSince > 7000;
+  el.textContent = restoring ? 'Bringing your table back\u2026' : slow ? 'Still trying\u2026 the server may be waking up (up to a minute)' : 'Reconnecting\u2026';
+  if (waitScreen) $('#wait-text').textContent = restoring ? 'Bringing your table back\u2026' : slow ? 'Waking the server up. This can take up to a minute\u2026' : 'Opening the table\u2026';
+}
+setInterval(() => { if (CODE && (!S.online || !S.loaded)) renderBanner(); }, 2000);
+
+function connect() {
+  if (!CODE || S.gone) return;
+  clearTimeout(retryTimer);
+  if (es) es.close();
+  streamId = null;
+  const b = readBackup(CODE);
+  const mine = new EventSource('/events?t=' + CODE + '&token=' + encodeURIComponent(S.token) + '&rev=' + (b ? b.rev : 0));
+  es = mine;
+  lastBeat = Date.now();
+  mine.onopen = () => { lastBeat = Date.now(); fails = 0; };
+  mine.onmessage = (ev) => {
+    lastBeat = Date.now();
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    setOnline(true);
+    onState(msg);
+  };
+  mine.addEventListener('hb', () => { lastBeat = Date.now(); });
+  mine.addEventListener('hello', (ev) => {
+    try { if (mine === es) streamId = JSON.parse(ev.data).cid || null; } catch (e) { /* ignore */ }
+  });
+  mine.addEventListener('nudge', (ev) => {
+    lastBeat = Date.now();
+    let d = {};
+    try { d = JSON.parse(ev.data) || {}; } catch (e) { /* ignore */ }
+    onNudge(d);
+  });
+  // The server hands out a sealed copy of the table after every move...
+  mine.addEventListener('backup', (ev) => {
+    lastBeat = Date.now();
+    try {
+      const d = JSON.parse(ev.data);
+      if (d && typeof d.blob === 'string' && d.rev > 0) storeJson('backup.' + CODE, { rev: d.rev, blob: d.blob });
+    } catch (e) { /* ignore */ }
+  });
+  // ...and asks for it back when it has lost the table, or holds an older one.
+  mine.addEventListener('gone', () => { mine.close(); tableGone(); });
+  mine.addEventListener('stale', () => { giveBackup(); });
+  mine.onerror = () => {
+    if (mine !== es) return;
+    setOnline(false);
+    // The browser retries by itself after a network blip. When it gives up
+    // (the server answered with an error, as a sleeping host does) we retry,
+    // a little slower each time.
+    if (mine.readyState === 2) {
+      fails++;
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(connect, Math.min(8000, 700 * 2 ** Math.min(fails, 4)) + Math.random() * 400);
+    }
+  };
+}
+function reconnectIfStale(limit) {
+  if (!CODE || S.gone || !es || document.hidden) return;
+  if (es.readyState === 2 || Date.now() - lastBeat > limit) connect();
+}
+setInterval(() => reconnectIfStale(25000), 5000);
+// Coming back to the page (phone unlocked, tab switched, signal back): check at once.
+document.addEventListener('visibilitychange', () => reconnectIfStale(12000));
+window.addEventListener('pageshow', () => reconnectIfStale(12000));
+window.addEventListener('online', () => reconnectIfStale(0));
+window.addEventListener('offline', () => { if (CODE && S.loaded) setOnline(false); });
+// Every so often the page tells the server it is still there. That is how
+// the others see who has really dropped out (a phone that lost its signal
+// cannot say goodbye), and it keeps a free host from putting the server to sleep.
+async function beat() {
+  const mine = es;
+  if (!CODE || S.gone || !mine || mine.readyState !== 1 || !streamId) return;
+  try {
+    const r = await fetch('/beat?c=' + encodeURIComponent(streamId), { cache: 'no-store' });
+    if (r.status === 410 && mine === es) connect(); // the server had given up on this stream
+  } catch (e) { /* the stream watchdog deals with a dead connection */ }
+}
+setInterval(beat, 25000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) beat(); });
+
+// One request to the server. Tries again when the answer never arrives; the
+// request id lets the server see that it is the same request, so a move is
+// never made twice.
+async function post(body, tries) {
+  for (let i = 0; ; i++) {
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctl && setTimeout(() => ctl.abort(), 9000);
+    try {
+      const r = await fetch('/api', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: ctl ? ctl.signal : undefined,
+      });
+      if (r.status >= 500) throw new Error('server');
+      return await r.json();
+    } catch (e) {
+      if (i + 1 >= (tries || 1)) return null;
+      await sleep(600 * (i + 1) * (i + 1));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+function requestId() {
+  const bytes = new Uint8Array(9);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+async function send(type, data) {
+  const j = await post({ token: S.token, t: CODE, rid: requestId(), type, ...(data || {}) }, 3);
+  if (!j) { toast('Connection problem. Please try again.', 'err'); return false; }
+  if (j.gone) { tableGone(); return false; }
+  if (!j.ok) toast(j.error || 'That did not work.', 'err');
+  return !!j.ok;
+}
+// Game moves go one at a time so a double tap can never send a move twice.
+async function act(action) {
+  if (busy) return false;
+  busy = true;
+  try { return await send('action', { action }); } finally { busy = false; }
+}
+
+// The server no longer has this table (it restarted on a host that keeps no
+// files). Hand back our sealed copy; without one, the table is gone.
+async function tableGone() {
+  if (restoring || S.gone) return;
+  const b = readBackup(CODE);
+  if (b) {
+    restoring = true;
+    renderBanner();
+    const r = await post({ token: S.token, type: 'restore', blob: b.blob }, 3);
+    restoring = false;
+    renderBanner();
+    if (r && r.ok) { connect(); return; }
+    if (!r) { clearTimeout(retryTimer); retryTimer = setTimeout(connect, 2500); return; }
+  }
+  forgetTable(CODE);
+  S.gone = true;
+  if (es) es.close();
+  render();
+}
+async function giveBackup() {
+  const b = readBackup(CODE);
+  if (b) await post({ token: S.token, type: 'restore', blob: b.blob }, 2);
+}
+
+// Someone at the table is waiting for me.
+function onNudge(d) {
+  toast((typeof d.from === 'string' && d.from ? d.from : 'Someone') + ' is waiting for you!');
+  tone([784, 659, 784], 0.12, 0.14);
+  if (navigator.vibrate) { try { navigator.vibrate([220, 110, 220]); } catch (e) { /* ignore */ } }
+  const pill = $('#turn-pill');
+  pill.classList.remove('buzz');
+  void pill.offsetWidth;
+  pill.classList.add('buzz');
+}
+// The human players everyone is waiting for (not me, not bots, not offline).
+function nudgeTargets(g) {
+  if (!g || g.you < 0 || g.phase === 'over') return [];
+  return g.waiting.filter((i) => {
+    const seat = seatOf(g.players[i]);
+    return i !== g.you && !g.players[i].bot && seat && seat.connected;
+  });
+}
+async function nudge(list) {
+  const g = S.game;
+  if (!g) return;
+  S.ui.quietSince = Date.now();
+  armQuietTimer();
+  const done = [];
+  for (const i of list) if (await send('nudge', { id: g.players[i].id })) done.push(g.players[i].name);
+  if (done.length) toast('Nudged ' + listText(done) + '.');
+  if (S.game) renderPanel();
+}
+function armQuietTimer() {
+  clearTimeout(quietTimer);
+  quietTimer = setTimeout(() => {
+    if (!S.game || $('#screen-game').hidden) return;
+    S.ui.handDelta = {};
+    renderPanel();
+  }, NUDGE_AFTER + 60);
+}
+
+// ------------------------------------------------------------------ sound + notifications
+
+let actx = null;
+function tone(freqs, gap = 0.13, vol = 0.11) {
+  if (!S.sound) return;
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === 'suspended') actx.resume();
+    let t = actx.currentTime + 0.01;
+    for (const f of freqs) {
+      const o = actx.createOscillator();
+      const g = actx.createGain();
+      o.type = 'triangle';
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(vol, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.26);
+      o.connect(g);
+      g.connect(actx.destination);
+      o.start(t);
+      o.stop(t + 0.28);
+      t += gap;
+    }
+  } catch (e) { /* no audio available */ }
+}
+window.addEventListener('pointerdown', () => {
+  if (!S.sound) return;
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === 'suspended') actx.resume();
+  } catch (e) { /* ignore */ }
+}, { passive: true });
+
+function toast(text, kind) {
+  const box = $('#toasts');
+  const el = h('div', { class: 'toast' + (kind ? ' ' + kind : ''), text });
+  box.append(el);
+  while (box.children.length > 3) box.firstChild.remove();
+  setTimeout(() => el.remove(), 3500);
+}
+
+// ------------------------------------------------------------------ incoming state
+
+function onState(msg) {
+  const prev = S.game;
+  S.seats = msg.seats || [];
+  S.options = msg.options || {};
+  S.hostId = msg.hostId;
+  S.you = msg.you;
+  S.urls = msg.urls || [];
+  S.loaded = true;
+  if (msg.board && msg.game) { S.board = msg.board; S.boardId = msg.game.id; }
+  S.game = msg.game;
+  const mySeat = S.seats.find((x) => x.id === S.you);
+  if (mySeat) rememberTable(CODE, { you: mySeat.name, names: S.seats.map((x) => x.name), state: !S.game ? 'lobby' : S.game.phase === 'over' ? 'over' : 'playing' });
+
+  if (!S.game) {
+    const keep = { color: S.ui.color };
+    S.ui = Object.assign(freshUi(), keep);
+    S.builtBoardId = null;
+  } else {
+    const same = prev && prev.id === S.game.id;
+    if (!same) {
+      const keep = { color: S.ui.color, spectate: S.ui.spectate };
+      S.ui = Object.assign(freshUi(), keep);
+    }
+    noticeChanges(same ? prev : null, S.game);
+  }
+  tidyUi();
+  render();
+  if (S.game && S.ui.freshRoll) playRollFx();
+}
+
+function pieceKeys(g) {
+  const out = new Set();
+  for (const e of Object.keys(g.walkways)) out.add('w' + e);
+  for (const v of Object.keys(g.buildings)) out.add(g.buildings[v].kind[0] + v);
+  out.add('f' + g.fog);
+  return out;
+}
+
+// Compare the new state with the last one to drive sounds, toasts and animations.
+function noticeChanges(prev, g) {
+  const ui = S.ui;
+  const me = g.you;
+
+  const topN = g.log.length ? g.log[g.log.length - 1].n : 0;
+  if (prev) {
+    for (const e of g.log) if (e.n > ui.lastLogN && e.personal) toast(e.text);
+  }
+  ui.lastLogN = topN;
+
+  const waitingNow = me >= 0 && g.phase !== 'over' && g.waiting.includes(me);
+  const waitingBefore = prev && prev.phase !== 'over' && prev.waiting.includes(prev.you);
+  if (prev && waitingNow && !waitingBefore) {
+    tone([523, 784]);
+    if (navigator.vibrate) { try { navigator.vibrate(120); } catch (e) { /* ignore */ } }
+  }
+  document.title = waitingNow ? '\u25B6 Your turn \u00B7 Tidewrights' : 'Tidewrights';
+
+  // How long the table has been quiet (drives the Nudge button).
+  const quietKey = g.id + '|' + topN + '|' + g.waiting.join(',') + '|' + (g.trade ? g.trade.id + JSON.stringify(g.trade.responses) : '');
+  if (quietKey !== ui.quietKey) { ui.quietKey = quietKey; ui.quietSince = Date.now(); armQuietTimer(); }
+
+  // A heads-up one turn before mine.
+  const seats = g.players.length;
+  if (prev && me >= 0 && seats > 2 && g.phase === 'play' && prev.phase === 'play'
+    && g.turn.player !== prev.turn.player && (g.turn.player + 1) % seats === me) toast('You are up next.');
+
+  const dice = g.turn && g.turn.dice;
+  const key = dice ? g.turn.number + ':' + dice.join('+') : ui.diceKey;
+  ui.freshRoll = !!(prev && dice && key !== ui.diceKey);
+  ui.diceKey = key;
+  if (dice) ui.lastDice = dice.slice();
+  if (ui.freshRoll) tone([330, 392], 0.07, 0.06);
+
+  if (g.trade && g.trade.from === me) {
+    const before = prev && prev.trade && prev.trade.id === g.trade.id ? prev.trade.responses : {};
+    for (const k of Object.keys(g.trade.responses)) {
+      if (g.trade.responses[k] === 'accept' && before[k] !== 'accept') {
+        toast(g.players[k].name + ' accepts your offer.');
+        ui.modal = { type: 'trade' };
+        ui.tradeTab = 'players';
+      }
+    }
+    const nowC = g.trade.counters || {};
+    const oldC = prev && prev.trade && prev.trade.id === g.trade.id ? prev.trade.counters || {} : {};
+    for (const k of Object.keys(nowC)) {
+      if (JSON.stringify(nowC[k]) !== JSON.stringify(oldC[k])) {
+        toast(g.players[k].name + ' sends a counter-offer.');
+        ui.modal = { type: 'trade' };
+        ui.tradeTab = 'players';
+      }
+    }
+  }
+  if (prev && prev.phase !== 'over' && g.phase === 'over') {
+    ui.hideOver = false;
+    tone([523, 659, 784, 1047], 0.15);
+  }
+
+  ui.handDelta = {};
+  const hand = me >= 0 ? g.players[me].hand : null;
+  if (hand && ui.prevHand) for (const r of RES) ui.handDelta[r] = hand[r] - ui.prevHand[r];
+  ui.prevHand = hand ? { ...hand } : null;
+
+  const keys = pieceKeys(g);
+  ui.fresh = new Set();
+  if (ui.known) for (const k of keys) if (!ui.known.has(k)) ui.fresh.add(k);
+  ui.known = keys;
+  const now = Date.now();
+  for (const k of ui.fresh) if (k[0] !== 'f') ui.recent.set(k, now);
+  if (prev && prev.fog !== g.fog) ui.fogMove = { from: prev.fog, at: now };
+
+  // "While you were away": remember the table when my turn ends, compare when it returns.
+  const wasMine = !!prev && prev.phase === 'play' && prev.turn.player === prev.you;
+  const isMine = me >= 0 && g.phase === 'play' && g.turn.player === me;
+  if (wasMine && !isMine && me >= 0) { ui.snap = snapshot(g); ui.recap = null; }
+  if (!wasMine && isMine && ui.snap) { ui.recap = recapOf(ui.snap, g); ui.snap = null; }
+  if (ui.recap && !(isMine && g.turn.step === 'roll')) ui.recap = null;
+  if (ui.freshRoll) announceRoll(g);
+}
+
+// Drop any selection or dialog that no longer makes sense.
+function tidyUi() {
+  const g = S.game;
+  const ui = S.ui;
+  if (!g) return;
+  const me = g.you;
+  const myMain = g.phase === 'play' && g.turn.player === me && g.turn.step === 'main';
+  if (!myMain) ui.mode = null;
+  if (g.turn && ui.freeOff !== null && ui.freeOff !== g.turn.number) ui.freeOff = null;
+  const pl = placement();
+  if (!pl) ui.sel = null;
+  else if (ui.sel && (ui.sel.kind !== pl.kind || !pl.ids.includes(ui.sel.id))) ui.sel = null;
+  if (pl && !pl.ids.length && ui.mode) ui.mode = null;
+  if (pl && pl.kind === 'fog') ui.info = null;
+  if (ui.modal && ui.modal.type === 'trade' && !myMain) ui.modal = null;
+  if (ui.modal && ui.modal.type === 'seats' && !isHost()) ui.modal = null;
+  if (ui.modal && ui.modal.type === 'counter' && !(g.phase === 'play' && g.trade && me >= 0 && g.trade.from !== me)) ui.modal = null;
+  if (!(g.phase === 'play' && g.turn.step === 'discard' && g.turn.discards[me])) ui.discard = {};
+  if (me >= 0) {
+    const hand = g.players[me].hand;
+    for (const r of RES) if ((ui.give[r] || 0) > hand[r]) ui.give[r] = hand[r];
+    if (ui.bankGive && hand[ui.bankGive] < g.rates[ui.bankGive]) ui.bankGive = null;
+  }
+}
+
+const isHost = () => !!S.you && S.you === S.hostId;
+const colorOf = (p) => COLORS[p.color] || '#888';
+const seatOf = (p) => S.seats.find((s) => s.id === p.id);
+
+// What, if anything, the player should be tapping on the board right now.
+function placement() {
+  const g = S.game;
+  if (!g || g.phase === 'over') return null;
+  const me = g.you;
+  if (me < 0) return null;
+  const hn = g.hints;
+  if (g.phase === 'setup') {
+    if (g.current !== me) return null;
+    return g.setup.step === 'hut' ? { kind: 'hut', ids: hn.huts, setup: true } : { kind: 'walkway', ids: hn.walkways, setup: true };
+  }
+  const t = g.turn;
+  if (t.player !== me) return null;
+  if (t.step === 'fog') return { kind: 'fog', ids: hn.fog };
+  if (t.step !== 'main') return null;
+  let mode = S.ui.mode;
+  if (!mode && t.free > 0 && hn.walkways.length && S.ui.freeOff !== t.number) mode = 'walkway';
+  if (mode === 'walkway') return { kind: 'walkway', ids: hn.walkways, free: t.free };
+  if (mode === 'hut') return { kind: 'hut', ids: hn.huts };
+  if (mode === 'keep') return { kind: 'keep', ids: hn.keeps };
+  return null;
+}
+function placementAction(pl, id) {
+  if (pl.setup) return pl.kind === 'hut' ? { type: 'placeHut', v: id } : { type: 'placeWalkway', e: id };
+  if (pl.kind === 'fog') return { type: 'moveFog', hex: id };
+  if (pl.kind === 'walkway') return { type: 'build', kind: 'walkway', e: id };
+  return { type: 'build', kind: pl.kind, v: id };
+}
+function tapSpot(kind, id) {
+  const pl = placement();
+  if (!pl || pl.kind !== kind || !pl.ids.includes(id)) return;
+  const sel = S.ui.sel;
+  if (sel && sel.kind === kind && sel.id === id) return confirmSpot();
+  S.ui.sel = { kind, id };
+  tone([660], 0.1, 0.04);
+  renderPieces();
+  renderPanel();
+}
+async function confirmSpot() {
+  const pl = placement();
+  const sel = S.ui.sel;
+  if (!pl || !sel) return;
+  const ok = await act(placementAction(pl, sel.id));
+  if (ok) {
+    S.ui.sel = null;
+    S.ui.mode = null;
+    tone([440, 587], 0.09, 0.07);
+  }
+}
+function cancelPlacement() {
+  const g = S.game;
+  if (S.ui.sel) S.ui.sel = null;
+  else {
+    if (!S.ui.mode && g.turn && g.turn.free > 0) S.ui.freeOff = g.turn.number;
+    S.ui.mode = null;
+  }
+  renderPieces();
+  renderPanel();
+}
+
+// ------------------------------------------------------------------ roll payouts, recap and tap-for-info
+
+// Who gets what from the roll that just happened (the same sum the server did).
+function rollGains(g) {
+  const out = [];
+  if (!S.board || !g.turn || !g.turn.dice) return out;
+  const sum = g.turn.dice[0] + g.turn.dice[1];
+  for (const hex of S.board.hexes) {
+    const res = TERRAIN[hex.terrain].res;
+    if (!res || hex.number !== sum || hex.id === g.fog) continue;
+    for (const v of hex.verts) {
+      const bd = g.buildings[v];
+      if (bd) out.push({ hex, owner: bd.owner, res, n: bd.kind === 'keep' ? 2 : 1 });
+    }
+  }
+  return out;
+}
+function announceRoll(g) {
+  const sum = g.turn.dice[0] + g.turn.dice[1];
+  if (sum === 7) return toast('A 7! The fog rolls in.');
+  if (g.you < 0) return;
+  const mine = {};
+  for (const x of rollGains(g)) if (x.owner === g.you) mine[x.res] = (mine[x.res] || 0) + x.n;
+  const parts = RES.filter((r) => mine[r]).map((r) => mine[r] + ' ' + r);
+  if (parts.length) toast('You gathered ' + listText(parts) + '.');
+}
+function boardToClient(x, y) {
+  const r = $('#board').getBoundingClientRect();
+  return { x: r.left + r.width / 2 + (x - V.cx) * V.scale, y: r.top + r.height / 2 + V.top / 2 + (y - V.cy) * V.scale };
+}
+// Resource icons fly from the tiles that paid to whoever gathered them.
+function playRollFx() {
+  const g = S.game;
+  if (calm() || document.hidden || !g || $('#screen-game').hidden) return;
+  const layer = $('#fx');
+  let delay = 0, count = 0;
+  for (const gain of rollGains(g)) {
+    for (let k = 0; k < gain.n && count < 16; k++) {
+      const target = gain.owner === g.you
+        ? document.querySelector('#panel .hand .res[data-res="' + gain.res + '"]')
+        : document.querySelectorAll('#players .pcard')[gain.owner];
+      if (!target || !target.getClientRects().length) continue;
+      const from = boardToClient(gain.hex.x + (k ? 14 : 0), gain.hex.y - 24);
+      const tr = target.getBoundingClientRect();
+      const to = { x: clamp(tr.left + tr.width / 2, 0, window.innerWidth), y: tr.top + tr.height / 2 };
+      const el = h('div', { class: 'fly' }, ic(gain.res));
+      layer.append(el);
+      count++;
+      const frames = [
+        { transform: 'translate(' + from.x + 'px,' + from.y + 'px) scale(.5)', opacity: 0 },
+        { transform: 'translate(' + from.x + 'px,' + (from.y - 16) + 'px) scale(1.3)', opacity: 1, offset: 0.2 },
+        { transform: 'translate(' + to.x + 'px,' + to.y + 'px) scale(.75)', opacity: 0.95 },
+      ];
+      try {
+        el.animate(frames, { duration: 900, delay, easing: 'cubic-bezier(.5,0,.3,1)', fill: 'both' }).onfinish = () => el.remove();
+      } catch (e) { el.remove(); }
+      setTimeout(() => el.remove(), 2600);
+      delay += 70;
+    }
+  }
+}
+
+function snapshot(g) {
+  const per = g.players.map((p) => ({ hut: 0, keep: 0, walkway: 0, renown: p.renown }));
+  for (const b of Object.values(g.buildings)) per[b.owner][b.kind]++;
+  for (const o of Object.values(g.walkways)) per[o].walkway++;
+  return { per, titles: { ...g.titles }, fog: g.fog, hand: { ...g.players[g.you].hand } };
+}
+// What changed between the end of my last turn and now.
+function recapOf(old, g) {
+  const now = snapshot(g);
+  const me = g.you;
+  const titles = [['wayfinder', 'Wayfinder'], ['fogwarden', 'Fogwarden']];
+  const lines = [];
+  g.players.forEach((p, i) => {
+    if (i === me || !old.per[i]) return;
+    const a = old.per[i], c = now.per[i];
+    const keeps = c.keep - a.keep, huts = c.hut - a.hut + keeps, ways = c.walkway - a.walkway;
+    const parts = [];
+    if (huts > 0) parts.push(huts === 1 ? 'built a hut' : 'built ' + huts + ' huts');
+    if (keeps > 0) parts.push(keeps === 1 ? 'raised a keep' : 'raised ' + keeps + ' keeps');
+    if (ways > 0) parts.push(ways === 1 ? 'built a walkway' : 'built ' + ways + ' walkways');
+    for (const [key, label] of titles) if (now.titles[key] === i && old.titles[key] !== i) parts.push('became the ' + label);
+    if (parts.length) lines.push({ i, text: listText(parts) });
+  });
+  const lost = titles.filter(([key]) => old.titles[key] === me && now.titles[key] !== me).map((t) => t[1]);
+  const delta = {};
+  for (const r of RES) if (now.hand[r] !== old.hand[r]) delta[r] = now.hand[r] - old.hand[r];
+  const fogMoved = now.fog !== old.fog;
+  const fogOnMe = fogMoved && !!S.board && S.board.hexes[g.fog].verts.some((v) => g.buildings[v] && g.buildings[v].owner === me);
+  if (!lines.length && !lost.length && !Object.keys(delta).length && !fogMoved) return null;
+  return { lines, lost, delta, fogMoved, fogOnMe };
+}
+
+function tapInfo(type, id) {
+  const pl = placement();
+  if (pl && pl.kind === 'fog') return;
+  const cur = S.ui.info;
+  S.ui.info = cur && cur.type === type && cur.id === id ? null : { type, id };
+  renderInfo();
+  renderPieces();
+}
+function closeInfo() {
+  if (S.ui.info) S.ui.info = null;
+  else S.ui.recap = null;
+  renderInfo();
+  renderPieces();
+}
+function infoContent(g, inf) {
+  const b = S.board;
+  const head = (iconName, title, color) => h('div', { class: 'info-head' }, iconName && ic(iconName, null, color), h('span', { text: title }),
+    h('button', { class: 'x-btn', 'aria-label': 'Close', text: '\u00D7', onclick: closeInfo }));
+  const names = (owners) => listText([...new Set(owners)].map((o) => (o === g.you ? 'you' : g.players[o].name)));
+  if (inf.type === 'hex') {
+    const hex = b.hexes[inf.id];
+    const t = TERRAIN[hex.terrain];
+    if (!t.res) return [head('starfish', 'Sandbar'), h('div', { class: 'info-lines' }, h('div', { text: 'Gives nothing. The fog starts the game here.' }))];
+    const amounts = {};
+    for (const v of hex.verts) { const bd = g.buildings[v]; if (bd) amounts[bd.owner] = (amounts[bd.owner] || 0) + (bd.kind === 'keep' ? 2 : 1); }
+    const who = Object.keys(amounts).map((o) => (Number(o) === g.you ? 'you' : g.players[o].name) + ' (' + amounts[o] + ')');
+    return [head(t.res, t.name + ': gives ' + t.res), h('div', { class: 'info-lines' },
+      h('div', { text: 'Pays when a ' + hex.number + ' is rolled, ' + ODDS[6 - Math.abs(7 - hex.number)] + '.' }),
+      h('div', { text: who.length ? 'Gathering here each time: ' + listText(who) + '.' : 'Nobody has built on its corners yet.' }),
+      hex.id === g.fog && h('div', { class: 'warn', text: 'The fog is sitting here, so it pays nothing for now.' }))];
+  }
+  if (inf.type === 'market') {
+    const m = b.markets[inf.id];
+    const e = b.edges[m.edge];
+    const users = [e.a, e.b].map((v) => g.buildings[v]).filter(Boolean).map((bd) => bd.owner);
+    return [head(m.type === 'any' ? 'trade' : m.type, 'Market'), h('div', { class: 'info-lines' },
+      h('div', { text: m.type === 'any' ? 'Swap 3 of any one resource for 1 of your choice.' : 'Swap 2 ' + m.type + ' for 1 resource of your choice.' }),
+      h('div', { text: users.length ? 'Used by ' + names(users) + '.' : 'To use it, build a hut on one of the two corners its pier touches.' }))];
+  }
+  const bd = g.buildings[inf.id];
+  if (!bd) return null;
+  const owner = g.players[bd.owner];
+  const market = b.vertices[inf.id].market;
+  return [head(bd.kind, (bd.owner === g.you ? 'Your ' : owner.name + "'s ") + bd.kind, colorOf(owner)), h('div', { class: 'info-lines' },
+    h('div', { text: bd.kind === 'keep' ? 'Worth 2 renown. Gathers 2 from each tile around it and stores 1 extra card through the fog.' : 'Worth 1 renown. Gathers 1 from each tile around it.' }),
+    market && h('div', { text: 'Sits on a market corner: ' + (market === 'any' ? '3 of a kind for 1.' : '2 ' + market + ' for 1.') }))];
+}
+function recapContent(g, rc) {
+  return [
+    h('div', { class: 'info-head' }, h('span', { text: 'While you were away' }), h('button', { class: 'x-btn', 'aria-label': 'Close', text: '\u00D7', onclick: closeInfo })),
+    h('div', { class: 'info-lines' },
+      rc.lines.map((l) => h('div', { class: 'logline' }, h('span', { class: 'dot', style: 'background:' + colorOf(g.players[l.i]) }), h('span', { text: g.players[l.i].name + ' ' + l.text + '.' }))),
+      rc.fogMoved && h('div', { class: rc.fogOnMe ? 'warn' : null, text: rc.fogOnMe ? 'The fog moved onto one of your tiles.' : 'The fog moved.' }),
+      rc.lost.length > 0 && h('div', { class: 'warn', text: 'You lost the ' + listText(rc.lost) + ' title.' }),
+      Object.keys(rc.delta).length > 0 && h('div', { class: 'bundle', style: 'justify-content:flex-start;align-items:center' }, h('span', { text: 'Your cards:' }),
+        RES.filter((r) => rc.delta[r]).map((r) => h('span', { class: 'qty' }, ic(r), (rc.delta[r] > 0 ? '+' : '\u2212') + Math.abs(rc.delta[r]))))),
+  ];
+}
+// The small card at the bottom of the map: info about something tapped, or the recap.
+function renderInfo() {
+  const box = $('#info');
+  const g = S.game;
+  let content = null;
+  if (g && $('#offer').hidden) {
+    if (S.ui.info) content = infoContent(g, S.ui.info);
+    else if (S.ui.recap) content = recapContent(g, S.ui.recap);
+  }
+  box.textContent = '';
+  box.hidden = !content;
+  if (content) append(box, content);
+}
+
+// ------------------------------------------------------------------ top-level render
+
+function render() {
+  const inGame = !!S.game;
+  const seated = !!S.you;
+  let screen = 'lobby';
+  if (!CODE) screen = BAD_CODE ? 'gone' : 'home';
+  else if (S.gone) screen = 'gone';
+  else if (!S.loaded) screen = 'wait';
+  else if (inGame && (seated || S.ui.spectate)) screen = 'game';
+  else if (!seated) screen = 'join';
+  for (const n of ['home', 'wait', 'gone', 'join', 'lobby', 'game']) $('#screen-' + n).hidden = n !== screen;
+  renderBanner();
+  if (screen === 'home') renderHome();
+  if (screen === 'gone') renderGone();
+  if (screen === 'join') renderJoin();
+  if (screen === 'lobby') renderLobby();
+  if (screen === 'game') renderGame();
+  renderModal();
+}
+
+// ------------------------------------------------------------------ join + lobby
+
+function takenColors(exceptId) {
+  return new Set(S.seats.filter((s) => s.id !== exceptId).map((s) => s.color));
+}
+function swatches(selected, taken, onPick) {
+  return COLOR_ORDER.map((c) => h('button', {
+    class: 'swatch' + (c === selected ? ' sel' : '') + (taken.has(c) ? ' taken' : ''),
+    style: 'background:' + COLORS[c], 'aria-label': c, title: c,
+    onclick: () => onPick(c),
+  }));
+}
+function renderJoin() {
+  const inGame = !!S.game;
+  const note = $('#join-note');
+  // Seats whose player has dropped out: one tap takes a seat back.
+  const away = S.seats.filter((x) => !x.bot && !x.connected);
+  note.hidden = !inGame;
+  note.textContent = !inGame ? '' : away.length
+    ? 'A game is being played. Were you in it? Tap your name to take your seat back. Otherwise you can watch.'
+    : 'A game is being played and everyone in it is connected. You can watch.';
+  $('#join-table').textContent = 'Table ' + CODE;
+  const seatsBox = $('#join-seats');
+  seatsBox.hidden = !away.length;
+  seatsBox.textContent = '';
+  append(seatsBox, away.map((x) => h('button', { class: 'btn', onclick: () => send('join', { name: x.name, color: S.ui.color }) },
+    h('span', { class: 'dot', style: 'background:' + COLORS[x.color] }), 'I am ' + x.name)));
+  $('#join-name').parentElement.hidden = inGame && !away.length;
+  $('#join-btn').hidden = inGame && !away.length;
+  $('#watch-btn').hidden = !inGame;
+  $('#join-btn').textContent = inGame ? 'Take my seat back' : 'Join the table';
+  const taken = takenColors(null);
+  if (!S.ui.color || taken.has(S.ui.color)) S.ui.color = COLOR_ORDER.find((c) => !taken.has(c)) || COLOR_ORDER[0];
+  const box = $('#join-colors');
+  box.parentElement.hidden = inGame;
+  box.textContent = '';
+  append(box, swatches(S.ui.color, taken, (c) => { S.ui.color = c; store('color', c); renderJoin(); }));
+}
+async function doJoin() {
+  const input = $('#join-name');
+  const name = input.value.trim();
+  if (!name) { toast('Please enter a name.', 'err'); input.focus(); return; }
+  store('name', name);
+  input.blur();
+  await send('join', { name, color: S.ui.color });
+}
+
+// Where friends can reach this table. On the host's own computer "localhost"
+// is useless to them, so the server's Tailscale / Wi-Fi addresses are used.
+function inviteLinks() {
+  const q = '/?t=' + CODE;
+  if (LOCAL_HOST && S.urls.length) return S.urls.slice(0, 2).map((u) => ({ label: u.label, url: u.url + q }));
+  return [{ label: 'Invite link', url: location.origin + q }];
+}
+let qrFor = null; // the link whose QR code is showing
+function qrBox(url, caption) {
+  const QR = window.TidewrightsQR;
+  const m = QR && QR.encode(url);
+  if (!m) return h('p', { class: 'muted small-text', text: 'This link is too long for a QR code. Use Copy instead.' });
+  const size = m.length + 8;
+  return h('div', { class: 'qr' },
+    sv('svg', { viewBox: '0 0 ' + size + ' ' + size, role: 'img', 'aria-label': 'QR code', 'shape-rendering': 'crispEdges' },
+      sv('rect', { width: size, height: size, fill: '#fff' }), sv('path', { d: QR.path(m, 4), fill: '#000' })),
+    h('small', { text: caption }));
+}
+let linkIndex = 0; // which of the server's addresses the invite box shows
+function shareBox(redraw) {
+  const links = inviteLinks();
+  const link = links[linkIndex % links.length];
+  const canShare = typeof navigator.share === 'function';
+  const open = qrFor === link.url;
+  return h('div', { class: 'share' },
+    h('div', { class: 'share-top' }, h('span', { class: 'tag', text: link.label }), h('code', { text: link.url.replace(/^https?:\/\//, '') }),
+      links.length > 1 && h('button', { class: 'btn small ghost', text: 'Other', title: 'Show another address for this table', onclick: () => { linkIndex++; qrFor = null; redraw(); } })),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn small', text: 'Copy link', onclick: () => copyText(link.url) }),
+      canShare && h('button', { class: 'btn small', text: 'Share', onclick: () => { navigator.share({ title: 'Tidewrights', text: 'Join my Tidewrights table (code ' + CODE + ')', url: link.url }).catch(() => {}); } }),
+      h('button', { class: 'btn small' + (open ? ' primary' : ''), text: open ? 'Hide QR' : 'QR code', onclick: () => { qrFor = open ? null : link.url; redraw(); } })),
+    open && qrBox(link.url, 'Point a phone camera here to join'));
+}
+function copyText(text, message) {
+  const done = (ok) => toast(ok ? (message || 'Link copied. Send it to your friends.') : 'Could not copy. Long-press the link instead.', ok ? '' : 'err');
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(() => done(true), () => done(false));
+    return;
+  }
+  const ta = h('textarea', { style: 'position:fixed;opacity:0;left:0;top:0' });
+  ta.value = text;
+  document.body.append(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  ta.remove();
+  done(ok);
+}
+
+// ------------------------------------------------------------------ start page
+
+// The tables this browser sits at: what the server reports, plus any it has
+// lost but that this browser still holds a sealed copy of.
+function renderHome() {
+  const known = knownTables();
+  const rows = [];
+  const listed = new Set();
+  const row = (code, info, saved) => h('button', { class: 'table-row' + (info.state === 'playing' ? ' live' : ''), onclick: () => go(code) },
+    h('span', { class: 'code', text: code }),
+    h('span', { class: 'who' }, h('b', { text: info.you ? 'You are ' + info.you : 'Your table' }), h('small', { text: (info.names || []).join(', ') })),
+    h('span', { class: 'tag' + (info.state === 'playing' ? ' gold' : ''), text: saved ? 'Saved here' : info.state === 'playing' ? 'Playing' : info.state === 'over' ? 'Finished' : 'Lobby' }));
+  for (const t of S.mine || []) { rows.push(row(t.code, t, false)); listed.add(t.code); }
+  for (const code of Object.keys(known).sort((a, b) => known[b].t - known[a].t)) {
+    if (listed.has(code)) continue;
+    if (readBackup(code)) rows.push(row(code, known[code], !!S.mine));
+    else if (!S.mine) rows.push(row(code, known[code], false));
+  }
+  const box = $('#home-tables');
+  box.hidden = !rows.length;
+  box.textContent = '';
+  if (rows.length) append(box, [h('span', { text: rows.length > 1 ? 'Your tables' : 'Your table' }), rows]);
+  $('#home-new').className = 'btn big' + (rows.length ? '' : ' primary');
+}
+async function loadMine() {
+  const known = knownTables();
+  const seats = Object.keys(known).map((c) => ({ t: c, token: store('seat.' + c) })).filter((x) => x.token);
+  const r = await post({ type: 'mine', token: S.token, seats }, 2);
+  if (!r || !r.ok) return;
+  S.mine = r.tables || [];
+  const live = new Set(S.mine.map((t) => t.code));
+  for (const c of Object.keys(known)) if (!live.has(c) && !readBackup(c)) forgetTable(c);
+  render();
+}
+async function createTable() {
+  const btn = $('#home-new');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  const r = await post({ type: 'create', token: S.token }, 2);
+  btn.disabled = false;
+  if (!r) { toast('Connection problem. Please try again.', 'err'); return; }
+  if (!r.ok) { toast(r.error || 'That did not work.', 'err'); return; }
+  go(r.code);
+}
+function joinByCode() {
+  const raw = $('#home-code').value;
+  const link = /[?&]t=([A-Za-z0-9]+)/.exec(raw); // a whole invite link pasted in works too
+  const code = cleanCode(link ? link[1] : raw);
+  if (!CODE_RE.test(code)) { toast('Codes have 6 letters and digits, like KELP42.', 'err'); $('#home-code').focus(); return; }
+  go(code);
+}
+function renderGone() {
+  $('#gone-title').textContent = BAD_CODE ? 'That code does not look right' : 'This table is not here any more';
+  $('#gone-text').textContent = BAD_CODE
+    ? 'Table codes have 6 letters and digits, like KELP42. Check the link you were sent.'
+    : 'Table ' + CODE + ' has ended, or the code is not quite right. Tables are cleared away when nobody has used them for a while.';
+}
+
+function renderLobby() {
+  const card = $('#lobby-card');
+  const me = S.seats.find((s) => s.id === S.you);
+  const host = isHost();
+  const hostSeat = S.seats.find((s) => s.id === S.hostId);
+  const o = S.options;
+  const setOpt = (patch) => send('options', { options: patch });
+  const rows = S.seats.map((s) => h('div', { class: 'seat' },
+    h('span', { class: 'dot', style: 'background:' + COLORS[s.color] }),
+    h('span', { class: 'name', text: s.name }),
+    s.id === S.you && h('span', { class: 'tag gold', text: 'You' }),
+    s.id === S.hostId && h('span', { class: 'tag', text: 'Host' }),
+    s.bot && h('span', { class: 'tag', text: 'Bot' }),
+    !s.connected && h('span', { class: 'tag red', text: 'Offline' }),
+    host && s.id !== S.you && h('button', { class: 'x-btn', 'aria-label': 'Remove ' + s.name, text: '\u00D7', onclick: () => send('removeSeat', { id: s.id }) })));
+  for (let i = S.seats.length; i < 2; i++) rows.push(h('div', { class: 'seat empty', text: 'Waiting for a player\u2026' }));
+
+  const seg = (value, items, onPick) => h('div', { class: 'seg' }, items.map(([v, label]) =>
+    h('button', { class: v === value ? 'on' : '', text: label, onclick: host ? () => onPick(v) : null, disabled: !host && v !== value })));
+
+  card.textContent = '';
+  append(card, [
+    h('div', { class: 'logo' }, h('h2', null, 'Table ', h('span', { class: 'code-big', text: CODE })), h('span', { class: 'tag', style: 'margin-left:auto', text: S.seats.length + ' / 6' })),
+    h('div', { class: 'field' }, h('span', { text: 'Invite your friends' }), shareBox(renderLobby)),
+    h('div', { class: 'seat-list' }, rows),
+    me && h('div', { class: 'field' }, h('span', { text: 'Your colour' }),
+      h('div', { class: 'swatches' }, swatches(me.color, takenColors(me.id), (c) => { store('color', c); send('color', { color: c }); }))),
+    h('div', { class: 'opts' },
+      h('div', { class: 'opt' }, h('div', null, 'Renown to win', h('div', { class: 'hint', text: 'Higher means a longer game' })),
+        h('div', { class: 'stepper' },
+          h('button', { text: '\u2212', disabled: !host, onclick: () => setOpt({ target: o.target - 1 }) }),
+          h('b', { text: o.target }),
+          h('button', { text: '+', disabled: !host, onclick: () => setOpt({ target: o.target + 1 }) }))),
+      h('div', { class: 'opt' }, h('div', null, 'Map size', h('div', { class: 'hint', text: 'Auto fits the number of players' })),
+        seg(o.mapSize, [['small', 'Small'], ['auto', 'Auto'], ['large', 'Large']], (v) => setOpt({ mapSize: v }))),
+      h('div', { class: 'opt' }, h('div', null, 'Fair winds', h('div', { class: 'hint', text: 'Rolling doubles earns a free resource' })),
+        seg(o.fairWinds ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], (v) => setOpt({ fairWinds: v === 'on' }))),
+      h('div', { class: 'opt' }, h('div', null, 'Starting hints', h('div', { class: 'hint', text: 'Shows how strong each starting corner is' })),
+        seg(o.hints !== false ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], (v) => setOpt({ hints: v === 'on' })))),
+    host
+      ? [h('div', { class: 'row' },
+          h('button', { class: 'btn', text: '+ Add a bot', disabled: S.seats.length >= 6, onclick: () => send('addBot') }),
+          h('button', { class: 'btn ghost', text: 'How to play', onclick: () => openModal({ type: 'rules' }) })),
+        h('button', { class: 'btn primary big', text: S.seats.length < 2 ? 'Need 2 players to start' : 'Start the game', disabled: S.seats.length < 2, onclick: () => send('start') })]
+      : [h('p', { class: 'muted', text: 'Waiting for ' + (hostSeat ? hostSeat.name : 'the host') + ' to start the game\u2026' }),
+        h('button', { class: 'btn ghost', text: 'How to play', onclick: () => openModal({ type: 'rules' }) })],
+    h('button', { class: 'btn ghost small', text: 'Leave the table', onclick: async () => { if (await send('leave')) forgetTable(CODE); } }),
+  ]);
+}
+
+// ------------------------------------------------------------------ board: static art
+
+const V = { base: null, cx: 0, cy: 0, z: 1, scale: 1, top: 0 };
+let layers = null;
+
+function hexPoints(b, hex, shrink) {
+  return hex.verts.map((v) => {
+    const p = b.vertices[v];
+    if (!shrink) return p.x + ',' + p.y;
+    return (hex.x + (p.x - hex.x) * shrink).toFixed(1) + ',' + (hex.y + (p.y - hex.y) * shrink).toFixed(1);
+  }).join(' ');
+}
+
+function buildBoard() {
+  const b = S.board;
+  const svg = $('#board');
+  svg.textContent = '';
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const v of b.vertices) {
+    minX = Math.min(minX, v.x); maxX = Math.max(maxX, v.x);
+    minY = Math.min(minY, v.y); maxY = Math.max(maxY, v.y);
+  }
+  const pad = 64;
+  V.base = { x: minX - pad, y: minY - pad, w: maxX - minX + pad * 2, h: maxY - minY + pad * 2 };
+  V.cx = V.base.x + V.base.w / 2;
+  V.cy = V.base.y + V.base.h / 2;
+  V.z = 1;
+
+  const defs = sv('defs');
+  for (const t of Object.keys(TERRAIN)) {
+    defs.append(sv('radialGradient', { id: 'g-' + t, cx: '50%', cy: '32%', r: '80%' },
+      sv('stop', { offset: '0', 'stop-color': TERRAIN[t].a }),
+      sv('stop', { offset: '1', 'stop-color': TERRAIN[t].b })));
+  }
+  defs.append(sv('pattern', { id: 'waves', width: 64, height: 34, patternUnits: 'userSpaceOnUse' },
+    sv('path', { d: 'M0,12 q8,-7 16,0 t16,0', fill: 'none', stroke: 'rgba(255,255,255,.075)', 'stroke-width': 2, 'stroke-linecap': 'round' }),
+    sv('path', { d: 'M32,29 q8,-7 16,0 t16,0', fill: 'none', stroke: 'rgba(255,255,255,.05)', 'stroke-width': 2, 'stroke-linecap': 'round' })));
+  svg.append(defs);
+
+  svg.append(sv('rect', { x: V.base.x - 3000, y: V.base.y - 3000, width: V.base.w + 6000, height: V.base.h + 6000, fill: 'url(#waves)' }));
+
+  // Shallows and a sandy rim around the land.
+  const shallows = sv('g', { fill: '#2f9db3', stroke: '#2f9db3', 'stroke-width': 40, 'stroke-linejoin': 'round', opacity: 0.4 });
+  const rim = sv('g', { fill: '#ecdcab', stroke: '#ecdcab', 'stroke-width': 13, 'stroke-linejoin': 'round' });
+  const shade = sv('g', { fill: '#061a22', stroke: '#061a22', 'stroke-width': 13, 'stroke-linejoin': 'round', opacity: 0.35, transform: 'translate(0,7)' });
+  for (const hex of b.hexes) {
+    const pts = hexPoints(b, hex);
+    shallows.append(sv('polygon', { points: pts }));
+    shade.append(sv('polygon', { points: pts }));
+    rim.append(sv('polygon', { points: pts }));
+  }
+  svg.append(shallows, shade, rim);
+
+  // Markets sit on the coast; their little piers show which two corners they serve.
+  const gMarkets = sv('g');
+  for (const m of b.markets) {
+    const mi = b.markets.indexOf(m);
+    const mg = sv('g', { onclick: (ev) => { ev.stopPropagation(); tapInfo('market', mi); } });
+    gMarkets.append(mg);
+    const e = b.edges[m.edge];
+    const a = b.vertices[e.a], c = b.vertices[e.b];
+    const cx = m.x + m.ox * 41, cy = m.y + m.oy * 41;
+    for (const p of [a, c]) {
+      mg.append(sv('line', { x1: cx, y1: cy, x2: p.x, y2: p.y, stroke: '#3f2510', 'stroke-width': 7.5, 'stroke-linecap': 'round' }));
+      mg.append(sv('line', { x1: cx, y1: cy, x2: p.x, y2: p.y, stroke: '#b9834a', 'stroke-width': 4.5, 'stroke-linecap': 'round' }));
+      mg.append(sv('line', { x1: cx, y1: cy, x2: p.x, y2: p.y, stroke: '#e6bd85', 'stroke-width': 4.5, 'stroke-dasharray': '1.5 6' }));
+    }
+    mg.append(sv('circle', { cx, cy, r: 18, fill: '#0d2731', stroke: '#f3ead2', 'stroke-width': 2 }));
+    if (m.type === 'any') {
+      mg.append(sv('text', { x: cx, y: cy + 5, 'text-anchor': 'middle', 'font-size': 14, 'font-weight': 800, fill: '#f3ead2', text: '3:1' }));
+    } else {
+      mg.append(sv('use', { href: '#i-' + m.type, x: cx - 10.5, y: cy - 16, width: 21, height: 21 }));
+      mg.append(sv('text', { x: cx, y: cy + 13, 'text-anchor': 'middle', 'font-size': 10.5, 'font-weight': 800, fill: '#ffc857', text: '2:1' }));
+    }
+  }
+
+  const gTiles = sv('g');
+  for (const hex of b.hexes) {
+    const tg = sv('g', { onclick: (ev) => { ev.stopPropagation(); tapInfo('hex', hex.id); } });
+    gTiles.append(tg);
+    const t = TERRAIN[hex.terrain];
+    tg.append(sv('polygon', { points: hexPoints(b, hex), fill: 'url(#g-' + hex.terrain + ')', stroke: 'rgba(6,26,34,.6)', 'stroke-width': 2.5, 'stroke-linejoin': 'round' }));
+    tg.append(sv('polygon', { points: hexPoints(b, hex, 0.86), fill: 'none', stroke: 'rgba(255,255,255,.2)', 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+    if (t.res) {
+      tg.append(sv('use', { href: '#i-' + t.res, x: hex.x - 22, y: hex.y - 47, width: 44, height: 44 }));
+      const hot = hex.number === 6 || hex.number === 8;
+      const ink = hot ? '#ff9a70' : '#f3ead2';
+      const pips = 6 - Math.abs(7 - hex.number);
+      const g = sv('g', { transform: 'translate(' + hex.x + ',' + (hex.y + 21) + ')' });
+      g.append(sv('rect', { x: -20, y: -16, width: 40, height: 32, rx: 11, fill: '#0d2731', stroke: ink, 'stroke-width': hot ? 2.6 : 2 }));
+      g.append(sv('text', { x: 0, y: 4.5, 'text-anchor': 'middle', 'font-size': 20, 'font-weight': 800, fill: ink, text: hex.number }));
+      g.append(sv('rect', { x: -pips * 2.6, y: 9, width: pips * 5.2, height: 3, rx: 1.5, fill: ink, opacity: 0.85 }));
+      tg.append(g);
+    } else {
+      tg.append(sv('path', { d: 'M-30,14 q10,-9 20,0 t20,0 t20,0 M-22,26 q8,-7 16,0 t16,0 t16,0', transform: 'translate(' + hex.x + ',' + hex.y + ')', fill: 'none', stroke: '#c7b178', 'stroke-width': 2.5, 'stroke-linecap': 'round' }));
+      tg.append(sv('use', { href: '#i-starfish', x: hex.x - 17, y: hex.y - 38, width: 34, height: 34 }));
+    }
+  }
+  svg.append(gTiles, gMarkets);
+
+  layers = { flash: sv('g'), mark: sv('g'), walk: sv('g'), build: sv('g'), ring: sv('g'), fog: sv('g'), hot: sv('g') };
+  svg.append(layers.flash, layers.mark, layers.walk, layers.build, layers.ring, layers.fog, layers.hot);
+  S.builtBoardId = S.boardId;
+  applyView();
+}
+
+// ------------------------------------------------------------------ board: pieces, fog and tappable spots
+
+function edgeLine(b, e, t0, t1) {
+  const edge = b.edges[e];
+  const a = b.vertices[edge.a], c = b.vertices[edge.b];
+  return {
+    x1: a.x + (c.x - a.x) * t0, y1: a.y + (c.y - a.y) * t0,
+    x2: a.x + (c.x - a.x) * t1, y2: a.y + (c.y - a.y) * t1,
+    mx: (a.x + c.x) / 2, my: (a.y + c.y) / 2,
+  };
+}
+function walkwayShape(b, e, color, cls) {
+  const l = edgeLine(b, e, 0.17, 0.83);
+  const rel = { x1: l.x1 - l.mx, y1: l.y1 - l.my, x2: l.x2 - l.mx, y2: l.y2 - l.my, 'stroke-linecap': 'round' };
+  return sv('g', { transform: 'translate(' + l.mx + ',' + l.my + ')' },
+    sv('g', { class: cls || null },
+      sv('line', { ...rel, stroke: '#0a1a21', 'stroke-width': 13 }),
+      sv('line', { ...rel, stroke: color, 'stroke-width': 8.5 }),
+      sv('line', { ...rel, stroke: 'rgba(255,255,255,.28)', 'stroke-width': 2, transform: 'translate(0,-2)' })));
+}
+function buildingShape(v, kind, color, cls) {
+  return sv('g', { transform: 'translate(' + v.x + ',' + v.y + ')' },
+    sv('g', { class: cls || null },
+      sv('ellipse', { cx: 0, cy: 12, rx: 15, ry: 6, fill: 'rgba(6,26,34,.4)' }),
+      sv('circle', { cx: 0, cy: 0, r: kind === 'keep' ? 17.5 : 15.5, fill: '#f3ead2', stroke: '#0a1a21', 'stroke-width': 1.8 }),
+      sv('use', { href: '#i-' + kind, x: -14.5, y: -15, width: 29, height: 29, style: 'color:' + color })));
+}
+function fogShape(hex, cls) {
+  return sv('g', { transform: 'translate(' + hex.x + ',' + (hex.y + 14) + ')', 'pointer-events': 'none' },
+    sv('g', { class: cls },
+      sv('ellipse', { cx: -17, cy: 4, rx: 25, ry: 15, fill: '#eef3f5', stroke: '#7d949f', 'stroke-width': 2 }),
+      sv('ellipse', { cx: 15, cy: -7, rx: 26, ry: 17, fill: '#eef3f5', stroke: '#7d949f', 'stroke-width': 2 }),
+      sv('ellipse', { cx: 6, cy: 10, rx: 33, ry: 13, fill: '#eef3f5', stroke: '#7d949f', 'stroke-width': 2 }),
+      sv('ellipse', { cx: 2, cy: 2, rx: 29, ry: 13, fill: '#eef3f5' }),
+      sv('path', { d: 'M-18,2 h20 M-4,9 h24', stroke: '#b9c8cf', 'stroke-width': 2.5, 'stroke-linecap': 'round' })));
+}
+
+function renderPieces() {
+  const g = S.game, b = S.board;
+  if (!g || !b || !layers || S.builtBoardId !== g.id) return;
+  const ui = S.ui;
+  for (const k of Object.keys(layers)) layers[k].textContent = '';
+  let strength; // starting-corner hints, worked out once per render when needed
+
+  // Tiles that just paid out glow for a moment.
+  if (ui.freshRoll && g.turn && g.turn.dice) {
+    const sum = g.turn.dice[0] + g.turn.dice[1];
+    for (const hex of b.hexes) {
+      if (hex.number === sum && hex.id !== g.fog) {
+        layers.flash.append(sv('polygon', { points: hexPoints(b, hex), fill: 'rgba(255,240,170,.55)', stroke: '#fff2b0', 'stroke-width': 5, class: 'flash', 'pointer-events': 'none' }));
+      }
+    }
+  }
+
+  for (const e of Object.keys(g.walkways)) {
+    layers.walk.append(walkwayShape(b, e, colorOf(g.players[g.walkways[e]]), ui.fresh.has('w' + e) ? 'pop' : null));
+  }
+  for (const v of Object.keys(g.buildings)) {
+    const bd = g.buildings[v];
+    const node = buildingShape(b.vertices[v], bd.kind, colorOf(g.players[bd.owner]), ui.fresh.has(bd.kind[0] + v) ? 'pop' : null);
+    node.addEventListener('click', (ev) => { ev.stopPropagation(); tapInfo('building', Number(v)); });
+    layers.build.append(node);
+  }
+  // The fog glides to its new tile instead of jumping.
+  const fogHex = b.hexes[g.fog];
+  const nowT = Date.now();
+  const fm = ui.fogMove;
+  const gliding = !!fm && !!b.hexes[fm.from] && nowT - fm.at < 700 && !calm();
+  const fogNode = fogShape(fogHex, gliding ? null : 'fogpiece');
+  if (gliding) {
+    const left = 1 - (nowT - fm.at) / 700;
+    const from = b.hexes[fm.from];
+    try {
+      fogNode.firstChild.animate([
+        { transform: 'translate(' + (from.x - fogHex.x) * left + 'px,' + (from.y - fogHex.y) * left + 'px)' },
+        { transform: 'translate(0px,0px)' }], { duration: Math.max(60, 700 * left), easing: 'ease-out' });
+    } catch (e) { /* older browser: it simply appears */ }
+  }
+  layers.fog.append(fogNode);
+
+  // A fading ring marks what other players just built.
+  for (const [k, at] of ui.recent) {
+    const age = nowT - at;
+    if (age > 2600) { ui.recent.delete(k); continue; }
+    const id = k.slice(1);
+    let x, y, owner;
+    if (k[0] === 'w') {
+      if (g.walkways[id] === undefined) continue;
+      const l = edgeLine(b, id, 0, 1);
+      x = l.mx; y = l.my; owner = g.walkways[id];
+    } else {
+      const bd = g.buildings[id];
+      if (!bd) continue;
+      x = b.vertices[id].x; y = b.vertices[id].y; owner = bd.owner;
+    }
+    if (owner === g.you) continue;
+    layers.ring.append(sv('circle', { class: 'newring', cx: x, cy: y, r: 27, style: 'animation-delay:-' + age + 'ms', 'pointer-events': 'none' }));
+  }
+
+  // Outline whatever the info card is describing.
+  if (ui.info) {
+    const inf = ui.info;
+    if (inf.type === 'hex') layers.mark.append(sv('polygon', { class: 'tilemark', points: hexPoints(b, b.hexes[inf.id], 0.95) }));
+    else if (inf.type === 'market') { const m = b.markets[inf.id]; layers.mark.append(sv('circle', { class: 'tilemark', cx: m.x + m.ox * 41, cy: m.y + m.oy * 41, r: 23 })); }
+    else layers.ring.append(sv('circle', { class: 'tilemark', cx: b.vertices[inf.id].x, cy: b.vertices[inf.id].y, r: 22 }));
+  }
+
+  const pl = placement();
+  if (!pl) return;
+  const mine = colorOf(g.players[g.you]);
+  const sel = ui.sel;
+  for (const id of pl.ids) {
+    const chosen = sel && sel.id === id;
+    let node;
+    if (strength === undefined) strength = hintsOn(g, pl) ? cornerStrength(b, pl.ids) : null;
+    if (pl.kind === 'walkway') {
+      const l = edgeLine(b, id, 0.2, 0.8);
+      node = sv('g', { class: 'hot' },
+        sv('line', { x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, stroke: 'transparent', 'stroke-width': 30, 'stroke-linecap': 'round', 'pointer-events': 'all' }),
+        !chosen && sv('line', { class: 'ring', x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, stroke: '#ffc857', 'stroke-width': 9, 'stroke-linecap': 'round', opacity: 0.9 }));
+    } else if (pl.kind === 'fog') {
+      const hex = b.hexes[id];
+      node = sv('g', { class: 'hot' },
+        sv('polygon', { points: hexPoints(b, hex), fill: 'transparent', 'pointer-events': 'all' }),
+        !chosen && sv('circle', { class: 'ring', cx: hex.x, cy: hex.y - 25, r: 21, fill: 'rgba(238,243,245,.16)', stroke: '#eef3f5', 'stroke-width': 2.5, 'stroke-dasharray': '6 5' }));
+    } else {
+      const v = b.vertices[id];
+      const keep = pl.kind === 'keep';
+      if (strength && !chosen) {
+        // Starting hint: how many of the 36 dice rolls pay this corner.
+        const n = strength.of[id];
+        const top = n >= strength.max - 1;
+        node = sv('g', { class: 'hot' },
+          sv('circle', { cx: v.x, cy: v.y, r: 28, fill: 'transparent', 'pointer-events': 'all' }),
+          sv('circle', { class: 'ring', cx: v.x, cy: v.y, r: 15, fill: top ? '#ffc857' : 'rgba(11,30,39,.88)', stroke: '#ffc857', 'stroke-width': 3 }),
+          sv('text', { class: 'strength', x: v.x, y: v.y + 5.5, 'text-anchor': 'middle', fill: top ? '#0b1e27' : '#ffe3a3' }, String(n)));
+      } else {
+      node = sv('g', { class: 'hot' },
+        sv('circle', { cx: v.x, cy: v.y, r: 28, fill: 'transparent', 'pointer-events': 'all' }),
+        !chosen && sv('circle', { class: 'ring', cx: v.x, cy: v.y, r: keep ? 22 : 13, fill: keep ? 'none' : 'rgba(255,200,87,.4)', stroke: '#ffc857', 'stroke-width': keep ? 4.5 : 3.5 }));
+      }
+    }
+    node.addEventListener('click', () => tapSpot(pl.kind, id));
+    layers.hot.append(node);
+  }
+  if (sel) {
+    let ghost;
+    if (sel.kind === 'walkway') ghost = walkwayShape(b, sel.id, mine, 'preview');
+    else if (sel.kind === 'fog') ghost = fogShape(b.hexes[sel.id], 'preview');
+    else ghost = buildingShape(b.vertices[sel.id], sel.kind, mine, 'preview');
+    ghost.setAttribute('pointer-events', 'none');
+    layers.hot.append(ghost);
+  }
+}
+
+// ------------------------------------------------------------------ board: pan and zoom
+
+function applyView() {
+  const svg = $('#board');
+  const wrap = $('#board-wrap');
+  const W = wrap.clientWidth, H = wrap.clientHeight;
+  if (!W || !H || !V.base) return;
+  V.top = W < 700 ? 54 : 0;
+  const fit = Math.min(W / V.base.w, (H - V.top) / V.base.h);
+  V.z = clamp(V.z, 0.85, 5);
+  V.scale = fit * V.z;
+  const vw = W / V.scale, vh = H / V.scale;
+  V.cx = clamp(V.cx, V.base.x, V.base.x + V.base.w);
+  V.cy = clamp(V.cy, V.base.y, V.base.y + V.base.h);
+  svg.setAttribute('viewBox', (V.cx - vw / 2) + ' ' + (V.cy - vh / 2 - V.top / 2 / V.scale) + ' ' + vw + ' ' + vh);
+}
+function clientToBoard(x, y) {
+  const r = $('#board').getBoundingClientRect();
+  return { x: V.cx + (x - r.left - r.width / 2) / V.scale, y: V.cy + (y - r.top - r.height / 2 - V.top / 2) / V.scale };
+}
+function zoomAt(x, y, factor) {
+  const before = clientToBoard(x, y);
+  V.z = clamp(V.z * factor, 0.85, 5);
+  applyView();
+  const after = clientToBoard(x, y);
+  V.cx += before.x - after.x;
+  V.cy += before.y - after.y;
+  applyView();
+}
+function initPanZoom() {
+  const svg = $('#board');
+  const pts = new Map();
+  let moved = false;
+  let start = null;
+  const spread = () => {
+    const [a, c] = [...pts.values()];
+    return { d: Math.hypot(a.x - c.x, a.y - c.y) || 1, mx: (a.x + c.x) / 2, my: (a.y + c.y) / 2 };
+  };
+  svg.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1) { moved = false; start = { x: e.clientX, y: e.clientY }; }
+  });
+  window.addEventListener('pointermove', (e) => {
+    const p = pts.get(e.pointerId);
+    if (!p) return;
+    if (pts.size === 1) {
+      if (!moved && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 9) return;
+      moved = true;
+      svg.classList.add('dragging');
+      V.cx -= (e.clientX - p.x) / V.scale;
+      V.cy -= (e.clientY - p.y) / V.scale;
+      p.x = e.clientX; p.y = e.clientY;
+      applyView();
+    } else if (pts.size === 2) {
+      const before = spread();
+      p.x = e.clientX; p.y = e.clientY;
+      const after = spread();
+      moved = true;
+      V.cx -= (after.mx - before.mx) / V.scale;
+      V.cy -= (after.my - before.my) / V.scale;
+      zoomAt(after.mx, after.my, after.d / before.d);
+    }
+  });
+  const up = (e) => {
+    if (!pts.delete(e.pointerId)) return;
+    if (pts.size === 0) svg.classList.remove('dragging');
+  };
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
+  // A drag must not count as a tap on whatever was under the finger.
+  svg.addEventListener('click', (e) => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);
+  svg.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0016)));
+  }, { passive: false });
+  // Tapping open water closes the info card.
+  svg.addEventListener('click', () => { if (S.ui.info) { S.ui.info = null; renderInfo(); renderPieces(); } });
+  for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, (e) => e.preventDefault());
+  $('#zoom').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const r = svg.getBoundingClientRect();
+    if (b.dataset.zoom === 'fit') { V.z = 1; V.cx = V.base.x + V.base.w / 2; V.cy = V.base.y + V.base.h / 2; applyView(); }
+    else zoomAt(r.left + r.width / 2, r.top + r.height / 2, b.dataset.zoom === 'in' ? 1.4 : 1 / 1.4);
+  });
+  new ResizeObserver(applyView).observe($('#board-wrap'));
+}
+
+// ------------------------------------------------------------------ game screen
+
+function renderGame() {
+  if (S.board && S.builtBoardId !== S.game.id && S.boardId === S.game.id) buildBoard();
+  renderTop();
+  renderPlayers();
+  renderPieces();
+  renderDice();
+  renderOffer();
+  renderInfo();
+  renderPanel();
+  renderLog();
+  applyView();
+}
+
+function renderTop() {
+  const g = S.game;
+  const pill = $('#turn-pill');
+  pill.textContent = '';
+  let el;
+  if (g.phase === 'over') {
+    el = h('div', { class: 'pill' }, ic('star'), h('span', { text: (g.winner === g.you ? 'You win' : g.players[g.winner].name + ' wins') + '!' }));
+  } else if (g.you >= 0 && g.waiting.includes(g.you)) {
+    el = h('div', { class: 'pill me' }, h('span', { text: g.phase === 'setup' ? 'Your move' : (g.turn.step === 'discard' ? 'Discard cards' : 'Your turn') }));
+  } else {
+    const p = g.players[g.current];
+    el = h('div', { class: 'pill' }, h('span', { class: 'dot', style: 'background:' + colorOf(p) }),
+      h('span', { text: p.name + (g.phase === 'setup' ? ' \u00B7 setup' : "'s turn") }));
+  }
+  pill.append(el);
+}
+
+function renderPlayers() {
+  const g = S.game;
+  const box = $('#players');
+  box.textContent = '';
+  g.players.forEach((p, i) => {
+    const seat = seatOf(p);
+    const offline = seat && !seat.connected && !p.bot;
+    const discarding = g.phase === 'play' && g.turn.step === 'discard' && g.waiting.includes(i);
+    const titles = [];
+    if (g.titles.wayfinder === i) titles.push(h('span', { class: 'tag gold', text: 'Wayfinder +2' }));
+    if (g.titles.fogwarden === i) titles.push(h('span', { class: 'tag gold', text: 'Fogwarden +2' }));
+    if (offline) titles.push(h('span', { class: 'tag red', text: 'Offline' }));
+    box.append(h('div', { class: 'pcard' + (g.current === i && g.phase !== 'over' ? ' turn' : '') + (offline ? ' off' : ''), onclick: () => openModal({ type: 'player', i }) },
+      discarding && h('span', { class: 'wait', text: 'Discarding' }),
+      h('div', { class: 'head' },
+        h('span', { class: 'dot', style: 'background:' + colorOf(p) }),
+        h('span', { class: 'pname' }, p.name, i === g.you && h('small', { text: ' (you)' }), p.bot && h('small', { text: ' \u00B7 bot' })),
+        h('span', { class: 'renown', title: 'Renown' }, ic('star'), p.renown)),
+      h('div', { class: 'stats' },
+        h('span', { title: 'Resource cards in hand' }, ic('cards'), p.cards),
+        h('span', { title: 'Lore cards' }, ic('lore'), p.loreCount),
+        h('span', { title: 'Scouts sent' }, ic('scout'), p.scouts),
+        h('span', { title: 'Longest walkway chain' }, ic('chain'), p.chain)),
+      h('div', { class: 'titles' }, titles)));
+  });
+  if (g.current !== null && g.current !== undefined) {
+    const cur = box.children[g.current];
+    if (cur && box.scrollWidth > box.clientWidth + 4) {
+      box.scrollTo({ left: cur.offsetLeft - (box.clientWidth - cur.offsetWidth) / 2, behavior: 'smooth' });
+    }
+  }
+}
+
+function die(n, cls) {
+  const on = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] }[n] || [];
+  const el = h('div', { class: 'die' + (cls ? ' ' + cls : '') });
+  for (let i = 0; i < 9; i++) el.append(h('i', { class: on.includes(i) ? 'on' : '' }));
+  return el;
+}
+function renderDice() {
+  const g = S.game;
+  const box = $('#dice');
+  const live = g.turn && g.turn.dice;
+  const dice = live || S.ui.lastDice;
+  if (!dice || g.phase === 'setup') { box.hidden = true; return; }
+  box.hidden = false;
+  box.style.opacity = live ? '1' : '.45';
+  box.textContent = '';
+  const sum = dice[0] + dice[1];
+  append(box, [die(dice[0]), die(dice[1], 'b'), h('span', { class: 'sum' + (sum === 7 ? ' seven' : ''), text: sum })]);
+  box.classList.remove('rolled');
+  if (S.ui.freshRoll) { void box.offsetWidth; box.classList.add('rolled'); }
+}
+
+// What the player should tap, in words.
+const hintsOn = (g, pl) => !!pl && !!pl.setup && pl.kind === 'hut' && g.options.hints !== false;
+// For each corner: how many of the 36 possible dice rolls pay out there.
+function cornerStrength(b, ids) {
+  const of = {};
+  let max = 0;
+  for (const id of ids) {
+    let n = 0;
+    for (const hid of b.vertices[id].hexes) {
+      const hex = b.hexes[hid];
+      if (TERRAIN[hex.terrain].res && hex.number) n += 6 - Math.abs(7 - hex.number);
+    }
+    of[id] = n;
+    if (n > max) max = n;
+  }
+  return { of, max };
+}
+
+function placementText(g, pl) {
+  const sel = S.ui.sel;
+  if (sel) return { hut: 'Build the hut here?', walkway: 'Build the walkway here?', keep: 'Raise a keep here?', fog: 'Move the fog here?' }[sel.kind];
+  if (pl.setup) {
+    if (pl.kind === 'walkway') return 'Now tap a glowing edge for its walkway.';
+    if (hintsOn(g, pl)) return (g.setup.round === 2 ? 'Tap a corner for your second hut.' : 'Tap a corner to place your first hut.') + ' Higher numbers gather more often.';
+    return g.setup.round === 2 ? 'Tap a corner for your second hut. It gathers from the tiles around it.' : 'Tap a glowing corner to place your first hut.';
+  }
+  if (pl.kind === 'fog') return 'Move the fog: tap any tile.';
+  if (pl.kind === 'walkway') return pl.free ? 'Free walkway (' + pl.free + ' left): tap a glowing edge.' : 'Tap a glowing edge to build the walkway.';
+  if (pl.kind === 'hut') return 'Tap a glowing corner to build the hut.';
+  return 'Tap one of your huts to raise a keep.';
+}
+
+function bundle(cards) {
+  return h('span', { class: 'bundle' }, RES.filter((r) => cards[r] > 0).map((r) => h('span', { class: 'qty', title: LABEL[r] }, ic(r), cards[r])));
+}
+function swapView(leftLabel, left, rightLabel, right) {
+  return h('div', { class: 'swap' },
+    h('div', { class: 'side' }, h('small', { text: leftLabel }), bundle(left)),
+    ic('trade', 'arrow'),
+    h('div', { class: 'side' }, h('small', { text: rightLabel }), bundle(right)));
+}
+
+// A trade offer from the player whose turn it is, shown to everyone else.
+function renderOffer() {
+  const g = S.game;
+  const box = $('#offer');
+  const tr = g.trade;
+  const me = g.you;
+  if (!tr || me < 0 || tr.from === me || g.phase !== 'play' || tr.responses[me] === 'decline') { box.hidden = true; return; }
+  const from = g.players[tr.from];
+  const hand = g.players[me].hand;
+  const can = RES.every((r) => hand[r] >= tr.want[r]);
+  const counter = tr.responses[me] === 'counter' && tr.counters ? tr.counters[me] : null;
+  const key = tr.id + ':' + (tr.responses[me] || '') + ':' + can + ':' + (counter ? JSON.stringify(counter) : '');
+  if (!box.hidden && box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.hidden = false;
+  box.textContent = '';
+  const respond = (accept) => act({ type: 'respondTrade', id: tr.id, accept });
+  if (counter) {
+    append(box, [
+      h('div', { class: 'status' }, h('span', { class: 'dot', style: 'background:' + colorOf(from) }), 'Your counter-offer to ' + from.name),
+      swapView('You give', counter.give, 'You get', counter.want),
+      h('div', { class: 'muted small-text', text: 'Waiting for ' + from.name + ' to answer\u2026' }),
+      h('button', { class: 'btn small', text: 'Take it back', onclick: () => act({ type: 'respondTrade', id: tr.id, clear: true }) }),
+    ]);
+    return;
+  }
+  append(box, [
+    h('div', { class: 'status' }, h('span', { class: 'dot', style: 'background:' + colorOf(from) }), from.name + ' offers a trade'),
+    swapView('You get', tr.give, 'You give', tr.want),
+    tr.responses[me] === 'accept'
+      ? [h('div', { class: 'muted small-text', text: 'You said yes. Waiting for ' + from.name + ' to pick a partner\u2026' }),
+        h('button', { class: 'btn small', text: 'Change my mind', onclick: () => respond(false) })]
+      : [!can && h('div', { class: 'muted small-text', text: 'You do not have the cards they are asking for.' }),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn', text: 'No thanks', onclick: () => respond(false) }),
+          h('button', { class: 'btn', text: 'Counter', onclick: () => openModal({ type: 'counter' }) }),
+          h('button', { class: 'btn primary', text: 'Accept', disabled: !can, onclick: () => respond(true) }))],
+  ]);
+}
+
+function statusOf(g) {
+  const me = g.you;
+  const pl = placement();
+  if (pl) return { text: placementText(g, pl) };
+  const name = (i) => g.players[i].name;
+  if (g.phase === 'over') return { text: g.winner === me ? 'You won the game!' : name(g.winner) + ' won the game.' };
+  if (g.phase === 'setup') {
+    if (g.current === me) {
+      if (g.setup.step === 'walkway') return { text: 'Now place a walkway next to that hut.' };
+      return { text: g.setup.round === 2 ? 'Place your second hut. It gathers from the tiles around it.' : 'Place your first hut on a corner.' };
+    }
+    return { text: name(g.current) + ' is placing a ' + g.setup.step, wait: true };
+  }
+  const t = g.turn;
+  if (t.step === 'discard') {
+    return { text: 'Waiting for ' + listText(g.waiting.map((i) => (i === me ? 'you' : name(i)))) + ' to discard', wait: true };
+  }
+  if (g.current === me) {
+    if (t.step === 'roll') return { text: 'Your turn. Roll the dice!' };
+    if (t.step === 'fog') return { text: 'Move the fog: tap any tile on the map.' };
+    if (t.step === 'raid') return { text: 'Choose who to raid.' };
+    if (t.step === 'boon') return { text: 'Fair winds! Pick a resource.' };
+    if (g.trade && g.trade.from === me) return { text: 'Your trade offer is open.' };
+    if (t.free > 0) return { text: 'You have ' + t.free + ' free walkway' + (t.free > 1 ? 's' : '') + ' to place.' };
+    return { text: 'Build, trade, or end your turn.' };
+  }
+  const n = name(g.current);
+  const doing = { roll: ' is about to roll', fog: ' is moving the fog', raid: ' is choosing who to raid', boon: ' is picking a resource', main: ' is building and trading' }[t.step] || ' is playing';
+  return { text: n + doing, wait: true, next: me >= 0 && g.players.length > 2 && (g.current + 1) % g.players.length === me };
+}
+
+function missingText(hand, cost) {
+  const parts = [];
+  for (const r of RES) {
+    const d = (cost[r] || 0) - hand[r];
+    if (d > 0) parts.push(d + ' more ' + r);
+  }
+  return parts.length ? 'You need ' + listText(parts) + '.' : null;
+}
+// Why a build button cannot be used right now (null when it can).
+function buildBlock(g, kind) {
+  const p = g.players[g.you];
+  const hn = g.hints;
+  const cost = g.costs[kind];
+  if (kind === 'walkway') {
+    if (p.pieces.walkway <= 0) return 'You have used all your walkways.';
+    if (!hn.walkways.length) return 'There is no free edge next to your network.';
+    if (g.turn.free > 0) return null;
+  } else if (kind === 'hut') {
+    if (p.pieces.hut <= 0) return 'All your huts are on the map. Raise a keep to get one back.';
+    if (!hn.huts.length) return 'No spot yet. Extend a walkway to a corner with no building next to it.';
+  } else if (kind === 'keep') {
+    if (p.pieces.keep <= 0) return 'You have built all your keeps.';
+    if (!hn.keeps.length) return 'You have no hut to upgrade.';
+  } else if (kind === 'lore') {
+    if (!g.deckCount) return 'The lore deck is empty.';
+  }
+  return missingText(p.hand, cost);
+}
+function loreBlock(g, card) {
+  const me = g.you;
+  if (card === 'heirloom') return 'Heirlooms count automatically. Keep it secret!';
+  if (g.phase !== 'play' || g.turn.player !== me) return 'You can only play lore cards on your own turn.';
+  const t = g.turn;
+  if (t.lorePlayed) return 'You already played a lore card this turn.';
+  if (t.step === 'roll' && card !== 'scout') return 'Roll the dice first.';
+  if (t.step !== 'roll' && t.step !== 'main') return 'Finish what you are doing first.';
+  const lore = g.players[me].lore || [];
+  if (!lore.some((c) => c.type === card && c.turn < t.number)) return 'You bought this card this turn. You can play it from your next turn.';
+  if (card === 'surveyor' && !g.hints.walkways.length) return 'There is nowhere to build a walkway right now.';
+  return null;
+}
+
+function renderPanel() {
+  const g = S.game;
+  const panel = $('#panel');
+  const me = g.you;
+  panel.textContent = '';
+  const last = g.log[g.log.length - 1];
+  if (last) {
+    panel.append(h('div', { class: 'ticker', onclick: () => openModal({ type: 'log' }) },
+      last.who !== null && last.who !== undefined && h('span', { class: 'dot', style: 'background:' + colorOf(g.players[last.who]) }),
+      h('span', { text: last.text, style: 'overflow:hidden;text-overflow:ellipsis' })));
+  }
+  const st = statusOf(g);
+  const quiet = Date.now() - S.ui.quietSince >= NUDGE_AFTER;
+  const slow = st.wait && quiet ? nudgeTargets(g) : [];
+  // Whoever the table is waiting for has dropped out: say so, and let the host hand the seat to a bot.
+  const away = st.wait && g.phase !== 'over' ? g.waiting.filter((i) => {
+    const seat = seatOf(g.players[i]);
+    return i !== me && !g.players[i].bot && seat && !seat.connected;
+  }) : [];
+  const status = h('div', { class: 'status' }, h('span', { text: st.text }), st.wait && h('span', { class: 'dots' }),
+    away.length > 0 && h('span', { class: 'tag red', text: 'Offline' }),
+    st.next && h('span', { class: 'tag gold', text: 'You are next' }),
+    slow.length > 0 && h('button', { class: 'btn small nudge', text: 'Nudge', onclick: () => nudge(slow) }),
+    away.length > 0 && quiet && isHost() && h('button', { class: 'btn small nudge', text: 'Let a bot play', onclick: () => send('seatBot', { id: g.players[away[0]].id, bot: true }) }));
+
+  if (me < 0) {
+    append(panel, [status, h('div', { class: 'muted small-text', text: 'You are watching this game.' })]);
+    return;
+  }
+  const p = g.players[me];
+  const hand = p.hand;
+  const myColor = colorOf(p);
+  if (p.bot) {
+    panel.append(h('div', { class: 'note', style: 'display:flex;align-items:center;gap:10px' },
+      h('span', { style: 'flex:1', text: 'A bot is playing your turns for now.' }),
+      h('button', { class: 'btn primary small', text: 'I am back', onclick: () => send('takeBack') })));
+  }
+
+  panel.append(h('div', { class: 'hand' }, RES.map((r) => {
+    const d = S.ui.handDelta[r] || 0;
+    return h('div', { class: 'res' + (hand[r] ? '' : ' zero') + (d > 0 ? ' up' : d < 0 ? ' down' : ''), title: LABEL[r], 'data-res': r },
+      ic(r), h('b', { text: hand[r] }), h('small', { text: LABEL[r] }),
+      d !== 0 && h('span', { class: 'delta ' + (d > 0 ? 'plus' : 'minus'), text: (d > 0 ? '+' : '') + d }));
+  })));
+  S.ui.handDelta = {};
+
+  const lore = p.lore || [];
+  if (lore.length) {
+    const counts = {};
+    for (const c of lore) counts[c.type] = (counts[c.type] || 0) + 1;
+    panel.append(h('div', { class: 'lore-row' }, Object.keys(LORE).filter((t) => counts[t]).map((t) =>
+      h('button', { class: 'lore-chip' + (t !== 'heirloom' && !loreBlock(g, t) ? ' ready' : ''), onclick: () => { S.ui.pick = []; openModal({ type: 'lore', card: t }); } },
+        ic(LORE[t].icon), LORE[t].name + (counts[t] > 1 ? ' \u00D7' + counts[t] : '')))));
+  }
+  if (placement()) status.classList.add('placing');
+  panel.append(status);
+
+  const actions = h('div', { class: 'actions' });
+  const confirmRow = () => h('div', { class: 'act-row' },
+    h('button', { class: 'btn', text: 'Back', onclick: cancelPlacement }),
+    h('button', { class: 'btn primary', text: 'Confirm', onclick: confirmSpot }));
+  // Shown before anything is picked, so the map does not shift under the finger when the buttons appear.
+  const idleRow = () => h('div', { class: 'act-row' },
+    h('button', { class: 'btn', text: 'Back', disabled: true }),
+    h('button', { class: 'btn primary', text: 'Confirm', disabled: true }));
+  if (g.phase === 'over') {
+    actions.append(h('div', { class: 'act-row' },
+      h('button', { class: 'btn', text: 'Results', onclick: () => { S.ui.hideOver = false; renderModal(); } }),
+      isHost() ? h('button', { class: 'btn primary', text: 'Back to the lobby', onclick: () => send('endGame') }) : h('div', { class: 'muted small-text', style: 'align-self:center', text: 'The host can start a new game.' })));
+  } else if (g.phase === 'play' && g.turn.player === me) {
+    const t = g.turn;
+    if (t.step === 'roll') {
+      actions.append(h('button', { class: 'btn primary big', text: 'Roll the dice', onclick: () => act({ type: 'roll' }) }));
+    } else if (t.step === 'main') {
+      const pl = placement();
+      const active = pl ? pl.kind : null;
+      const idle = !pl && t.free === 0 && !(g.trade && g.trade.from === me) && Object.keys(BUILD).every((k) => buildBlock(g, k));
+      actions.append(h('div', { class: 'build-row' }, Object.keys(BUILD).map((kind) => {
+        const block = buildBlock(g, kind);
+        const left = kind === 'lore' ? g.deckCount : p.pieces[kind];
+        return h('button', {
+          class: 'bbtn' + (block ? ' off' : '') + (active === kind ? ' on' : ''),
+          onclick: () => {
+            if (block) return toast(block, 'err');
+            if (kind === 'lore') return act({ type: 'buyLore' });
+            S.ui.sel = null;
+            S.ui.mode = S.ui.mode === kind ? null : kind;
+            if (S.ui.mode) S.ui.freeOff = null;
+            renderPieces(); renderPanel();
+          },
+        },
+          ic(BUILD[kind].icon, 'piece', myColor),
+          h('span', { class: 't', text: BUILD[kind].name }),
+          h('span', { class: 'cost' }, kind === 'walkway' && t.free > 0 ? h('span', { class: 'left', text: 'FREE' }) : RES.flatMap((r) => Array.from({ length: g.costs[kind][r] || 0 }, (_, n) => h('span', { class: n < hand[r] ? null : 'need' }, ic(r))))),
+          h('span', { class: 'left', text: left + ' left' }));
+      })));
+      if (pl && S.ui.sel) actions.append(confirmRow());
+      else actions.append(h('div', { class: 'act-row' },
+        pl ? h('button', { class: 'btn', text: 'Cancel', onclick: cancelPlacement })
+          : h('button', { class: 'btn', onclick: () => openModal({ type: 'trade' }) }, ic('trade'), g.trade && g.trade.from === me ? 'Offer open' : 'Trade'),
+        h('button', { class: 'btn primary' + (idle ? ' pulse' : ''), text: 'End turn', onclick: () => act({ type: 'endTurn' }) })));
+    } else if (S.ui.sel) {
+      actions.append(confirmRow());
+    } else if (placement()) {
+      actions.append(idleRow());
+    }
+  } else if (S.ui.sel) {
+    actions.append(confirmRow());
+  } else if (placement()) {
+    actions.append(idleRow());
+  }
+  if (actions.children.length) panel.append(actions);
+}
+
+function logLine(g, e) {
+  return h('div', { class: 'logline' + (e.personal ? ' personal' : '') },
+    e.who !== null && e.who !== undefined ? h('span', { class: 'dot', style: 'background:' + colorOf(g.players[e.who]) }) : h('span', { class: 'dot', style: 'background:transparent;border-color:transparent' }),
+    h('span', { text: e.text }));
+}
+function renderLog() {
+  const g = S.game;
+  const box = $('#log');
+  if (getComputedStyle(box).display === 'none') return;
+  const top = g.log.length ? g.log[g.log.length - 1].n : 0;
+  if (box.dataset.key === g.id + ':' + top) return;
+  box.dataset.key = g.id + ':' + top;
+  box.textContent = '';
+  append(box, [h('div', { class: 'label', text: 'What happened' }), g.log.slice(-70).map((e) => logLine(g, e))]);
+  box.scrollTop = box.scrollHeight;
+}
+
+// ------------------------------------------------------------------ dialogs
+
+function openModal(m) { S.ui.modal = m; renderModal(); }
+function closeModal() { S.ui.modal = null; renderModal(); }
+
+function sheet(title, iconName, body, opts = {}) {
+  return h('div', { class: 'sheet', role: 'dialog' },
+    h('h2', null, iconName && ic(iconName), h('span', { text: title }),
+      !opts.forced && h('button', { class: 'x-btn close', 'aria-label': 'Close', text: '\u00D7', onclick: opts.onClose || closeModal })),
+    body);
+}
+
+// A grid of the five resources. `opts.count(r)` shows a badge, `opts.sub(r)` a caption.
+function resGrid(opts) {
+  return h('div', { class: 'pick' }, RES.map((r) => {
+    const n = opts.count ? opts.count(r) : 0;
+    const dis = opts.disabled && opts.disabled(r);
+    return h('div', { class: 'res' + (opts.selected && opts.selected(r) ? ' sel' : '') + (dis ? ' dis' : ''), onclick: () => opts.onPick(r) },
+      ic(r), h('b', { text: opts.big ? opts.big(r) : LABEL[r], style: opts.big ? null : 'font-size:.8rem' }),
+      opts.sub && h('small', { text: opts.sub(r) }),
+      n > 0 && h('span', { class: 'n', text: n }),
+      opts.onMinus && h('button', { class: 'minus', text: '\u2212', disabled: n <= 0, onclick: (e) => { e.stopPropagation(); opts.onMinus(r); } }));
+  }));
+}
+
+function modalDiscard(g) {
+  const me = g.you;
+  const need = g.turn.discards[me];
+  const hand = g.players[me].hand;
+  const d = S.ui.discard;
+  const total = sumCards(d);
+  return sheet('The fog spoils your stores', 'fog', [
+    h('p', { text: 'You hold ' + g.players[me].cards + ' cards but your storehouse keeps only ' + g.players[me].cap + '. Choose ' + need + ' to lose.' }),
+    resGrid({
+      big: (r) => hand[r] - (d[r] || 0),
+      count: (r) => d[r] || 0,
+      disabled: (r) => hand[r] - (d[r] || 0) <= 0 && !(d[r] > 0),
+      onPick: (r) => { if (total < need && hand[r] - (d[r] || 0) > 0) { d[r] = (d[r] || 0) + 1; renderModal(); } },
+      onMinus: (r) => { if (d[r] > 0) { d[r]--; renderModal(); } },
+    }),
+    h('button', { class: 'btn primary big', text: total === need ? 'Discard ' + need + ' cards' : 'Pick ' + (need - total) + ' more', disabled: total !== need,
+      onclick: async () => { if (await act({ type: 'discard', cards: d })) S.ui.discard = {}; } }),
+  ], { forced: true });
+}
+
+function modalRaid(g) {
+  return sheet('Who do you raid?', 'fog', [
+    h('p', { text: 'You take one random card from them.' }),
+    h('div', { class: 'choice' }, g.turn.raidTargets.map((i) => {
+      const p = g.players[i];
+      return h('button', { class: 'btn', onclick: () => act({ type: 'raid', target: i }) },
+        h('span', { class: 'dot', style: 'background:' + colorOf(p) }), p.name, h('span', { class: 'muted', style: 'margin-left:auto', text: p.cards + ' cards' }));
+    })),
+  ], { forced: true });
+}
+
+function modalBoon() {
+  return sheet('Fair winds!', 'star', [
+    h('p', { text: 'You rolled doubles. Take one resource of your choice.' }),
+    resGrid({ onPick: (r) => act({ type: 'boon', res: r }) }),
+  ], { forced: true });
+}
+
+function modalLore(g, card) {
+  const info = LORE[card];
+  const block = loreBlock(g, card);
+  const pick = S.ui.pick;
+  const body = [h('p', { text: info.text })];
+  const play = async (extra) => {
+    if (await act({ type: 'playLore', card, ...extra })) { S.ui.pick = []; closeModal(); }
+  };
+  if (block) {
+    body.push(h('p', { class: 'note', text: block }));
+  } else if (card === 'bounty') {
+    body.push(h('h3', { text: 'Pick two (tap twice for two of the same)' }));
+    body.push(resGrid({
+      count: (r) => pick.filter((x) => x === r).length,
+      onPick: (r) => { if (pick.length < 2) { pick.push(r); renderModal(); } },
+      onMinus: (r) => { const i = pick.indexOf(r); if (i >= 0) { pick.splice(i, 1); renderModal(); } },
+    }));
+    body.push(h('button', { class: 'btn primary big', text: 'Take them', disabled: pick.length !== 2, onclick: () => play({ res: pick.slice() }) }));
+  } else if (card === 'toll') {
+    body.push(h('h3', { text: 'Which resource?' }));
+    body.push(resGrid({ selected: (r) => pick[0] === r, onPick: (r) => { S.ui.pick = [r]; renderModal(); } }));
+    body.push(h('button', { class: 'btn primary big', text: pick[0] ? 'Collect ' + pick[0] : 'Pick a resource', disabled: !pick[0], onclick: () => play({ res: pick[0] }) }));
+  } else {
+    body.push(h('button', { class: 'btn primary big', text: 'Play ' + info.name, onclick: () => play({}) }));
+  }
+  return sheet(info.name, info.icon, body);
+}
+
+function modalTrade(g) {
+  const me = g.you;
+  const ui = S.ui;
+  const hand = g.players[me].hand;
+  const body = [h('div', { class: 'tabs' },
+    h('button', { class: ui.tradeTab === 'bank' ? 'on' : '', text: 'Market', onclick: () => { ui.tradeTab = 'bank'; renderModal(); } }),
+    h('button', { class: ui.tradeTab === 'players' ? 'on' : '', text: 'Other players', onclick: () => { ui.tradeTab = 'players'; renderModal(); } }))];
+
+  if (ui.tradeTab === 'bank') {
+    const give = ui.bankGive, want = ui.bankWant;
+    body.push(h('h3', { text: 'You give' }));
+    body.push(resGrid({
+      big: (r) => hand[r], sub: (r) => g.rates[r] + ' for 1',
+      selected: (r) => give === r, disabled: (r) => hand[r] < g.rates[r],
+      onPick: (r) => { ui.bankGive = r; if (ui.bankWant === r) ui.bankWant = null; renderModal(); },
+    }));
+    body.push(h('h3', { text: 'You get' }));
+    body.push(resGrid({ selected: (r) => want === r, disabled: (r) => r === give, onPick: (r) => { ui.bankWant = r; renderModal(); } }));
+    body.push(h('button', { class: 'btn primary big', disabled: !give || !want,
+      text: give && want ? 'Trade ' + g.rates[give] + ' ' + give + ' for 1 ' + want : 'Pick what to give and get',
+      onclick: () => act({ type: 'bankTrade', give, want }) }));
+    body.push(h('p', { class: 'muted small-text', text: 'The market takes 4 of a kind for 1. A hut or keep on a market corner improves that to 3 for 1, or 2 for 1 for the pictured resource.' }));
+  } else if (g.trade && g.trade.from === me) {
+    const tr = g.trade;
+    body.push(swapView('You give', tr.give, 'You get', tr.want));
+    body.push(h('h3', { text: 'Answers' }));
+    g.players.forEach((p, i) => {
+      if (i === me) return;
+      const r = tr.responses[i];
+      const c = r === 'counter' && tr.counters ? tr.counters[i] : null;
+      if (c) {
+        const can = RES.every((x) => hand[x] >= c.want[x]);
+        body.push(h('div', { class: 'resp counter' },
+          h('div', { class: 'resp-head' }, h('span', { class: 'dot', style: 'background:' + colorOf(p) }), h('span', { class: 'name', text: p.name }), h('span', { class: 'tag gold', text: 'Counter-offer' })),
+          swapView('You give', c.want, 'You get', c.give),
+          !can && h('div', { class: 'muted small-text', text: 'You do not have the cards they are asking for.' }),
+          h('button', { class: 'btn primary small', disabled: !can, text: 'Accept ' + p.name + "'s deal", onclick: () => act({ type: 'acceptCounter', with: i }) })));
+        return;
+      }
+      body.push(h('div', { class: 'resp' },
+        h('span', { class: 'dot', style: 'background:' + colorOf(p) }), h('span', { class: 'name', text: p.name }),
+        r === 'accept' ? h('button', { class: 'btn primary small', text: 'Trade with ' + p.name, onclick: () => act({ type: 'confirmTrade', with: i }) })
+          : r === 'decline' ? h('span', { class: 'no', text: 'No thanks' })
+            : h('span', { class: 'muted', text: 'Thinking\u2026' })));
+    });
+    body.push(h('button', { class: 'btn', text: 'Withdraw the offer', onclick: () => act({ type: 'cancelTrade' }) }));
+  } else {
+    const give = ui.give, want = ui.want;
+    body.push(h('h3', { text: 'You give (tap to add)' }));
+    body.push(resGrid({
+      big: (r) => hand[r], count: (r) => give[r] || 0, disabled: (r) => hand[r] <= 0,
+      onPick: (r) => { if ((give[r] || 0) < hand[r]) { give[r] = (give[r] || 0) + 1; want[r] = 0; renderModal(); } },
+      onMinus: (r) => { if (give[r] > 0) { give[r]--; renderModal(); } },
+    }));
+    body.push(h('h3', { text: 'You want (tap to add)' }));
+    body.push(resGrid({
+      count: (r) => want[r] || 0,
+      onPick: (r) => { if ((want[r] || 0) < 9) { want[r] = (want[r] || 0) + 1; give[r] = 0; renderModal(); } },
+      onMinus: (r) => { if (want[r] > 0) { want[r]--; renderModal(); } },
+    }));
+    const ready = sumCards(give) > 0 && sumCards(want) > 0;
+    body.push(h('button', { class: 'btn primary big', disabled: !ready, text: ready ? 'Offer to everyone' : 'Pick cards on both sides',
+      onclick: async () => {
+        const clean = (o) => Object.fromEntries(RES.filter((r) => o[r] > 0).map((r) => [r, o[r]]));
+        if (await act({ type: 'offerTrade', give: clean(give), want: clean(want) })) { ui.give = {}; ui.want = {}; }
+      } }));
+  }
+  return sheet('Trade', 'trade', body);
+}
+
+// Answering someone's offer with a different deal.
+function modalCounter(g) {
+  const tr = g.trade;
+  const me = g.you;
+  const ui = S.ui;
+  if (!tr || me < 0 || tr.from === me) return null;
+  const from = g.players[tr.from];
+  const hand = g.players[me].hand;
+  if (ui.counterFor !== tr.id) {
+    ui.counterFor = tr.id;
+    ui.cGive = {}; ui.cWant = {};
+    for (const r of RES) { ui.cGive[r] = Math.min(tr.want[r] || 0, hand[r]); ui.cWant[r] = tr.give[r] || 0; }
+  }
+  const give = ui.cGive, want = ui.cWant;
+  for (const r of RES) if ((give[r] || 0) > hand[r]) give[r] = hand[r];
+  const ready = sumCards(give) > 0 && sumCards(want) > 0;
+  const same = RES.every((r) => (give[r] || 0) === (tr.want[r] || 0) && (want[r] || 0) === (tr.give[r] || 0));
+  return sheet('Counter-offer', 'trade', [
+    h('p', { class: 'muted small-text', text: 'Change the deal and send it back to ' + from.name + '.' }),
+    h('h3', { text: 'You give (tap to add)' }),
+    resGrid({
+      big: (r) => hand[r], count: (r) => give[r] || 0, disabled: (r) => hand[r] <= 0,
+      onPick: (r) => { if ((give[r] || 0) < hand[r]) { give[r] = (give[r] || 0) + 1; want[r] = 0; renderModal(); } },
+      onMinus: (r) => { if (give[r] > 0) { give[r]--; renderModal(); } },
+    }),
+    h('h3', { text: 'You want (tap to add)' }),
+    resGrid({
+      count: (r) => want[r] || 0,
+      onPick: (r) => { if ((want[r] || 0) < 9) { want[r] = (want[r] || 0) + 1; give[r] = 0; renderModal(); } },
+      onMinus: (r) => { if (want[r] > 0) { want[r]--; renderModal(); } },
+    }),
+    h('button', { class: 'btn primary big', disabled: !ready || same,
+      text: !ready ? 'Pick cards on both sides' : same ? 'Same as their offer: change something' : 'Send to ' + from.name,
+      onclick: async () => {
+        const clean = (o) => Object.fromEntries(RES.filter((r) => o[r] > 0).map((r) => [r, o[r]]));
+        if (await act({ type: 'counterTrade', id: tr.id, give: clean(give), want: clean(want) })) { ui.counterFor = null; closeModal(); }
+      } }),
+  ]);
+}
+
+function modalRules() {
+  const g = S.game;
+  const target = g ? g.options.target : S.options.target || 10;
+  const costs = g ? g.costs : { walkway: { timber: 1, reed: 1 }, hut: { timber: 1, reed: 1, fish: 2 }, keep: { stone: 2, pearl: 2, fish: 1 }, lore: { pearl: 1, stone: 1, reed: 1 } };
+  const costRow = (kind, text) => [ic(BUILD[kind].icon, 'piece', '#ffc857'), h('div', null, h('b', { text: BUILD[kind].name }), h('div', { class: 'muted small-text', text })), bundle(costs[kind])];
+  const li = (...kids) => h('li', null, ...kids);
+  return sheet('How to play', 'lore', h('div', { class: 'rules', style: 'display:flex;flex-direction:column;gap:10px' },
+    h('p', { text: 'Be the first to reach ' + target + ' renown on your own turn.' }),
+    h('h3', { text: 'What things cost' }),
+    h('div', { class: 'costs' },
+      costRow('walkway', 'Extends your network along an edge.'),
+      costRow('hut', '1 renown. Gathers 1 from each tile around it.'),
+      costRow('keep', '2 renown. Replaces a hut and gathers 2.'),
+      costRow('lore', 'A secret card with a special power.')),
+    h('h3', { text: 'Your turn' }),
+    h('ul', null,
+      li('Roll the dice. Every tile showing that number pays its resource to the huts and keeps on its corners.'),
+      li('Then build, trade with the market or with other players, and play at most one lore card.'),
+      li('End your turn when you are done.'),
+      li('Not sure what something is? Tap any tile, market, building or player to find out.')),
+    h('h3', { text: 'Trading with players' }),
+    h('p', { text: 'On your turn, offer a trade to everyone. The others can accept, say no, or send back a counter-offer, and you choose which deal to take.' }),
+    h('h3', { text: 'The tiles' }),
+    h('div', { class: 'bundle', style: 'justify-content:flex-start' }, Object.keys(TERRAIN).filter((t) => TERRAIN[t].res).map((t) =>
+      h('span', { class: 'qty' }, ic(TERRAIN[t].res), TERRAIN[t].name + ' \u2192 ' + TERRAIN[t].res))),
+    h('p', { class: 'muted small-text', text: 'The bar under each number shows how often it is rolled. The sandbar gives nothing.' }),
+    h('h3', { text: 'Building rules' }),
+    h('ul', null,
+      li('Walkways must touch your own walkway, hut or keep.'),
+      li('A hut needs one of your walkways, and no building on any neighbouring corner.'),
+      li('You have 16 walkways, 5 huts and 4 keeps. Raising a keep gives the hut piece back.')),
+    h('h3', { text: 'The fog (rolling a 7)' }),
+    h('ul', null,
+      li('No tile pays out. Anyone holding more than 8 cards discards down to 8 (each keep stores 1 more).'),
+      li('The roller moves the fog to any tile. That tile pays nothing while the fog sits on it.'),
+      li('The roller then raids one player with a building on that tile and takes a random card.')),
+    h('h3', { text: 'Fair winds' }),
+    h('p', { text: 'Roll doubles and you take one resource of your choice (if the host left this on).' }),
+    h('h3', { text: 'Markets' }),
+    h('p', { text: 'Anyone can swap 4 of one resource for 1 of another. Build on a market corner for 3 for 1, or 2 for 1 for the resource on its sign.' }),
+    h('h3', { text: 'Titles (2 renown each, and they can be taken from you)' }),
+    h('ul', null,
+      li(h('b', { text: 'Wayfinder: ' }), 'the longest unbroken chain of walkways, at least 5 long. An opponent building on a corner cuts the chain.'),
+      li(h('b', { text: 'Fogwarden: ' }), 'the most scouts sent out, at least 3.')),
+    h('h3', { text: 'Lore cards' }),
+    h('ul', null, Object.keys(LORE).map((t) => li(h('b', { text: LORE[t].name + ': ' }), LORE[t].text))),
+    h('p', { class: 'muted small-text', text: 'You cannot play a lore card on the turn you buy it.' })));
+}
+
+function modalLog(g) {
+  return sheet('What happened', 'lore', h('div', { class: 'logbox' }, g.log.map((e) => logLine(g, e))));
+}
+
+function modalMenu() {
+  const g = S.game;
+  const playing = g && g.you >= 0;
+  return sheet('Menu', 'menu', h('div', { class: 'choice' },
+    h('button', { class: 'btn', text: 'How to play', onclick: () => openModal({ type: 'rules' }) }),
+    g && h('button', { class: 'btn', text: 'What happened (game log)', onclick: () => openModal({ type: 'log' }) }),
+    h('button', { class: 'btn', text: 'Sound: ' + (S.sound ? 'on' : 'off'), onclick: () => { S.sound = !S.sound; store('sound', S.sound ? 'on' : 'off'); if (S.sound) tone([523, 784]); renderModal(); } }),
+    h('button', { class: 'btn', text: 'Animations: ' + (calm() ? 'off' : 'on'), onclick: () => { store('motion', calm() ? 'on' : 'off'); applyMotion(); renderModal(); } }),
+    h('button', { class: 'btn', text: 'Invite or share this table', onclick: () => openModal({ type: 'share' }) }),
+    S.you && h('button', { class: 'btn', text: 'Play on another device', onclick: () => openModal({ type: 'device' }) }),
+    g && isHost() && h('button', { class: 'btn', text: 'Seats: let a bot cover for someone', onclick: () => openModal({ type: 'seats' }) }),
+    g && isHost() && h('button', { class: 'btn danger', text: 'End this game for everyone', onclick: () => openModal({ type: 'confirmEnd' }) }),
+    g && !playing && h('button', { class: 'btn', text: 'Stop watching', onclick: () => { S.ui.spectate = false; S.ui.modal = null; render(); } }),
+    h('button', { class: 'btn ghost', text: 'Start page (your game stays here)', onclick: () => go('') })));
+}
+
+function modalShare() {
+  return sheet('Table ' + CODE, 'menu', [
+    h('p', { text: 'Anyone with this link can watch. A friend who dropped out opens it and taps their name to get back in.' }),
+    shareBox(renderModal),
+  ]);
+}
+
+// A personal link that carries this seat to another phone or computer.
+function modalDevice() {
+  const me = S.seats.find((x) => x.id === S.you);
+  if (!me) return null;
+  const links = inviteLinks();
+  const url = links[linkIndex % links.length].url + '#k=' + S.token;
+  return sheet('Play on another device', 'menu', [
+    h('p', { text: 'Scan this with your other phone, or copy the link and open it there, to carry on as ' + me.name + '. You can use both at once.' }),
+    qrBox(url, 'Your personal link'),
+    h('button', { class: 'btn', text: 'Copy my personal link', onclick: () => copyText(url, 'Copied. Open it on your other device.') }),
+    h('p', { class: 'note', text: 'This link is your seat: whoever opens it plays as you. Keep it to yourself.' }),
+  ]);
+}
+
+function modalSeats(g) {
+  return sheet('Seats', 'menu', [
+    h('p', { text: 'If a friend drops out, a bot can play their turns until they are back. They rejoin by opening the invite link and tapping their name.' }),
+    g.players.map((p) => {
+      const seat = seatOf(p);
+      const realBot = seat && seat.bot;
+      return h('div', { class: 'resp' },
+        h('span', { class: 'dot', style: 'background:' + colorOf(p) }),
+        h('span', { class: 'name' }, p.name, ' ', seat && !seat.connected && h('span', { class: 'tag red', text: 'Offline' })),
+        realBot ? h('span', { class: 'muted', text: 'Bot' })
+          : h('button', { class: 'btn small' + (p.bot ? ' primary' : ''), text: p.bot ? 'Bot is playing: give back' : 'Let a bot play', onclick: () => send('seatBot', { id: p.id, bot: !p.bot }) }));
+    }),
+  ]);
+}
+
+function modalConfirmEnd() {
+  return sheet('End this game?', null, [
+    h('p', { text: 'Everyone goes back to the lobby and this game is lost.' }),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn', text: 'Keep playing', onclick: closeModal }),
+      h('button', { class: 'btn danger', text: 'End the game', onclick: async () => { if (await send('endGame')) closeModal(); } })),
+  ]);
+}
+
+function modalOver(g) {
+  const count = (i, kind) => Object.values(g.buildings).filter((b) => b.owner === i && b.kind === kind).length;
+  const order = g.players.map((p, i) => i).sort((a, b) => g.players[b].renown - g.players[a].renown || (a === g.winner ? -1 : 1));
+  const winner = g.players[g.winner];
+  return sheet(g.winner === g.you ? 'You win!' : winner.name + ' wins!', 'star', [
+    h('p', { text: winner.name + ' reached ' + winner.renown + ' renown after ' + g.turn.number + ' turns.' }),
+    h('table', { class: 'scores' },
+      h('tr', null, ['Player', 'Huts', 'Keeps', 'Titles', 'Secret', 'Total'].map((t) => h('th', { text: t }))),
+      order.map((i) => {
+        const p = g.players[i];
+        const titles = (g.titles.wayfinder === i ? 1 : 0) + (g.titles.fogwarden === i ? 1 : 0);
+        const heir = (p.lore || []).filter((c) => c.type === 'heirloom').length;
+        return h('tr', { class: i === g.winner ? 'win' : '' },
+          h('td', null, h('span', { class: 'who' }, h('span', { class: 'dot', style: 'background:' + colorOf(p) }), p.name)),
+          h('td', { text: count(i, 'hut') }), h('td', { text: count(i, 'keep') }), h('td', { text: titles }), h('td', { text: heir }), h('td', null, h('b', { text: p.renown })));
+      })),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn', text: 'Look at the map', onclick: () => { S.ui.hideOver = true; renderModal(); } }),
+      isHost() && h('button', { class: 'btn primary', text: 'Back to the lobby', onclick: () => send('endGame') })),
+    !isHost() && h('p', { class: 'muted small-text', text: 'The host can take everyone back to the lobby for another game.' }),
+  ], { onClose: () => { S.ui.hideOver = true; renderModal(); } });
+}
+
+function modalPlayer(g, i) {
+  const p = g.players[i];
+  if (!p) return null;
+  const mine = i === g.you;
+  const count = (kind) => Object.values(g.buildings).filter((b) => b.owner === i && b.kind === kind).length;
+  const huts = count('hut'), keeps = count('keep');
+  const heir = mine ? (p.lore || []).filter((c) => c.type === 'heirloom').length : 0;
+  const row = (label, n, pts) => h('tr', null, h('td', { text: label }), h('td', { text: n }), h('td', null, h('b', { text: pts })));
+  return sheet(p.name + (mine ? ' (you)' : ''), 'star', [
+    h('table', { class: 'scores' },
+      h('tr', null, ['Renown from', 'Count', 'Renown'].map((t) => h('th', { text: t }))),
+      row('Huts', huts, huts),
+      row('Keeps', keeps, keeps * 2),
+      g.titles.wayfinder === i && row('Wayfinder title', '', 2),
+      g.titles.fogwarden === i && row('Fogwarden title', '', 2),
+      heir > 0 && row('Heirloom cards (secret)', heir, heir),
+      h('tr', { class: 'win' }, h('td', { text: 'Total' }), h('td'), h('td', { text: p.renown + ' of ' + g.options.target }))),
+    !mine && h('p', { class: 'muted small-text', text: 'Secret heirloom cards could add more.' }),
+    h('div', { class: 'bundle', style: 'justify-content:flex-start' },
+      h('span', { class: 'qty' }, ic('cards'), p.cards + ' cards'),
+      h('span', { class: 'qty' }, ic('lore'), p.loreCount + ' lore'),
+      h('span', { class: 'qty' }, ic('scout'), p.scouts + ' scouts (3 for Fogwarden)'),
+      h('span', { class: 'qty' }, ic('chain'), 'chain of ' + p.chain + ' (5 for Wayfinder)')),
+    nudgeTargets(g).includes(i) && h('button', { class: 'btn', text: 'Nudge ' + p.name + ' (buzzes their phone)', onclick: () => { closeModal(); nudge([i]); } }),
+    h('p', { class: 'muted small-text', text: 'Pieces left: ' + p.pieces.walkway + ' walkways, ' + p.pieces.hut + ' huts, ' + p.pieces.keep + ' keeps. Keeps ' + p.cap + ' cards safe when the fog rolls in.' }),
+  ]);
+}
+
+function renderModal() {
+  const root = $('#modal-root');
+  const g = S.game;
+  const ui = S.ui;
+  const inGame = g && !$('#screen-game').hidden;
+  let key = null, content = null, dismiss = null;
+
+  if (inGame && g.you >= 0 && g.phase === 'play') {
+    const t = g.turn;
+    if (t.step === 'discard' && t.discards[g.you]) { key = 'discard'; content = modalDiscard(g); }
+    else if (t.player === g.you && t.step === 'raid') { key = 'raid'; content = modalRaid(g); }
+    else if (t.player === g.you && t.step === 'boon') { key = 'boon'; content = modalBoon(g); }
+  }
+  if (!content && ui.modal) {
+    const m = ui.modal;
+    dismiss = closeModal;
+    if (m.type === 'rules') content = modalRules();
+    else if (m.type === 'menu') content = modalMenu();
+    else if (m.type === 'share') content = modalShare();
+    else if (m.type === 'device') content = modalDevice();
+    else if (inGame && m.type === 'log') content = modalLog(g);
+    else if (inGame && m.type === 'player') content = modalPlayer(g, m.i);
+    else if (inGame && m.type === 'trade') content = modalTrade(g);
+    else if (inGame && m.type === 'counter') content = modalCounter(g);
+    else if (inGame && m.type === 'lore' && g.you >= 0) content = modalLore(g, m.card);
+    else if (inGame && m.type === 'seats') content = modalSeats(g);
+    else if (inGame && m.type === 'confirmEnd') content = modalConfirmEnd();
+    if (content) key = m.type + (m.card || '') + (m.i === undefined ? '' : m.i);
+    else ui.modal = null;
+  }
+  if (!content && inGame && g.phase === 'over' && !ui.hideOver) {
+    key = 'over';
+    content = modalOver(g);
+    dismiss = () => { ui.hideOver = true; renderModal(); };
+  }
+
+  if (!content) { root.textContent = ''; ui.modalKey = null; return; }
+  const old = root.firstChild;
+  const same = old && ui.modalKey === key;
+  const scroll = same ? old.firstChild.scrollTop : 0;
+  const scrim = h('div', { class: 'scrim' }, content);
+  if (same) { scrim.style.animation = 'none'; content.style.animation = 'none'; }
+  if (dismiss) scrim.addEventListener('click', (e) => { if (e.target === scrim) dismiss(); });
+  root.textContent = '';
+  root.append(scrim);
+  if (same) content.scrollTop = scroll;
+  else if (key === 'log') content.scrollTop = content.scrollHeight;
+  ui.modalKey = key;
+}
+
+// ------------------------------------------------------------------ start
+
+function init() {
+  let token = store('token');
+  if (!token || !/^[A-Za-z0-9_-]{8,64}$/.test(token)) {
+    const bytes = new Uint8Array(16);
+    (window.crypto || window.msCrypto).getRandomValues(bytes);
+    token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    store('token', token);
+  }
+  S.token = token;
+  if (CODE) {
+    // A personal link from "Play on another device" carries the seat after the
+    // # in the address, the part that is never sent to any server.
+    const k = /^#k=([A-Za-z0-9_-]{8,64})$/.exec(location.hash);
+    if (k) {
+      store('seat.' + CODE, k[1]);
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ }
+      toast('This device now plays your seat.');
+    }
+    const own = store('seat.' + CODE);
+    if (own && TOKEN_RE.test(own)) S.token = own;
+  }
+  applyMotion();
+  S.ui.color = store('color');
+
+  const input = $('#join-name');
+  input.value = store('name') || (TEST_PLAYER ? 'Player ' + TEST_PLAYER : '');
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') doJoin(); });
+  $('#join-btn').addEventListener('click', doJoin);
+  $('#watch-btn').addEventListener('click', () => { S.ui.spectate = true; render(); });
+  $('#menu-btn').addEventListener('click', () => openModal({ type: 'menu' }));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (S.ui.modal) closeModal();
+      else if (S.game && placement() && (S.ui.sel || S.ui.mode)) cancelPlacement();
+    }
+  });
+  $('#home-new').addEventListener('click', createTable);
+  $('#home-join').addEventListener('click', joinByCode);
+  $('#home-code').addEventListener('keydown', (e) => { if (e.key === 'Enter') joinByCode(); });
+  $('#home-rules').addEventListener('click', () => openModal({ type: 'rules' }));
+  for (const b of document.querySelectorAll('[data-home]')) b.addEventListener('click', () => go(''));
+  initPanZoom();
+  render();
+  if (CODE) connect();
+  else if (!BAD_CODE) loadMine();
+}
+init();
+
+})();

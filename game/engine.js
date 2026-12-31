@@ -1,0 +1,767 @@
+'use strict';
+// Tidewrights - rules engine. Pure game logic: no networking, no timers.
+// The server owns one `state` object and feeds player actions through
+// applyAction(); viewFor() produces what a given player is allowed to see.
+
+const { RES, TERRAIN_RES, generateBoard, shuffle } = require('./board');
+
+const COSTS = {
+  walkway: { timber: 1, reed: 1 },
+  hut: { timber: 1, reed: 1, fish: 2 },
+  keep: { stone: 2, pearl: 2, fish: 1 },
+  lore: { pearl: 1, stone: 1, reed: 1 },
+};
+const PIECES = { walkway: 16, hut: 5, keep: 4 };
+const STOREHOUSE = 8; // cards that survive a fog roll (+1 per keep)
+const WAYFINDER_MIN = 5;
+const FOGWARDEN_MIN = 3;
+const TILES_BY_PLAYERS = { 2: 17, 3: 20, 4: 23, 5: 27, 6: 31 };
+const LORE_TYPES = ['scout', 'bounty', 'surveyor', 'toll', 'heirloom'];
+
+class GameError extends Error {}
+const fail = (msg) => { throw new GameError(msg); };
+
+const isInt = (x) => Number.isInteger(x);
+const emptyHand = () => ({ timber: 0, stone: 0, reed: 0, fish: 0, pearl: 0 });
+const handSize = (h) => RES.reduce((s, r) => s + h[r], 0);
+const canAfford = (hand, cost) => Object.keys(cost).every((r) => hand[r] >= cost[r]);
+const pay = (hand, cost) => { for (const r of Object.keys(cost)) hand[r] -= cost[r]; };
+const isRes = (r) => RES.includes(r);
+
+function fmtCards(cards) {
+  const parts = RES.filter((r) => cards[r] > 0).map((r) => cards[r] + ' ' + r);
+  return parts.length ? parts.join(', ') : 'nothing';
+}
+
+function log(state, who, text, priv) {
+  const entry = { n: ++state.logSeq, who, text };
+  if (priv) entry.priv = priv;
+  state.log.push(entry);
+  if (state.log.length > 160) state.log.splice(0, state.log.length - 160);
+}
+
+const nm = (state, i) => state.players[i].name;
+
+// ---------------------------------------------------------------- creation
+
+function buildDeck(nPlayers, rng) {
+  const big = nPlayers >= 5;
+  const counts = big
+    ? { scout: 17, heirloom: 5, bounty: 3, surveyor: 3, toll: 3 }
+    : { scout: 12, heirloom: 4, bounty: 2, surveyor: 2, toll: 2 };
+  const deck = [];
+  for (const t of Object.keys(counts)) for (let i = 0; i < counts[t]; i++) deck.push(t);
+  return shuffle(deck, rng);
+}
+
+function normalizeOptions(o = {}) {
+  const target = isInt(o.target) ? Math.max(6, Math.min(15, o.target)) : 10;
+  const mapSize = ['small', 'auto', 'large'].includes(o.mapSize) ? o.mapSize : 'auto';
+  return { target, mapSize, fairWinds: o.fairWinds !== false, hints: o.hints !== false };
+}
+
+function createGame(defs, options, rng = Math.random) {
+  const n = defs.length;
+  if (n < 2 || n > 6) fail('Tidewrights needs 2 to 6 players.');
+  const opts = normalizeOptions(options);
+  let tiles = TILES_BY_PLAYERS[n];
+  if (opts.mapSize === 'small') tiles -= 3;
+  if (opts.mapSize === 'large') tiles += 4;
+  const { board, fog } = generateBoard(tiles, rng);
+  const order = shuffle(defs.map((_, i) => i), rng);
+  const players = order.map((i) => ({
+    id: defs[i].id,
+    name: defs[i].name,
+    color: defs[i].color,
+    bot: !!defs[i].bot,
+    hand: emptyHand(),
+    lore: [],
+    scouts: 0,
+    pieces: { ...PIECES },
+  }));
+  const queue = [];
+  for (let i = 0; i < n; i++) queue.push(i);
+  for (let i = n - 1; i >= 0; i--) queue.push(i);
+  const state = {
+    id: Date.now().toString(36) + Math.floor(rng() * 1e6).toString(36),
+    phase: 'setup',
+    options: opts,
+    board,
+    fog,
+    players,
+    buildings: {},
+    walkways: {},
+    setup: { queue, pos: 0, step: 'hut', lastHut: null },
+    turn: null,
+    trade: null,
+    tradeSeq: 0,
+    titles: { wayfinder: null, fogwarden: null },
+    chains: players.map(() => 0),
+    deck: buildDeck(n, rng),
+    log: [],
+    logSeq: 0,
+    winner: null,
+  };
+  log(state, null, 'A new archipelago rises from the tide. ' + players.map((p) => p.name).join(', ') + ' set sail.');
+  log(state, queue[0], nm(state, queue[0]) + ' places the first hut.');
+  return state;
+}
+
+// ---------------------------------------------------------------- queries
+
+function currentPlayer(state) {
+  if (state.phase === 'setup') return state.setup.queue[state.setup.pos];
+  if (state.phase === 'play') return state.turn.player;
+  return null;
+}
+
+// Everyone the game is currently waiting on.
+function actors(state) {
+  if (state.phase === 'setup') return [currentPlayer(state)];
+  if (state.phase !== 'play') return [];
+  if (state.turn.step === 'discard') return Object.keys(state.turn.discards).map(Number);
+  return [state.turn.player];
+}
+
+function score(state, pi, includeHidden) {
+  let s = 0;
+  for (const v of Object.keys(state.buildings)) {
+    const b = state.buildings[v];
+    if (b.owner === pi) s += b.kind === 'keep' ? 2 : 1;
+  }
+  if (state.titles.wayfinder === pi) s += 2;
+  if (state.titles.fogwarden === pi) s += 2;
+  if (includeHidden) s += state.players[pi].lore.filter((c) => c.type === 'heirloom').length;
+  return s;
+}
+
+function storehouseCap(state, pi) {
+  let keeps = 0;
+  for (const v of Object.keys(state.buildings)) {
+    const b = state.buildings[v];
+    if (b.owner === pi && b.kind === 'keep') keeps++;
+  }
+  return STOREHOUSE + keeps;
+}
+
+function bankRate(state, pi, res) {
+  let rate = 4;
+  for (const v of Object.keys(state.buildings)) {
+    if (state.buildings[v].owner !== pi) continue;
+    const m = state.board.vertices[v].market;
+    if (m === res) return 2;
+    if (m === 'any') rate = 3;
+  }
+  return rate;
+}
+
+function canPlaceHut(state, pi, v, setup) {
+  const vert = state.board.vertices[v];
+  if (!vert || state.buildings[v]) return false;
+  if (vert.adj.some((a) => state.buildings[a])) return false;
+  if (setup) return true;
+  return vert.edges.some((e) => state.walkways[e] === pi);
+}
+
+function canPlaceWalkway(state, pi, e) {
+  const edge = state.board.edges[e];
+  if (!edge || state.walkways[e] !== undefined) return false;
+  for (const v of [edge.a, edge.b]) {
+    const b = state.buildings[v];
+    if (b) {
+      if (b.owner === pi) return true;
+      continue; // an opponent's building blocks passage through this corner
+    }
+    if (state.board.vertices[v].edges.some((x) => x !== e && state.walkways[x] === pi)) return true;
+  }
+  return false;
+}
+
+function legalHuts(state, pi, setup) {
+  const out = [];
+  for (const v of state.board.vertices) if (canPlaceHut(state, pi, v.id, setup)) out.push(v.id);
+  return out;
+}
+
+function legalWalkways(state, pi) {
+  const out = [];
+  for (const e of state.board.edges) if (canPlaceWalkway(state, pi, e.id)) out.push(e.id);
+  return out;
+}
+
+function setupWalkways(state) {
+  const v = state.setup.lastHut;
+  if (v === null) return [];
+  return state.board.vertices[v].edges.filter((e) => state.walkways[e] === undefined);
+}
+
+function ownHuts(state, pi) {
+  return Object.keys(state.buildings)
+    .filter((v) => state.buildings[v].owner === pi && state.buildings[v].kind === 'hut')
+    .map(Number);
+}
+
+function hints(state, pi) {
+  const h = { huts: [], walkways: [], keeps: [], fog: [] };
+  if (pi < 0) return h;
+  if (state.phase === 'setup') {
+    if (currentPlayer(state) !== pi) return h;
+    if (state.setup.step === 'hut') h.huts = legalHuts(state, pi, true);
+    else h.walkways = setupWalkways(state);
+    return h;
+  }
+  if (state.phase !== 'play' || state.turn.player !== pi) return h;
+  const p = state.players[pi];
+  if (state.turn.step === 'fog') h.fog = state.board.hexes.filter((x) => x.id !== state.fog).map((x) => x.id);
+  if (state.turn.step === 'main') {
+    if (p.pieces.walkway > 0) h.walkways = legalWalkways(state, pi);
+    if (p.pieces.hut > 0) h.huts = legalHuts(state, pi, false);
+    if (p.pieces.keep > 0) h.keeps = ownHuts(state, pi);
+  }
+  return h;
+}
+
+// Longest unbroken chain of one player's walkways. Opponent buildings cut it.
+function longestChain(state, pi) {
+  const { vertices, edges } = state.board;
+  const mine = Object.keys(state.walkways).filter((e) => state.walkways[e] === pi).map(Number);
+  if (!mine.length) return 0;
+  const used = new Set();
+  let best = 0;
+  const walk = (v, len) => {
+    if (len > best) best = len;
+    const b = state.buildings[v];
+    if (len > 0 && b && b.owner !== pi) return;
+    for (const e of vertices[v].edges) {
+      if (state.walkways[e] !== pi || used.has(e)) continue;
+      used.add(e);
+      walk(edges[e].a === v ? edges[e].b : edges[e].a, len + 1);
+      used.delete(e);
+    }
+  };
+  const starts = new Set();
+  for (const e of mine) { starts.add(edges[e].a); starts.add(edges[e].b); }
+  for (const v of starts) walk(v, 0);
+  return best;
+}
+
+function updateWayfinder(state) {
+  const lens = state.players.map((_, i) => longestChain(state, i));
+  state.chains = lens;
+  const max = Math.max(...lens);
+  const cur = state.titles.wayfinder;
+  let next = cur;
+  if (max < WAYFINDER_MIN) next = null;
+  else if (cur === null || lens[cur] !== max) {
+    const leaders = lens.map((l, i) => (l === max ? i : -1)).filter((i) => i >= 0);
+    next = leaders.length === 1 ? leaders[0] : null;
+  }
+  if (next !== cur) {
+    state.titles.wayfinder = next;
+    if (next !== null) log(state, next, nm(state, next) + ' becomes the Wayfinder (' + max + ' walkways in a row, +2 renown).');
+    else log(state, null, 'Nobody holds the Wayfinder title any more.');
+  }
+}
+
+function updateFogwarden(state, pi) {
+  const cur = state.titles.fogwarden;
+  const mine = state.players[pi].scouts;
+  if (mine < FOGWARDEN_MIN || cur === pi) return;
+  if (cur === null || mine > state.players[cur].scouts) {
+    state.titles.fogwarden = pi;
+    log(state, pi, nm(state, pi) + ' becomes the Fogwarden (' + mine + ' scouts sent, +2 renown).');
+  }
+}
+
+function checkWin(state) {
+  if (state.phase !== 'play') return;
+  const pi = state.turn.player;
+  if (score(state, pi, true) >= state.options.target) {
+    state.phase = 'over';
+    state.winner = pi;
+    state.trade = null;
+    log(state, pi, nm(state, pi) + ' reaches ' + score(state, pi, true) + ' renown and wins the game!');
+  }
+}
+
+// ---------------------------------------------------------------- helpers
+
+function newTurn(state, pi) {
+  const number = state.turn ? state.turn.number + 1 : 1;
+  state.turn = { player: pi, number, step: 'roll', dice: null, lorePlayed: false, free: 0, discards: {}, raidTargets: [], resume: 'main' };
+  state.trade = null;
+}
+
+function requireTurn(state, pi, steps) {
+  if (state.phase !== 'play') fail('The game has not started yet.');
+  if (state.turn.player !== pi) fail('It is not your turn.');
+  if (steps && !steps.includes(state.turn.step)) fail('You cannot do that right now.');
+}
+
+function sanitizeCards(obj) {
+  const out = emptyHand();
+  if (!obj || typeof obj !== 'object') fail('Bad cards.');
+  for (const k of Object.keys(obj)) {
+    if (!isRes(k)) fail('Unknown resource.');
+    const n = obj[k];
+    if (!isInt(n) || n < 0 || n > 99) fail('Bad card count.');
+    out[k] = n;
+  }
+  return out;
+}
+
+function stealRandom(state, thief, victim, rng) {
+  const hand = state.players[victim].hand;
+  const total = handSize(hand);
+  if (!total) {
+    log(state, thief, nm(state, thief) + ' raids ' + nm(state, victim) + ', who has nothing to take.');
+    return;
+  }
+  let t = Math.floor(rng() * total);
+  let got = RES[0];
+  for (const r of RES) {
+    if (t < hand[r]) { got = r; break; }
+    t -= hand[r];
+  }
+  hand[got]--;
+  state.players[thief].hand[got]++;
+  log(state, thief, nm(state, thief) + ' raids ' + nm(state, victim) + ' and takes a card.', {
+    [thief]: 'You raid ' + nm(state, victim) + ' and take 1 ' + got + '.',
+    [victim]: nm(state, thief) + ' raids you and takes 1 ' + got + '.',
+  });
+}
+
+function finishFog(state) {
+  state.turn.raidTargets = [];
+  state.turn.step = state.turn.resume;
+  state.turn.resume = 'main';
+}
+
+function produce(state, sum) {
+  const gains = state.players.map(() => emptyHand());
+  let any = false;
+  for (const h of state.board.hexes) {
+    if (h.number !== sum || h.id === state.fog) continue;
+    const res = TERRAIN_RES[h.terrain];
+    if (!res) continue;
+    for (const v of h.verts) {
+      const b = state.buildings[v];
+      if (!b) continue;
+      gains[b.owner][res] += b.kind === 'keep' ? 2 : 1;
+      any = true;
+    }
+  }
+  if (!any) {
+    const fogged = state.board.hexes.some((h) => h.number === sum && h.id === state.fog);
+    log(state, null, fogged ? 'The fog smothers the harvest. Nothing is gathered.' : 'Nothing is gathered.');
+    return;
+  }
+  const parts = [];
+  gains.forEach((g, i) => {
+    if (!handSize(g)) return;
+    for (const r of RES) state.players[i].hand[r] += g[r];
+    parts.push(nm(state, i) + ' +' + fmtCards(g));
+  });
+  log(state, null, parts.join(' · '));
+}
+
+// ---------------------------------------------------------------- actions
+
+const ACTIONS = {
+  placeHut(state, pi, a) {
+    if (state.phase !== 'setup') fail('Setup is over.');
+    if (currentPlayer(state) !== pi) fail('It is not your turn.');
+    if (state.setup.step !== 'hut') fail('Place your walkway first.');
+    if (!isInt(a.v) || !canPlaceHut(state, pi, a.v, true)) fail('You cannot place a hut there.');
+    const p = state.players[pi];
+    state.buildings[a.v] = { owner: pi, kind: 'hut' };
+    p.pieces.hut--;
+    const second = state.setup.pos >= state.players.length;
+    if (second) {
+      const got = emptyHand();
+      for (const h of state.board.vertices[a.v].hexes) {
+        const res = TERRAIN_RES[state.board.hexes[h].terrain];
+        if (res) { got[res]++; p.hand[res]++; }
+      }
+      log(state, pi, nm(state, pi) + ' places a second hut and gathers ' + fmtCards(got) + '.');
+    } else {
+      log(state, pi, nm(state, pi) + ' places a hut.');
+    }
+    state.setup.lastHut = a.v;
+    state.setup.step = 'walkway';
+  },
+
+  placeWalkway(state, pi, a) {
+    if (state.phase !== 'setup') fail('Setup is over.');
+    if (currentPlayer(state) !== pi) fail('It is not your turn.');
+    if (state.setup.step !== 'walkway') fail('Place your hut first.');
+    if (!isInt(a.e) || !setupWalkways(state).includes(a.e)) fail('The walkway must touch the hut you just placed.');
+    state.walkways[a.e] = pi;
+    state.players[pi].pieces.walkway--;
+    state.setup.pos++;
+    state.setup.step = 'hut';
+    state.setup.lastHut = null;
+    if (state.setup.pos >= state.setup.queue.length) {
+      state.phase = 'play';
+      updateWayfinder(state);
+      newTurn(state, 0);
+      log(state, 0, 'Setup is done. ' + nm(state, 0) + ' takes the first turn.');
+    }
+  },
+
+  roll(state, pi, a, rng) {
+    requireTurn(state, pi, ['roll']);
+    const t = state.turn;
+    const d1 = 1 + Math.floor(rng() * 6);
+    const d2 = 1 + Math.floor(rng() * 6);
+    t.dice = [d1, d2];
+    const sum = d1 + d2;
+    log(state, pi, nm(state, pi) + ' rolls ' + sum + ' (' + d1 + ' + ' + d2 + ').');
+    if (sum === 7) {
+      t.discards = {};
+      state.players.forEach((p, i) => {
+        const over = handSize(p.hand) - storehouseCap(state, i);
+        if (over > 0) t.discards[i] = over;
+      });
+      t.resume = 'main';
+      if (Object.keys(t.discards).length) {
+        t.step = 'discard';
+        log(state, null, 'The fog rolls in! Overfull storehouses spoil: ' +
+          Object.keys(t.discards).map((i) => nm(state, i) + ' loses ' + t.discards[i]).join(', ') + '.');
+      } else {
+        t.step = 'fog';
+        log(state, null, 'The fog rolls in! ' + nm(state, pi) + ' decides where it settles.');
+      }
+      return;
+    }
+    produce(state, sum);
+    if (d1 === d2 && state.options.fairWinds) {
+      t.step = 'boon';
+      log(state, pi, 'Fair winds! ' + nm(state, pi) + ' rolled doubles and may take one resource of their choice.');
+    } else {
+      t.step = 'main';
+    }
+  },
+
+  discard(state, pi, a) {
+    if (state.phase !== 'play' || state.turn.step !== 'discard') fail('Nobody needs to discard right now.');
+    const need = state.turn.discards[pi];
+    if (!need) fail('You do not need to discard.');
+    const cards = sanitizeCards(a.cards);
+    if (handSize(cards) !== need) fail('You must discard exactly ' + need + ' cards.');
+    const hand = state.players[pi].hand;
+    if (!canAfford(hand, cards)) fail('You do not have those cards.');
+    pay(hand, cards);
+    delete state.turn.discards[pi];
+    log(state, pi, nm(state, pi) + ' loses ' + fmtCards(cards) + ' to the fog.');
+    if (!Object.keys(state.turn.discards).length) state.turn.step = 'fog';
+  },
+
+  moveFog(state, pi, a, rng) {
+    requireTurn(state, pi, ['fog']);
+    const hex = state.board.hexes[a.hex];
+    if (!isInt(a.hex) || !hex) fail('Pick a tile for the fog.');
+    if (hex.id === state.fog) fail('The fog must move to a different tile.');
+    state.fog = hex.id;
+    log(state, pi, nm(state, pi) + ' moves the fog onto a ' + hex.terrain + (hex.number ? ' (' + hex.number + ')' : '') + '.');
+    const targets = [];
+    for (const v of hex.verts) {
+      const b = state.buildings[v];
+      if (b && b.owner !== pi && !targets.includes(b.owner) && handSize(state.players[b.owner].hand) > 0) targets.push(b.owner);
+    }
+    if (targets.length === 0) return finishFog(state);
+    if (targets.length === 1) {
+      stealRandom(state, pi, targets[0], rng);
+      return finishFog(state);
+    }
+    state.turn.raidTargets = targets;
+    state.turn.step = 'raid';
+  },
+
+  raid(state, pi, a, rng) {
+    requireTurn(state, pi, ['raid']);
+    if (!state.turn.raidTargets.includes(a.target)) fail('You cannot raid that player.');
+    stealRandom(state, pi, a.target, rng);
+    finishFog(state);
+  },
+
+  boon(state, pi, a) {
+    requireTurn(state, pi, ['boon']);
+    if (!isRes(a.res)) fail('Pick a resource.');
+    state.players[pi].hand[a.res]++;
+    state.turn.step = 'main';
+    log(state, pi, nm(state, pi) + ' takes 1 ' + a.res + ' on the fair winds.');
+  },
+
+  build(state, pi, a) {
+    requireTurn(state, pi, ['main']);
+    const p = state.players[pi];
+    if (a.kind === 'walkway') {
+      if (p.pieces.walkway <= 0) fail('You have no walkways left.');
+      if (!isInt(a.e) || !canPlaceWalkway(state, pi, a.e)) fail('A walkway must connect to your own network.');
+      if (state.turn.free > 0) state.turn.free--;
+      else {
+        if (!canAfford(p.hand, COSTS.walkway)) fail('You cannot afford a walkway.');
+        pay(p.hand, COSTS.walkway);
+      }
+      state.walkways[a.e] = pi;
+      p.pieces.walkway--;
+      log(state, pi, nm(state, pi) + ' builds a walkway.');
+      updateWayfinder(state);
+    } else if (a.kind === 'hut') {
+      if (p.pieces.hut <= 0) fail('You have no huts left. Upgrade one into a keep first.');
+      if (!isInt(a.v) || !canPlaceHut(state, pi, a.v, false)) fail('A hut needs your walkway and a free corner on each side.');
+      if (!canAfford(p.hand, COSTS.hut)) fail('You cannot afford a hut.');
+      pay(p.hand, COSTS.hut);
+      state.buildings[a.v] = { owner: pi, kind: 'hut' };
+      p.pieces.hut--;
+      log(state, pi, nm(state, pi) + ' builds a hut.');
+      updateWayfinder(state); // a new hut can cut somebody's chain
+    } else if (a.kind === 'keep') {
+      const b = state.buildings[a.v];
+      if (!isInt(a.v) || !b || b.owner !== pi || b.kind !== 'hut') fail('Only your own huts can become keeps.');
+      if (p.pieces.keep <= 0) fail('You have no keeps left.');
+      if (!canAfford(p.hand, COSTS.keep)) fail('You cannot afford a keep.');
+      pay(p.hand, COSTS.keep);
+      b.kind = 'keep';
+      p.pieces.keep--;
+      p.pieces.hut++;
+      log(state, pi, nm(state, pi) + ' raises a keep.');
+    } else {
+      fail('Unknown building.');
+    }
+  },
+
+  buyLore(state, pi) {
+    requireTurn(state, pi, ['main']);
+    const p = state.players[pi];
+    if (!state.deck.length) fail('The lore deck is empty.');
+    if (!canAfford(p.hand, COSTS.lore)) fail('You cannot afford a lore card.');
+    pay(p.hand, COSTS.lore);
+    const type = state.deck.pop();
+    p.lore.push({ type, turn: state.turn.number });
+    log(state, pi, nm(state, pi) + ' buys a lore card.', { [pi]: 'You buy a lore card: ' + type + '.' });
+  },
+
+  playLore(state, pi, a) {
+    requireTurn(state, pi, ['roll', 'main']);
+    const t = state.turn;
+    const p = state.players[pi];
+    if (!LORE_TYPES.includes(a.card) || a.card === 'heirloom') fail('That card cannot be played.');
+    if (t.lorePlayed) fail('You can play only one lore card per turn.');
+    if (t.step === 'roll' && a.card !== 'scout') fail('Roll the dice first. Only a scout can go out before the roll.');
+    const idx = p.lore.findIndex((c) => c.type === a.card && c.turn < t.number);
+    if (idx < 0) fail(p.lore.some((c) => c.type === a.card) ? 'You cannot play a card on the turn you bought it.' : 'You do not have that card.');
+
+    if (a.card === 'scout') {
+      p.lore.splice(idx, 1);
+      t.lorePlayed = true;
+      p.scouts++;
+      log(state, pi, nm(state, pi) + ' sends out a scout.');
+      updateFogwarden(state, pi);
+      t.resume = t.step;
+      t.step = 'fog';
+    } else if (a.card === 'bounty') {
+      if (!Array.isArray(a.res) || a.res.length !== 2 || !a.res.every(isRes)) fail('Pick two resources.');
+      p.lore.splice(idx, 1);
+      t.lorePlayed = true;
+      for (const r of a.res) p.hand[r]++;
+      log(state, pi, nm(state, pi) + ' plays Bounty and takes ' + a.res.join(' and ') + '.');
+    } else if (a.card === 'surveyor') {
+      const free = Math.min(2, p.pieces.walkway);
+      if (free <= 0 || !legalWalkways(state, pi).length) fail('You have nowhere to build a walkway.');
+      p.lore.splice(idx, 1);
+      t.lorePlayed = true;
+      t.free = free;
+      log(state, pi, nm(state, pi) + ' plays Surveyor and may build ' + free + ' free walkway' + (free > 1 ? 's' : '') + '.');
+    } else if (a.card === 'toll') {
+      if (!isRes(a.res)) fail('Pick a resource.');
+      p.lore.splice(idx, 1);
+      t.lorePlayed = true;
+      let total = 0;
+      state.players.forEach((o, i) => {
+        if (i === pi) return;
+        const n = Math.min(2, o.hand[a.res]);
+        o.hand[a.res] -= n;
+        p.hand[a.res] += n;
+        total += n;
+      });
+      log(state, pi, nm(state, pi) + ' plays Toll on ' + a.res + ' and collects ' + total + '.');
+    }
+  },
+
+  bankTrade(state, pi, a) {
+    requireTurn(state, pi, ['main']);
+    if (!isRes(a.give) || !isRes(a.want) || a.give === a.want) fail('Pick two different resources.');
+    const p = state.players[pi];
+    const rate = bankRate(state, pi, a.give);
+    if (p.hand[a.give] < rate) fail('You need ' + rate + ' ' + a.give + ' for that trade.');
+    p.hand[a.give] -= rate;
+    p.hand[a.want]++;
+    log(state, pi, nm(state, pi) + ' trades ' + rate + ' ' + a.give + ' for 1 ' + a.want + ' at the market.');
+  },
+
+  offerTrade(state, pi, a) {
+    requireTurn(state, pi, ['main']);
+    const give = sanitizeCards(a.give);
+    const want = sanitizeCards(a.want);
+    if (!handSize(give) || !handSize(want)) fail('A trade needs something on both sides.');
+    if (RES.some((r) => give[r] && want[r])) fail('You cannot ask for a resource you are also giving.');
+    if (!canAfford(state.players[pi].hand, give)) fail('You do not have those cards.');
+    state.trade = { id: ++state.tradeSeq, from: pi, give, want, responses: {}, counters: {} };
+    log(state, pi, nm(state, pi) + ' offers ' + fmtCards(give) + ' for ' + fmtCards(want) + '.');
+  },
+
+  respondTrade(state, pi, a) {
+    const tr = state.trade;
+    if (state.phase !== 'play' || !tr) fail('That offer is gone.');
+    if (a.id !== undefined && a.id !== tr.id) fail('That offer is gone.');
+    if (pi === tr.from) fail('You cannot answer your own offer.');
+    if (!tr.counters) tr.counters = {};
+    if (a.clear) { // take an answer back and think again
+      delete tr.responses[pi];
+      delete tr.counters[pi];
+      return;
+    }
+    if (a.accept && !canAfford(state.players[pi].hand, tr.want)) fail('You do not have the cards they are asking for.');
+    delete tr.counters[pi];
+    if (a.accept) {
+      if (!canAfford(state.players[pi].hand, tr.want)) fail('You do not have the cards they are asking for.');
+      tr.responses[pi] = 'accept';
+    } else {
+      tr.responses[pi] = 'decline';
+    }
+  },
+
+  // Someone other than the player whose turn it is answers an offer with a different deal.
+  counterTrade(state, pi, a) {
+    const tr = state.trade;
+    if (state.phase !== 'play' || !tr) fail('That offer is gone.');
+    if (a.id !== undefined && a.id !== tr.id) fail('That offer is gone.');
+    if (pi === tr.from) fail('You cannot counter your own offer.');
+    const give = sanitizeCards(a.give);
+    const want = sanitizeCards(a.want);
+    if (!handSize(give) || !handSize(want)) fail('A trade needs something on both sides.');
+    if (RES.some((r) => give[r] && want[r])) fail('You cannot ask for a resource you are also giving.');
+    if (!canAfford(state.players[pi].hand, give)) fail('You do not have those cards.');
+    if (!tr.counters) tr.counters = {};
+    tr.responses[pi] = 'counter';
+    tr.counters[pi] = { give, want };
+    log(state, pi, nm(state, pi) + ' counters: ' + fmtCards(give) + ' for ' + fmtCards(want) + '.');
+  },
+
+  acceptCounter(state, pi, a) {
+    requireTurn(state, pi, ['main']);
+    const tr = state.trade;
+    if (!tr || tr.from !== pi) fail('You have no open offer.');
+    const c = isInt(a.with) && tr.responses[a.with] === 'counter' && tr.counters ? tr.counters[a.with] : null;
+    if (!c) fail('That counter-offer is gone.');
+    const me = state.players[pi];
+    const them = state.players[a.with];
+    if (!canAfford(me.hand, c.want)) fail('You do not have the cards they are asking for.');
+    if (!canAfford(them.hand, c.give)) fail(them.name + ' no longer has those cards.');
+    for (const r of RES) {
+      me.hand[r] += c.give[r] - c.want[r];
+      them.hand[r] += c.want[r] - c.give[r];
+    }
+    log(state, pi, nm(state, pi) + ' accepts ' + them.name + "'s counter: " + fmtCards(c.want) + ' for ' + fmtCards(c.give) + '.',
+      { [a.with]: nm(state, pi) + ' accepted your counter-offer.' });
+    state.trade = null;
+  },
+
+  confirmTrade(state, pi, a) {
+    requireTurn(state, pi, ['main']);
+    const tr = state.trade;
+    if (!tr || tr.from !== pi) fail('You have no open offer.');
+    if (!isInt(a.with) || tr.responses[a.with] !== 'accept') fail('That player has not accepted.');
+    const me = state.players[pi];
+    const them = state.players[a.with];
+    if (!canAfford(me.hand, tr.give)) fail('You no longer have those cards.');
+    if (!canAfford(them.hand, tr.want)) fail(them.name + ' no longer has those cards.');
+    for (const r of RES) {
+      me.hand[r] += tr.want[r] - tr.give[r];
+      them.hand[r] += tr.give[r] - tr.want[r];
+    }
+    log(state, pi, nm(state, pi) + ' trades ' + fmtCards(tr.give) + ' to ' + them.name + ' for ' + fmtCards(tr.want) + '.');
+    state.trade = null;
+  },
+
+  cancelTrade(state, pi) {
+    const tr = state.trade;
+    if (!tr || tr.from !== pi) fail('You have no open offer.');
+    state.trade = null;
+  },
+
+  endTurn(state, pi) {
+    requireTurn(state, pi, ['main']);
+    newTurn(state, (pi + 1) % state.players.length);
+  },
+};
+
+function applyAction(state, pi, action, rng = Math.random) {
+  if (state.phase === 'over') fail('The game is over.');
+  if (!action || typeof action.type !== 'string') fail('Bad action.');
+  if (!isInt(pi) || !state.players[pi]) fail('You are not in this game.');
+  const handler = Object.prototype.hasOwnProperty.call(ACTIONS, action.type) ? ACTIONS[action.type] : null;
+  if (!handler) fail('Unknown action.');
+  handler(state, pi, action, rng);
+  checkWin(state);
+}
+
+// ---------------------------------------------------------------- views
+
+// What player `pi` may see (-1 for a spectator). The static board is sent separately.
+function viewFor(state, pi) {
+  const over = state.phase === 'over';
+  const rates = {};
+  if (pi >= 0) for (const r of RES) rates[r] = bankRate(state, pi, r);
+  return {
+    id: state.id,
+    phase: state.phase,
+    options: state.options,
+    you: pi,
+    fog: state.fog,
+    buildings: state.buildings,
+    walkways: state.walkways,
+    players: state.players.map((p, i) => {
+      const mine = i === pi || over;
+      return {
+        name: p.name,
+        color: p.color,
+        bot: p.bot,
+        id: p.id,
+        cards: handSize(p.hand),
+        loreCount: p.lore.length,
+        scouts: p.scouts,
+        pieces: p.pieces,
+        chain: state.chains[i],
+        renown: score(state, i, mine),
+        cap: storehouseCap(state, i),
+        hand: mine ? p.hand : undefined,
+        lore: mine ? p.lore : undefined,
+      };
+    }),
+    current: currentPlayer(state),
+    waiting: actors(state),
+    setup: state.phase === 'setup' ? { step: state.setup.step, round: state.setup.pos >= state.players.length ? 2 : 1, lastHut: state.setup.lastHut } : null,
+    turn: state.turn,
+    trade: state.trade,
+    titles: state.titles,
+    deckCount: state.deck.length,
+    log: state.log.map((e) => {
+      const personal = !!(e.priv && e.priv[pi] !== undefined);
+      return { n: e.n, who: e.who, text: personal ? e.priv[pi] : e.text, personal };
+    }),
+    winner: state.winner,
+    hints: hints(state, pi),
+    rates,
+    costs: COSTS,
+  };
+}
+
+module.exports = {
+  RES, COSTS, PIECES, LORE_TYPES, GameError,
+  createGame, applyAction, viewFor, normalizeOptions,
+  currentPlayer, actors, score, hints, handSize, canAfford, bankRate, storehouseCap,
+  canPlaceHut, canPlaceWalkway, legalHuts, legalWalkways, setupWalkways, ownHuts, longestChain,
+};

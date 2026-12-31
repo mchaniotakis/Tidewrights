@@ -1,0 +1,11 @@
+{
+  "name": "tidewrights",
+  "version": "1.0.0",
+  "description": "Tidewrights - an original hex-tile building and trading game for 2-6 friends, played in the browser.",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/simulate.js"
+  }
+}
