@@ -717,9 +717,15 @@ function openStream(req, res, url) {
     return res.end('event: gone\ndata: {}\n\n');
   }
   req.socket.setNoDelay(true);
+  res.on('error', () => { /* a write to a stream that has gone must never stop the server */ });
   const conn = { id: crypto.randomBytes(12).toString('hex'), res, token, boardId: null, seen: Date.now() };
   const same = [...room.conns].filter((c) => c.token === token);
-  while (same.length >= MAX_STREAMS_PER_PLAYER) { try { same.shift().res.end(); } catch (e) { /* closed */ } }
+  while (same.length >= MAX_STREAMS_PER_PLAYER) {
+    // Out of the table at once: the broadcast below must not write to a stream that was just ended.
+    const old = same.shift();
+    room.conns.delete(old);
+    try { old.res.end(); } catch (e) { /* closed */ }
+  }
   room.conns.add(conn);
   streamsById.set(conn.id, conn);
   streams++;

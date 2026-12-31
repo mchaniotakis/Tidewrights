@@ -321,6 +321,14 @@ async function main() {
   ok(!r.ok, 'malformed keys are refused');
   const big = await fetch(BASE + '/api', { method: 'POST', body: 'x'.repeat(900000) }).then((x) => x.status, () => 'dropped');
   ok(big === 'dropped' || big >= 400, 'oversized requests are dropped');
+  // One player with more open pages than allowed: the oldest stream is closed, and the server keeps running.
+  const crowded = (await api({ type: 'create', token: A }, { 'X-Forwarded-For': '203.0.113.11' })).code;
+  const many = [];
+  for (let i = 0; i < 7; i++) { many.push(stream(crowded, A)); await sleep(40); }
+  await sleep(200);
+  ok((await fetch(BASE + '/healthz').then((x) => x.ok, () => false)), 'too many streams for one player do not stop the server');
+  ok(many[0].closed && !many[6].closed, 'the oldest stream is the one that is closed');
+  for (const s of many) s.close();
   await stop();
 
   // ---- a page that stops saying "still here" is shown as offline

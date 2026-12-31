@@ -367,10 +367,12 @@ function onNudge(d) {
   toast((typeof d.from === 'string' && d.from ? d.from : 'Someone') + ' is waiting for you!');
   tone([784, 659, 784], 0.12, 0.14);
   if (navigator.vibrate) { try { navigator.vibrate([220, 110, 220]); } catch (e) { /* ignore */ } }
-  const pill = $('#turn-pill');
-  pill.classList.remove('buzz');
-  void pill.offsetWidth;
-  pill.classList.add('buzz');
+  for (const el of [$('#turn-pill'), $('#panel .hud-msg')]) {
+    if (!el) continue;
+    el.classList.remove('buzz');
+    void el.offsetWidth;
+    el.classList.add('buzz');
+  }
 }
 // The human players everyone is waiting for (not me, not bots, not offline).
 function nudgeTargets(g) {
@@ -782,7 +784,7 @@ function announceRoll(g) {
 }
 function boardToClient(x, y) {
   const r = $('#board').getBoundingClientRect();
-  return { x: r.left + r.width / 2 + (x - V.cx) * V.scale, y: r.top + r.height / 2 + V.top / 2 + (y - V.cy) * V.scale };
+  return { x: r.left + r.width / 2 + (x - V.cx) * V.scale, y: r.top + r.height / 2 + V.off + (y - V.cy) * V.scale };
 }
 // Resource icons fly from the tiles that paid to whoever gathered them.
 function playRollFx() {
@@ -1213,7 +1215,9 @@ function renderLobby() {
 
 // ------------------------------------------------------------------ board: static art
 
-const V = { base: null, cx: 0, cy: 0, z: 1, scale: 1, top: 0 };
+const V = { base: null, cx: 0, cy: 0, z: 1, scale: 1, top: 0, bot: 0, off: 0 };
+// A phone held upright: the map fills the screen and everything else floats over it (same test as in style.css).
+const PHONE = window.matchMedia('(max-width: 899.98px) and (orientation: portrait), (max-width: 619.98px)');
 let layers = null;
 
 function hexPoints(b, hex, shrink) {
@@ -1524,25 +1528,28 @@ function applyView() {
   const wrap = $('#board-wrap');
   const W = wrap.clientWidth, H = wrap.clientHeight;
   if (!W || !H || !V.base) return;
-  V.top = W < 700 ? 54 : 0;
-  const fit = Math.min(W / V.base.w, (H - V.top) / V.base.h);
+  // Room kept clear of the map: on a phone syncHud measures what floats over it.
+  if (!PHONE.matches) { V.top = W < 700 ? 54 : 0; V.bot = 0; }
+  const room = Math.max(H - V.top - V.bot, Math.min(H, 140));
+  V.off = (H - room) / 2 * (V.top + V.bot ? (V.top - V.bot) / (V.top + V.bot) : 0);
+  const fit = Math.min(W / V.base.w, room / V.base.h);
   V.z = clamp(V.z, 0.85, 5);
   V.scale = fit * V.z;
   const vw = W / V.scale, vh = H / V.scale;
   V.cx = clamp(V.cx, V.base.x, V.base.x + V.base.w);
   V.cy = clamp(V.cy, V.base.y, V.base.y + V.base.h);
-  svg.setAttribute('viewBox', (V.cx - vw / 2) + ' ' + (V.cy - vh / 2 - V.top / 2 / V.scale) + ' ' + vw + ' ' + vh);
+  svg.setAttribute('viewBox', (V.cx - vw / 2) + ' ' + (V.cy - vh / 2 - V.off / V.scale) + ' ' + vw + ' ' + vh);
   // The waves are a layer of their own behind the board (so they can drift
   // without redrawing it); keep them in step with the map.
   const sea = $('#sea').style;
   const tile = 64 * V.scale;
   sea.setProperty('--tile', tile.toFixed(2) + 'px');
   sea.backgroundSize = tile.toFixed(2) + 'px ' + (34 * V.scale).toFixed(2) + 'px';
-  sea.backgroundPosition = (W / 2 - V.cx * V.scale).toFixed(1) + 'px ' + (H / 2 + V.top / 2 - V.cy * V.scale).toFixed(1) + 'px';
+  sea.backgroundPosition = (W / 2 - V.cx * V.scale).toFixed(1) + 'px ' + (H / 2 + V.off - V.cy * V.scale).toFixed(1) + 'px';
 }
 function clientToBoard(x, y) {
   const r = $('#board').getBoundingClientRect();
-  return { x: V.cx + (x - r.left - r.width / 2) / V.scale, y: V.cy + (y - r.top - r.height / 2 - V.top / 2) / V.scale };
+  return { x: V.cx + (x - r.left - r.width / 2) / V.scale, y: V.cy + (y - r.top - r.height / 2 - V.off) / V.scale };
 }
 function zoomAt(x, y, factor) {
   const before = clientToBoard(x, y);
@@ -1610,10 +1617,38 @@ function initPanZoom() {
     if (b.dataset.zoom === 'fit') { V.z = 1; V.cx = V.base.x + V.base.w / 2; V.cy = V.base.y + V.base.h / 2; applyView(); }
     else zoomAt(r.left + r.width / 2, r.top + r.height / 2, b.dataset.zoom === 'in' ? 1.4 : 1 / 1.4);
   });
-  new ResizeObserver(applyView).observe($('#board-wrap'));
+  new ResizeObserver(() => { syncHud(); applyView(); }).observe($('#board-wrap'));
+  PHONE.addEventListener('change', () => { syncHud(); applyView(); });
 }
 
 // ------------------------------------------------------------------ game screen
+
+// On a phone the players, the hand and the buttons float over the map. This
+// tells the map how much room they take (so nothing covers it until you zoom
+// in) and tells the dice and the info card where the floating parts are.
+function syncHud() {
+  const wrap = $('#board-wrap');
+  const css = wrap.style;
+  if (!PHONE.matches) {
+    for (const k of ['--fit-b', '--band-top', '--bar-b']) css.removeProperty(k);
+    return false;
+  }
+  if (!S.game || $('#screen-game').hidden) return false;
+  const box = wrap.getBoundingClientRect();
+  if (!box.height) return false;
+  const rect = (sel) => { const el = document.querySelector(sel); return el && el.getClientRects().length ? el.getBoundingClientRect() : null; };
+  const players = rect('#players'), mid = rect('#panel .hud-mid'), bar = rect('#panel .hud-bar');
+  // The build list is as tall on every turn, so the map does not move when the text beside it grows.
+  const edge = rect('#panel .build-list') || mid || bar;
+  const top = players ? Math.round(players.bottom - box.top) + 6 : 0;
+  const bot = edge ? Math.round(box.bottom - edge.top) + 6 : 0;
+  css.setProperty('--fit-b', bot + 'px');
+  css.setProperty('--band-top', (mid ? Math.round(mid.top - box.top) : 60) + 'px');
+  css.setProperty('--bar-b', (bar ? Math.round(box.bottom - bar.top) : 0) + 'px');
+  if (top === V.top && bot === V.bot) return false;
+  V.top = top; V.bot = bot;
+  return true;
+}
 
 function renderGame() {
   if (window.Dice3D && !calm()) Dice3D.warm();
@@ -1650,30 +1685,38 @@ function renderPlayers() {
   const g = S.game;
   const box = $('#players');
   box.textContent = '';
+  const count = g.players.length;
+  // On a phone: one row for up to four players, two rows for five or six.
+  box.style.setProperty('--cols', count > 4 ? Math.ceil(count / 2) : count);
   g.players.forEach((p, i) => {
     const seat = seatOf(p);
     const offline = seat && !seat.connected && !p.bot;
     const discarding = g.phase === 'play' && g.turn.step === 'discard' && g.waiting.includes(i);
+    const wayfinder = g.titles.wayfinder === i, fogwarden = g.titles.fogwarden === i;
     const titles = [];
     if (g.teams) {
       const team = g.teams[p.team];
       titles.push(h('span', { class: 'tag team' + (allyOf(g, i) || i === g.you ? ' mine' : ''), title: team.name + ': ' + team.renown + ' of ' + g.goal + ' renown together' },
         teamDot(p.team), team.name + ' ' + team.renown + '/' + g.goal));
     }
-    if (g.titles.wayfinder === i) titles.push(h('span', { class: 'tag gold', text: 'Wayfinder +2' }));
-    if (g.titles.fogwarden === i) titles.push(h('span', { class: 'tag gold', text: 'Fogwarden +2' }));
-    if (offline) titles.push(h('span', { class: 'tag red', text: 'Offline' }));
-    box.append(h('div', { class: 'pcard' + (g.current === i && g.phase !== 'over' ? ' turn' : '') + (offline ? ' off' : ''), onclick: () => openModal({ type: 'player', i }) },
-      discarding && h('span', { class: 'wait', text: 'Discarding' }),
+    if (wayfinder) titles.push(h('span', { class: 'tag gold', text: 'Wayfinder +2' }));
+    if (fogwarden) titles.push(h('span', { class: 'tag gold', text: 'Fogwarden +2' }));
+    box.append(h('div', {
+      class: 'pcard' + (g.current === i && g.phase !== 'over' ? ' turn' : '') + (offline ? ' off' : '') + (i === g.you ? ' me' : '') + (allyOf(g, i) ? ' ally' : ''),
+      onclick: () => openModal({ type: 'player', i }),
+    },
+      (discarding || offline) && h('span', { class: 'wait', text: discarding ? 'Discarding' : 'Offline' }),
       h('div', { class: 'head' },
         h('span', { class: 'dot', style: 'background:' + colorOf(p) }),
         h('span', { class: 'pname' }, p.name, i === g.you && h('small', { text: ' (you)' }), allyOf(g, i) && h('small', { text: ' (ally)' }), p.bot && h('small', { text: ' \u00B7 bot' })),
         h('span', { class: 'renown', title: 'Renown' }, ic('star'), p.renown)),
+      // Scouts and chain turn gold for whoever holds the title; a narrow phone card shows them only then.
       h('div', { class: 'stats' },
+        h('span', { class: 'rn', title: 'Renown' }, ic('star'), p.renown), // a narrow phone card keeps the top line for the name
         h('span', { title: 'Resource cards in hand' }, ic('cards'), p.cards),
         h('span', { title: `${capitalize(rules.terms.lore)} cards` }, ic('lore'), p.loreCount),
-        h('span', { title: 'Scouts sent' }, ic('scout'), p.scouts),
-        h('span', { title: `Longest ${rules.terms.walkway} chain` }, ic('chain'), p.chain)),
+        h('span', { class: 'x' + (fogwarden ? ' held' : ''), title: 'Scouts sent' + (fogwarden ? ' \u00B7 Fogwarden +2' : '') }, ic('scout'), p.scouts),
+        h('span', { class: 'x' + (wayfinder ? ' held' : ''), title: `Longest ${rules.terms.walkway} chain` + (wayfinder ? ' \u00B7 Wayfinder +2' : '') }, ic('chain'), p.chain)),
       h('div', { class: 'titles' }, titles)));
   });
   if (g.current !== null && g.current !== undefined) {
@@ -1681,6 +1724,13 @@ function renderPlayers() {
     if (cur && box.scrollWidth > box.clientWidth + 4) {
       box.scrollTo({ left: cur.offsetLeft - (box.clientWidth - cur.offsetWidth) / 2, behavior: 'smooth' });
     }
+  }
+  // Phone only: the team totals on one line under the player cards.
+  if (g.teams) {
+    const mine = g.you >= 0 ? g.players[g.you].team : -1;
+    box.append(h('div', { class: 'team-line' },
+      g.teams.map((team, ti) => h('span', { class: ti === mine ? 'mine' : null }, teamDot(ti), team.name + ' ', h('b', { text: team.renown }))),
+      h('span', { class: 'to', text: 'first to ' + g.goal })));
   }
 }
 
@@ -1847,12 +1897,11 @@ function renderPanel() {
   const panel = $('#panel');
   const me = g.you;
   panel.textContent = '';
+  const done = () => { if (syncHud()) applyView(); };
   const last = g.log[g.log.length - 1];
-  if (last) {
-    panel.append(h('div', { class: 'ticker', onclick: () => openModal({ type: 'log' }) },
-      last.who !== null && last.who !== undefined && h('span', { class: 'dot', style: 'background:' + colorOf(g.players[last.who]) }),
-      h('span', { text: last.text, style: 'overflow:hidden;text-overflow:ellipsis' })));
-  }
+  const ticker = last && h('div', { class: 'ticker', onclick: () => openModal({ type: 'log' }) },
+    last.who !== null && last.who !== undefined && h('span', { class: 'dot', style: 'background:' + colorOf(g.players[last.who]) }),
+    h('span', { class: 'what', text: last.text }));
   const st = statusOf(g);
   const quiet = Date.now() - S.ui.quietSince >= NUDGE_AFTER;
   const slow = st.wait && quiet ? nudgeTargets(g) : [];
@@ -1861,15 +1910,23 @@ function renderPanel() {
     const seat = seatOf(g.players[i]);
     return i !== me && !g.players[i].bot && seat && !seat.connected;
   }) : [];
-  const status = h('div', { class: 'status' }, h('span', { text: st.text }), st.wait && h('span', { class: 'dots' }),
+  const status = h('div', { class: 'status' }, h('span', null, st.text, st.wait && h('span', { class: 'dots' })),
     away.length > 0 && h('span', { class: 'tag red', text: 'Offline' }),
     st.next && h('span', { class: 'tag gold', text: 'You are next' }),
     slow.length > 0 && h('button', { class: 'btn small nudge', text: 'Nudge', onclick: () => nudge(slow) }),
     away.length > 0 && quiet && isHost() && h('button', { class: 'btn small nudge', text: 'Let a bot play', onclick: () => send('seatBot', { id: g.players[away[0]].id, bot: true }) }));
 
+  // The parts of the panel. On a wide screen they simply stack in the side
+  // column; on a phone they float over the map: the message and the build list
+  // side by side, and under them a bar with the hand and the buttons.
+  const myMove = me >= 0 && g.phase !== 'over' && g.waiting.includes(me);
+  const msg = h('div', { class: 'hud-msg' + (myMove ? ' me' : '') }, ticker, status);
+  const mid = h('div', { class: 'hud-mid' }, h('div', { class: 'hud-left' }, msg));
+
   if (me < 0) {
-    append(panel, [status, h('div', { class: 'muted small-text', text: 'You are watching this game.' })]);
-    return;
+    msg.append(h('div', { class: 'muted small-text', text: 'You are watching this game.' }));
+    panel.append(mid);
+    return done();
   }
   const p = g.players[me];
   const hand = p.hand;
@@ -1880,14 +1937,6 @@ function renderPanel() {
       h('button', { class: 'btn primary small', text: 'I am back', onclick: () => send('takeBack') })));
   }
 
-  panel.append(h('div', { class: 'hand' }, rules.resources.map((r) => {
-    const d = S.ui.handDelta[r] || 0;
-    return h('div', { class: 'res' + (hand[r] ? '' : ' zero') + (d > 0 ? ' up' : d < 0 ? ' down' : ''), title: capitalize(r), 'data-res': r },
-      ic(r), h('b', { text: hand[r] }), h('small', { text: capitalize(r) }),
-      d !== 0 && h('span', { class: 'delta ' + (d > 0 ? 'plus' : 'minus'), text: (d > 0 ? '+' : '') + d }));
-  })));
-  S.ui.handDelta = {};
-
   const lore = p.lore || [];
   if (lore.length) {
     const counts = {};
@@ -1896,14 +1945,52 @@ function renderPanel() {
       h('button', { class: 'lore-chip' + (t !== 'heirloom' && !loreBlock(g, t) ? ' ready' : ''), onclick: () => { S.ui.pick = []; openModal({ type: 'lore', card: t }); } },
         ic(LORE[t].icon), LORE[t].name + (counts[t] > 1 ? ' \u00D7' + counts[t] : '')))));
   }
-  if (placement()) status.classList.add('placing');
-  panel.append(status);
+  const pl = placement();
+  if (pl) status.classList.add('placing');
+  panel.append(mid);
+
+  // What can be built and what it costs: always in view, and live on my own building step.
+  const myMain = g.phase === 'play' && g.turn.player === me && g.turn.step === 'main';
+  if (g.phase !== 'over') {
+    const active = myMain && pl ? pl.kind : null;
+    mid.append(h('div', { class: 'build-list' + (myMain ? '' : ' idle') }, BUILD.map((kind) => {
+      const block = myMain ? buildBlock(g, kind) : null;
+      const left = kind === 'lore' ? g.deckCount : p.pieces[kind];
+      const free = myMain && kind === 'walkway' && g.turn.free > 0;
+      const cost = g.costs[kind];
+      const label = buildName(kind) + ' \u00B7 ' + (free ? 'Free' : costText(cost));
+      return h('button', {
+        title: label, 'aria-label': label + ' \u00B7 ' + left + ' left', disabled: !myMain,
+        class: 'bbtn' + (block ? ' off' : '') + (active === kind ? ' on' : ''),
+        onclick: () => {
+          if (block) return toast(block, 'err');
+          if (kind === 'lore') return act({ type: 'buyLore' });
+          S.ui.sel = null;
+          S.ui.mode = S.ui.mode === kind ? null : kind;
+          if (S.ui.mode) S.ui.freeOff = null;
+          renderPieces(); renderPanel();
+        },
+      },
+        ic(kind, 'piece', myColor),
+        h('span', { class: 't', text: kind === 'lore' ? rules.terms.cardLabel : buildName(kind) }),
+        h('span', { class: 'cost' }, free ? h('span', { class: 'free', text: 'FREE' }) : rules.resources.flatMap((r) => Array.from({ length: cost[r] || 0 }, (_, n) => h('span', { class: n < hand[r] ? null : 'need' }, ic(r))))),
+        h('span', { class: 'left' }, String(left), h('small', { text: ' left' })));
+    })));
+  }
+
+  const cards = h('div', { class: 'hand' }, rules.resources.map((r) => {
+    const d = S.ui.handDelta[r] || 0;
+    return h('div', { class: 'res' + (hand[r] ? '' : ' zero') + (d > 0 ? ' up' : d < 0 ? ' down' : ''), title: capitalize(r), 'data-res': r },
+      ic(r), h('b', { text: hand[r] }), h('small', { text: capitalize(r) }),
+      d !== 0 && h('span', { class: 'delta ' + (d > 0 ? 'plus' : 'minus'), text: (d > 0 ? '+' : '') + d }));
+  }));
+  S.ui.handDelta = {};
 
   const actions = h('div', { class: 'actions' });
   const confirmRow = () => h('div', { class: 'act-row' },
     h('button', { class: 'btn', text: 'Back', onclick: cancelPlacement }),
     h('button', { class: 'btn primary', text: 'Confirm', onclick: confirmSpot }));
-  // Shown before anything is picked, so the map does not shift under the finger when the buttons appear.
+  // Shown before anything is picked, so the buttons do not jump in under the finger.
   const idleRow = () => h('div', { class: 'act-row' },
     h('button', { class: 'btn', text: 'Back', disabled: true }),
     h('button', { class: 'btn primary', text: 'Confirm', disabled: true }));
@@ -1925,31 +2012,7 @@ function renderPanel() {
         },
       }));
     } else if (t.step === 'main') {
-      const pl = placement();
-      const active = pl ? pl.kind : null;
       const idle = !pl && t.free === 0 && !(g.trade && g.trade.from === me) && BUILD.every((k) => buildBlock(g, k));
-      actions.append(h('div', { class: 'build-row' }, BUILD.map((kind) => {
-        const block = buildBlock(g, kind);
-        const left = kind === 'lore' ? g.deckCount : p.pieces[kind];
-        const free = kind === 'walkway' && t.free > 0;
-        const label = buildName(kind) + ' · ' + (free ? 'Free' : costText(g.costs[kind]));
-        return h('button', {
-          title: label, 'aria-label': label + ' · ' + left + ' left',
-          class: 'bbtn' + (block ? ' off' : '') + (active === kind ? ' on' : ''),
-          onclick: () => {
-            if (block) return toast(block, 'err');
-            if (kind === 'lore') return act({ type: 'buyLore' });
-            S.ui.sel = null;
-            S.ui.mode = S.ui.mode === kind ? null : kind;
-            if (S.ui.mode) S.ui.freeOff = null;
-            renderPieces(); renderPanel();
-          },
-        },
-          ic(kind, 'piece', myColor),
-          h('span', { class: 't', text: kind === 'lore' ? rules.terms.cardLabel : buildName(kind) }),
-          h('span', { class: 'cost' }, free ? h('span', { class: 'left', text: 'FREE' }) : rules.resources.flatMap((r) => Array.from({ length: g.costs[kind][r] || 0 }, (_, n) => h('span', { class: n < hand[r] ? null : 'need' }, ic(r))))),
-          h('span', { class: 'left', text: left + ' left' }));
-      })));
       if (pl && S.ui.sel) actions.append(confirmRow());
       else actions.append(h('div', { class: 'act-row' },
         pl ? h('button', { class: 'btn', text: 'Cancel', onclick: cancelPlacement })
@@ -1957,15 +2020,16 @@ function renderPanel() {
         h('button', { class: 'btn primary' + (idle ? ' pulse' : ''), text: 'End turn', onclick: () => act({ type: 'endTurn' }) })));
     } else if (S.ui.sel) {
       actions.append(confirmRow());
-    } else if (placement()) {
+    } else if (pl) {
       actions.append(idleRow());
     }
   } else if (S.ui.sel) {
     actions.append(confirmRow());
-  } else if (placement()) {
+  } else if (pl) {
     actions.append(idleRow());
   }
-  if (actions.children.length) panel.append(actions);
+  panel.append(h('div', { class: 'hud-bar' + (g.phase === 'over' ? ' wrap' : '') }, cards, actions.children.length > 0 && actions));
+  done();
 }
 
 function logLine(g, e) {
