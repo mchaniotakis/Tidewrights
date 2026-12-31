@@ -125,6 +125,9 @@ html.calm .wait .bar::after { animation: none; left: 30%; }
 .opts { display: flex; flex-direction: column; gap: 10px; }
 .opt { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; }
 .opt .hint { color: var(--muted); font-size: .8rem; }
+.mode-option { flex-wrap: wrap; }
+.mode-resources { display: flex; gap: 2px; margin-top: 2px; }
+.mode-resources .ic { width: 20px; height: 20px; }
 .stepper { display: inline-flex; align-items: center; gap: 4px; }
 .stepper button { width: 38px; height: 38px; border-radius: 10px; background: var(--panel2); border: 1px solid var(--line); font-size: 1.2rem; font-weight: 700; }
 .stepper b { min-width: 34px; text-align: center; font-size: 1.1rem; }
@@ -183,6 +186,16 @@ html.calm .wait .bar::after { animation: none; left: 30%; }
   grid-area: board; position: relative; overflow: hidden; min-height: 0;
   background: radial-gradient(120% 90% at 50% 40%, var(--sea1) 0%, var(--sea2) 75%);
 }
+/* the waves drift on a layer of their own, behind the board */
+#sea {
+  position: absolute; top: 0; bottom: 0; right: 0; left: calc(-1 * var(--tile, 64px)); pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 34'%3E%3Cg fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M0,12 q8,-7 16,0 t16,0' stroke-opacity='.08'/%3E%3Cpath d='M32,29 q8,-7 16,0 t16,0' stroke-opacity='.055'/%3E%3C/g%3E%3C/svg%3E");
+  animation: seadrift 16s linear infinite; will-change: transform;
+}
+@keyframes seadrift { to { transform: translateX(var(--tile, 64px)); } }
+html.calm #sea { animation: none; }
+#dice3d { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: 0; }
+#board .tile { transform-box: fill-box; transform-origin: 50% 60%; }
 #board { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; cursor: grab; }
 #board.dragging { cursor: grabbing; }
 #board text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; pointer-events: none; }
@@ -203,6 +216,10 @@ html.calm .wait .bar::after { animation: none; left: 30%; }
 #dice .sum.seven { color: var(--danger); }
 #dice.rolled .die { animation: tumble .5s cubic-bezier(.2,.9,.3,1.3); }
 #dice.rolled .die.b { animation-delay: .06s; }
+/* the 3D dice are in the air: the last roll steps back until they land */
+#dice.waiting { opacity: .25 !important; }
+#dice.landed .sum { animation: pop .4s cubic-bezier(.2,1.5,.4,1); }
+#dice.landed .die { animation: fade .45s .95s ease-out backwards; }
 @keyframes tumble { 0% { transform: translateY(-26px) rotate(-200deg) scale(.6); opacity: 0; } 100% { transform: none; opacity: 1; } }
 
 #banner {
@@ -262,7 +279,7 @@ html.calm .wait .bar::after { animation: none; left: 30%; }
 .status .dots::after { content: ""; animation: dots 1.4s steps(4) infinite; }
 @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
 .actions { display: grid; gap: 6px; }
-.build-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.build-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; container-type: inline-size; }
 .bbtn {
   background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; padding: 6px 2px 5px; min-width: 0;
   display: flex; flex-direction: column; align-items: center; gap: 1px; transition: transform .08s, opacity .15s;
@@ -270,6 +287,10 @@ html.calm .wait .bar::after { animation: none; left: 30%; }
 .bbtn:active { transform: scale(.96); }
 .bbtn .ic.piece { width: 30px; height: 30px; }
 .bbtn .t { font-size: .78rem; font-weight: 700; }
+@container (max-width: 315px) {
+  .build-row .bbtn .t { font-size: 4cqw; }
+  .build-row .bbtn .cost .ic { width: 5cqw; }
+}
 .bbtn .cost { display: flex; gap: 0; justify-content: center; }
 .bbtn .cost .ic { width: 15px; height: 15px; margin: 0 -1px; }
 .bbtn.off > .ic.piece, .bbtn.off > .t, .bbtn.off > .left { opacity: .42; }
@@ -284,7 +305,7 @@ html.calm .wait .bar::after { animation: none; left: 30%; }
 .pop { animation: pop .45s cubic-bezier(.2,1.5,.4,1); }
 @keyframes pop { 0% { transform: scale(.1); opacity: 0; } }
 .fogpiece { animation: drift 5s ease-in-out infinite; }
-@keyframes drift { 50% { transform: translateX(5px); } }
+@keyframes drift { 25% { transform: translate(3px, -3px); } 50% { transform: translate(6px, 0); } 75% { transform: translate(3px, 2px); } }
 .preview { opacity: .75; animation: pulse 1s ease-in-out infinite; pointer-events: none; }
 
 /* ---------------------------------------------------------- modals */
@@ -321,6 +342,7 @@ html.calm .wait .bar::after { animation: none; left: 30%; }
 .rules ul { margin: 0; padding-left: 1.15em; display: flex; flex-direction: column; gap: 5px; color: #d9e4e2; }
 .costs { display: grid; grid-template-columns: auto 1fr auto; gap: 8px 12px; align-items: center; }
 .costs .ic.piece { width: 30px; height: 30px; }
+.costs .bundle { max-width: 46vw; justify-content: flex-end; }
 .logbox { display: flex; flex-direction: column; gap: 5px; font-size: .88rem; }
 .logline { display: flex; gap: 7px; align-items: baseline; color: #d9e4e2; }
 .logline .dot { width: 9px; height: 9px; border-width: 1px; transform: translateY(1px); }
@@ -369,6 +391,9 @@ html.calm .wait .bar::after { animation: none; left: 30%; }
 @media (max-width: 380px) {
   .brand { display: none; }
   .bbtn .t { font-size: .72rem; }
+  .seg button { padding-inline: 8px; }
+  .mode-resources .ic { width: 16px; height: 16px; }
+  .costs .bundle { max-width: 110px; }
 }
 /* animations off (device setting, or the switch in the menu) */
 html.calm *, html.calm *::before, html.calm *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
@@ -402,7 +427,6 @@ html.calm *, html.calm *::before, html.calm *::after { animation-duration: .01ms
 @keyframes endpulse { 50% { box-shadow: 0 3px 0 #a87a14, 0 0 0 7px rgba(255,200,87,.28); } }
 
 /* ---------------------------------------------------------- hints, nudges, counter-offers */
-.strength { font: 800 15px system-ui, sans-serif; pointer-events: none; }
 .status .tag { flex: none; }
 .btn.small.nudge { flex: none; margin-left: auto; padding: 4px 12px; min-height: 0; }
 #turn-pill.buzz { animation: buzz .7s ease-in-out; }

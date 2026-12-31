@@ -4,7 +4,6 @@
 // dropped out. It never proposes trades and only accepts ones that help it.
 
 const E = require('./engine');
-const { RES, TERRAIN_RES } = require('./board');
 
 const pip = (n) => (n ? 6 - Math.abs(7 - n) : 0);
 
@@ -14,7 +13,7 @@ function vertexValue(state, v) {
   const kinds = new Set();
   for (const h of vert.hexes) {
     const hex = state.board.hexes[h];
-    const res = TERRAIN_RES[hex.terrain];
+    const res = E.rulesFor(state).terrain[hex.terrain].res;
     if (!res) continue;
     val += pip(hex.number);
     kinds.add(res);
@@ -70,7 +69,7 @@ function goalOf(state, pi, h) {
   if (h.huts.length && p.pieces.hut > 0) return 'hut';
   if (h.keeps.length && p.pieces.keep > 0) {
     // Mix expanding and upgrading so the bot does not box itself in.
-    if (p.pieces.hut > 0 && h.walkways.length && E.canAfford(p.hand, E.COSTS.walkway)) return 'walkway';
+    if (p.pieces.hut > 0 && h.walkways.length && E.canAfford(p.hand, E.rulesFor(state).costs.walkway)) return 'walkway';
     return 'keep';
   }
   if (h.walkways.length && p.pieces.walkway > 0) return 'walkway';
@@ -88,13 +87,14 @@ function mostMissing(state, pi, rng) {
   const hand = state.players[pi].hand;
   // During the roll/boon steps hints are empty, so fall back to a generic wish list.
   const goal = state.turn && state.turn.step === 'main' ? goalOf(state, pi, h) : (E.ownHuts(state, pi).length ? 'keep' : 'hut');
-  const miss = missing(hand, E.COSTS[goal]);
+  const miss = missing(hand, E.rulesFor(state).costs[goal]);
   const keys = Object.keys(miss);
   if (keys.length) return best(keys, (r) => miss[r], rng);
-  return best(RES, (r) => -hand[r], rng);
+  return best(E.rulesFor(state).resources, (r) => -hand[r], rng);
 }
 
 function mainAction(state, pi, rng) {
+  const { costs, resources } = E.rulesFor(state);
   const p = state.players[pi];
   const t = state.turn;
   const h = E.hints(state, pi);
@@ -123,36 +123,36 @@ function mainAction(state, pi, rng) {
     if (ready('toll')) return { type: 'playLore', card: 'toll', res: mostMissing(state, pi, rng) };
   }
 
-  if (h.keeps.length && E.canAfford(hand, E.COSTS.keep)) {
+  if (h.keeps.length && E.canAfford(hand, costs.keep)) {
     return { type: 'build', kind: 'keep', v: best(h.keeps, (v) => vertexValue(state, v), rng) };
   }
-  if (h.huts.length && E.canAfford(hand, E.COSTS.hut)) {
+  if (h.huts.length && E.canAfford(hand, costs.hut)) {
     return { type: 'build', kind: 'hut', v: best(h.huts, (v) => vertexValue(state, v), rng) };
   }
 
   const goal = goalOf(state, pi, h);
-  if (h.walkways.length && E.canAfford(hand, E.COSTS.walkway)) {
-    const spare = hand.timber >= 2 && hand.reed >= 2;
+  if (h.walkways.length && E.canAfford(hand, costs.walkway)) {
+    const spare = Object.entries(costs.walkway).every(([r, n]) => hand[r] >= 2 * n);
     if (goal === 'walkway' || (spare && p.pieces.walkway > 4 && !h.huts.length)) {
       const e = best(h.walkways, (x) => walkwayValue(state, pi, x), rng);
       if (goal === 'walkway' || walkwayValue(state, pi, e) > 0) return { type: 'build', kind: 'walkway', e };
     }
   }
-  if (state.deck.length && E.canAfford(hand, E.COSTS.lore)) {
-    const keepNeeds = goal === 'keep' ? E.COSTS.keep : {};
+  if (state.deck.length && E.canAfford(hand, costs.lore)) {
+    const keepNeeds = goal === 'keep' ? costs.keep : {};
     const after = { ...hand };
-    for (const r of Object.keys(E.COSTS.lore)) after[r] -= E.COSTS.lore[r];
+    for (const r of Object.keys(costs.lore)) after[r] -= costs.lore[r];
     const hurts = Object.keys(keepNeeds).some((r) => hand[r] >= keepNeeds[r] && after[r] < keepNeeds[r]);
     if (!hurts || goal === 'lore') return { type: 'buyLore' };
   }
 
   // Trade surplus with the market toward the current goal.
-  const cost = E.COSTS[goal];
+  const cost = costs[goal];
   const miss = missing(hand, cost);
   const want = Object.keys(miss);
   if (want.length) {
     const target = best(want, (r) => miss[r], rng);
-    const give = RES.filter((r) => r !== target && hand[r] - (cost[r] || 0) >= E.bankRate(state, pi, r));
+    const give = resources.filter((r) => r !== target && hand[r] - (cost[r] || 0) >= E.bankRate(state, pi, r));
     if (give.length) {
       return { type: 'bankTrade', give: best(give, (r) => hand[r] - (cost[r] || 0) - E.bankRate(state, pi, r), rng), want: target };
     }
@@ -161,12 +161,13 @@ function mainAction(state, pi, rng) {
 }
 
 function discardAction(state, pi) {
+  const { resources } = E.rulesFor(state);
   const need = state.turn.discards[pi];
   const hand = { ...state.players[pi].hand };
   const cards = {};
   for (let i = 0; i < need; i++) {
-    let top = RES[0];
-    for (const r of RES) if (hand[r] > hand[top]) top = r;
+    let top = resources[0];
+    for (const r of resources) if (hand[r] > hand[top]) top = r;
     hand[top]--;
     cards[top] = (cards[top] || 0) + 1;
   }
@@ -191,6 +192,7 @@ function fogAction(state, pi, rng) {
 }
 
 function respondAction(state, pi) {
+  const { costs, resources } = E.rulesFor(state);
   const tr = state.trade;
   const p = state.players[pi];
   const decline = { type: 'respondTrade', id: tr.id, accept: false };
@@ -198,10 +200,10 @@ function respondAction(state, pi) {
   // Do not feed a player who is about to win.
   if (E.score(state, tr.from, false) >= state.options.target - 2) return decline;
   const fakeHints = { huts: E.legalHuts(state, pi, false), walkways: E.legalWalkways(state, pi), keeps: E.ownHuts(state, pi) };
-  const cost = E.COSTS[goalOf(state, pi, fakeHints)];
+  const cost = costs[goalOf(state, pi, fakeHints)];
   // tr.want is what the bot gives away, tr.give is what it receives.
-  const dipsIntoNeeds = RES.some((r) => tr.want[r] > 0 && p.hand[r] - tr.want[r] < (cost[r] || 0));
-  const helps = RES.some((r) => tr.give[r] > 0 && p.hand[r] < (cost[r] || 0));
+  const dipsIntoNeeds = resources.some((r) => tr.want[r] > 0 && p.hand[r] - tr.want[r] < (cost[r] || 0));
+  const helps = resources.some((r) => tr.give[r] > 0 && p.hand[r] < (cost[r] || 0));
   const fair = E.handSize(tr.give) >= E.handSize(tr.want);
   return { type: 'respondTrade', id: tr.id, accept: !dipsIntoNeeds && helps && fair };
 }
@@ -271,7 +273,7 @@ function fallbackAction(state, pi) {
   if (t.step === 'roll') return { type: 'roll' };
   if (t.step === 'fog') return { type: 'moveFog', hex: state.board.hexes.find((h) => h.id !== state.fog).id };
   if (t.step === 'raid') return { type: 'raid', target: t.raidTargets[0] };
-  if (t.step === 'boon') return { type: 'boon', res: 'timber' };
+  if (t.step === 'boon') return { type: 'boon', res: E.rulesFor(state).resources[0] };
   return { type: 'endTurn' };
 }
 

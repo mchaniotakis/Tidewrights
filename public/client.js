@@ -5,31 +5,20 @@
 
 // ------------------------------------------------------------------ constants
 
-const RES = ['timber', 'stone', 'reed', 'fish', 'pearl'];
-const LABEL = { timber: 'Timber', stone: 'Stone', reed: 'Reed', fish: 'Fish', pearl: 'Pearl' };
-const TERRAIN = {
-  grove: { res: 'timber', a: '#58ab72', b: '#2f7a4a', name: 'Grove' },
-  quarry: { res: 'stone', a: '#a3aeba', b: '#6c7987', name: 'Quarry' },
-  marsh: { res: 'reed', a: '#c6cc63', b: '#8f9a35', name: 'Marsh' },
-  shoal: { res: 'fish', a: '#6fcde5', b: '#3291b0', name: 'Shoal' },
-  reef: { res: 'pearl', a: '#f7c4b9', b: '#d88a80', name: 'Reef' },
-  sandbar: { res: null, a: '#f3e6bb', b: '#d6c287', name: 'Sandbar' },
-};
+let rules = TideModes.get();
+const capitalize = (word) => word[0].toUpperCase() + word.slice(1);
+const buildName = (kind) => capitalize(rules.terms[kind]) + (kind === 'lore' ? ' card' : '');
+const costText = (cost) => Object.entries(cost).map(([res, count]) => count + ' ' + res).join(' + ');
 const COLORS = { red: '#e23b3b', blue: '#2f74e6', orange: '#f5821f', violet: '#9156ea', white: '#f6f2e6', black: '#2a2f38' };
 const COLOR_ORDER = ['red', 'blue', 'orange', 'violet', 'white', 'black'];
 const LORE = {
   scout: { name: 'Scout', icon: 'scout', text: 'Move the fog to any tile and raid one neighbour there. You may play it before you roll. Send out 3 scouts to become the Fogwarden.' },
   bounty: { name: 'Bounty', icon: 'bounty', text: 'Take any 2 resources from the supply.' },
-  surveyor: { name: 'Surveyor', icon: 'surveyor', text: 'Build 2 walkways for free this turn.' },
+  surveyor: { name: 'Surveyor', icon: 'surveyor', get text() { return `Build 2 ${rules.terms.walkways} for free this turn.`; } },
   toll: { name: 'Toll', icon: 'toll', text: 'Name a resource. Every other player hands you up to 2 of it.' },
   heirloom: { name: 'Heirloom', icon: 'heirloom', text: 'Worth 1 renown. It stays secret until the game ends and never needs to be played.' },
 };
-const BUILD = {
-  walkway: { name: 'Walkway', icon: 'walkway' },
-  hut: { name: 'Hut', icon: 'hut' },
-  keep: { name: 'Keep', icon: 'keep' },
-  lore: { name: 'Lore', icon: 'lore' },
-};
+const BUILD = ['walkway', 'hut', 'keep', 'lore'];
 const SVGNS = 'http://www.w3.org/2000/svg';
 const ODDS = { 1: 'about 1 roll in 36', 2: 'about 1 roll in 18', 3: 'about 1 roll in 12', 4: 'about 1 roll in 9', 5: 'about 1 roll in 7, the most often of all' };
 const NUDGE_AFTER = 20000; // a Nudge button appears once someone has kept the table waiting this long
@@ -82,7 +71,7 @@ function ic(name, cls, color) {
   return s;
 }
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
-const sumCards = (c) => RES.reduce((s, r) => s + (c[r] || 0), 0);
+const sumCards = (c) => rules.resources.reduce((s, r) => s + (c[r] || 0), 0);
 function listText(parts) {
   if (parts.length <= 1) return parts.join('');
   return parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1];
@@ -331,7 +320,7 @@ async function send(type, data) {
 }
 // Game moves go one at a time so a double tap can never send a move twice.
 async function act(action) {
-  if (busy) return false;
+  if (busy || rollHold) return false;
   busy = true;
   try { return await send('action', { action }); } finally { busy = false; }
 }
@@ -422,6 +411,33 @@ function tone(freqs, gap = 0.13, vol = 0.11) {
     }
   } catch (e) { /* no audio available */ }
 }
+// A die knocking on the table: a very short burst of filtered noise.
+let knock = null;
+function clack(strength) {
+  if (!S.sound) return;
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state !== 'running') return;
+    if (!knock) {
+      knock = actx.createBuffer(1, Math.round(actx.sampleRate * 0.045), actx.sampleRate);
+      const d = knock.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 3);
+    }
+    const src = actx.createBufferSource();
+    src.buffer = knock;
+    src.playbackRate.value = 0.8 + Math.random() * 0.45;
+    const band = actx.createBiquadFilter();
+    band.type = 'bandpass';
+    band.frequency.value = 1500 + Math.random() * 1000;
+    band.Q.value = 0.8;
+    const gain = actx.createGain();
+    gain.gain.value = Math.min(0.26, 0.03 + strength * 0.011);
+    src.connect(band);
+    band.connect(gain);
+    gain.connect(actx.destination);
+    src.start();
+  } catch (e) { /* no audio available */ }
+}
 window.addEventListener('pointerdown', () => {
   if (!S.sound) return;
   try {
@@ -440,7 +456,57 @@ function toast(text, kind) {
 
 // ------------------------------------------------------------------ incoming state
 
+// A roll is not shown the moment it arrives. The dice are thrown first, and the
+// table (hand, log, payouts) catches up when they come to rest. Whatever else
+// the server sends in the meantime waits its turn behind the roll.
+let rollHold = null;   // { msg, rest, timer } while the dice are in the air
+let landed3d = false;  // the state being applied was just shown by the 3D dice
+let rollAsked = false; // I pressed Roll and the answer is still on its way
+
+function rolledIn(msg) {
+  const g = msg.game, old = S.game;
+  if (!g || !old || g.id !== old.id || !g.turn || !g.turn.dice) return null;
+  return g.turn.number + ':' + g.turn.dice.join('+') !== S.ui.diceKey ? g.turn.dice : null;
+}
+// Where the dice fly to once they have been read: their slots in the corner.
+function diceSlots() {
+  const els = document.querySelectorAll('#dice .die');
+  if (els.length < 2 || $('#dice').hidden) return null;
+  return [...els].map((el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, size: r.width }; });
+}
+function throwDice(dice, msg) {
+  if (calm() || document.hidden || $('#screen-game').hidden || !window.Dice3D || !Dice3D.ready()) return false;
+  const res = Dice3D.roll(dice, { canvas: $('#dice3d'), mine: msg.game.turn.player === msg.game.you, onHit: clack, target: diceSlots });
+  if (!res) return false;
+  rollHold = { msg, rest: [], timer: setTimeout(landDice, res.ms) };
+  $('#dice').classList.add('waiting');
+  renderPanel();
+  return true;
+}
+function landDice() {
+  const hold = rollHold;
+  if (!hold) return;
+  clearTimeout(hold.timer);
+  rollHold = null;
+  rollAsked = false;
+  if (S.gone) return;
+  landed3d = true;
+  try { applyState(hold.msg); } finally { landed3d = false; }
+  for (const m of hold.rest) onState(m);
+}
+// A page that goes out of sight stops drawing: show the result straight away.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && rollHold) { Dice3D.stop(); landDice(); }
+});
 function onState(msg) {
+  if (rollHold) { rollHold.rest.push(msg); return; }
+  const dice = rolledIn(msg);
+  if (dice && throwDice(dice, msg)) return;
+  rollAsked = false;
+  applyState(msg);
+}
+
+function applyState(msg) {
   const prev = S.game;
   S.seats = msg.seats || [];
   S.options = msg.options || {};
@@ -450,6 +516,7 @@ function onState(msg) {
   S.loaded = true;
   if (msg.board && msg.game) { S.board = msg.board; S.boardId = msg.game.id; }
   S.game = msg.game;
+  rules = TideModes.get((S.game ? S.game.options : S.options).mode);
   const mySeat = S.seats.find((x) => x.id === S.you);
   if (mySeat) rememberTable(CODE, { you: mySeat.name, names: S.seats.map((x) => x.name), state: !S.game ? 'lobby' : S.game.phase === 'over' ? 'over' : 'playing' });
 
@@ -539,7 +606,7 @@ function noticeChanges(prev, g) {
 
   ui.handDelta = {};
   const hand = me >= 0 ? g.players[me].hand : null;
-  if (hand && ui.prevHand) for (const r of RES) ui.handDelta[r] = hand[r] - ui.prevHand[r];
+  if (hand && ui.prevHand) for (const r of rules.resources) ui.handDelta[r] = hand[r] - ui.prevHand[r];
   ui.prevHand = hand ? { ...hand } : null;
 
   const keys = pieceKeys(g);
@@ -579,7 +646,7 @@ function tidyUi() {
   if (!(g.phase === 'play' && g.turn.step === 'discard' && g.turn.discards[me])) ui.discard = {};
   if (me >= 0) {
     const hand = g.players[me].hand;
-    for (const r of RES) if ((ui.give[r] || 0) > hand[r]) ui.give[r] = hand[r];
+    for (const r of rules.resources) if ((ui.give[r] || 0) > hand[r]) ui.give[r] = hand[r];
     if (ui.bankGive && hand[ui.bankGive] < g.rates[ui.bankGive]) ui.bankGive = null;
   }
 }
@@ -656,7 +723,7 @@ function rollGains(g) {
   if (!S.board || !g.turn || !g.turn.dice) return out;
   const sum = g.turn.dice[0] + g.turn.dice[1];
   for (const hex of S.board.hexes) {
-    const res = TERRAIN[hex.terrain].res;
+    const res = rules.terrain[hex.terrain].res;
     if (!res || hex.number !== sum || hex.id === g.fog) continue;
     for (const v of hex.verts) {
       const bd = g.buildings[v];
@@ -671,7 +738,7 @@ function announceRoll(g) {
   if (g.you < 0) return;
   const mine = {};
   for (const x of rollGains(g)) if (x.owner === g.you) mine[x.res] = (mine[x.res] || 0) + x.n;
-  const parts = RES.filter((r) => mine[r]).map((r) => mine[r] + ' ' + r);
+  const parts = rules.resources.filter((r) => mine[r]).map((r) => mine[r] + ' ' + r);
   if (parts.length) toast('You gathered ' + listText(parts) + '.');
 }
 function boardToClient(x, y) {
@@ -684,6 +751,15 @@ function playRollFx() {
   if (calm() || document.hidden || !g || $('#screen-game').hidden) return;
   const layer = $('#fx');
   let delay = 0, count = 0;
+  // The tiles that pay give a little hop (their glow hops with them).
+  const sum = g.turn.dice[0] + g.turn.dice[1];
+  const hop = [{ transform: 'translateY(0)' }, { transform: 'translateY(-10px)', offset: 0.28 }, { transform: 'translateY(0)', offset: 0.6 }, { transform: 'translateY(-3px)', offset: 0.78 }, { transform: 'translateY(0)' }];
+  try {
+    for (const hex of S.board.hexes) {
+      if (hex.number === sum && hex.id !== g.fog && tileNodes[hex.id]) tileNodes[hex.id].animate(hop, { duration: 640, easing: 'ease-out' });
+    }
+    if (layers) for (const node of layers.flash.children) node.animate(hop, { duration: 640, easing: 'ease-out' });
+  } catch (e) { /* older browser: no hop */ }
   for (const gain of rollGains(g)) {
     for (let k = 0; k < gain.n && count < 16; k++) {
       const target = gain.owner === g.you
@@ -727,15 +803,15 @@ function recapOf(old, g) {
     const a = old.per[i], c = now.per[i];
     const keeps = c.keep - a.keep, huts = c.hut - a.hut + keeps, ways = c.walkway - a.walkway;
     const parts = [];
-    if (huts > 0) parts.push(huts === 1 ? 'built a hut' : 'built ' + huts + ' huts');
-    if (keeps > 0) parts.push(keeps === 1 ? 'raised a keep' : 'raised ' + keeps + ' keeps');
-    if (ways > 0) parts.push(ways === 1 ? 'built a walkway' : 'built ' + ways + ' walkways');
+    if (huts > 0) parts.push(huts === 1 ? `built a ${rules.terms.hut}` : 'built ' + huts + ` ${rules.terms.huts}`);
+    if (keeps > 0) parts.push(keeps === 1 ? `raised a ${rules.terms.keep}` : 'raised ' + keeps + ` ${rules.terms.keeps}`);
+    if (ways > 0) parts.push(ways === 1 ? `built a ${rules.terms.walkway}` : 'built ' + ways + ` ${rules.terms.walkways}`);
     for (const [key, label] of titles) if (now.titles[key] === i && old.titles[key] !== i) parts.push('became the ' + label);
     if (parts.length) lines.push({ i, text: listText(parts) });
   });
   const lost = titles.filter(([key]) => old.titles[key] === me && now.titles[key] !== me).map((t) => t[1]);
   const delta = {};
-  for (const r of RES) if (now.hand[r] !== old.hand[r]) delta[r] = now.hand[r] - old.hand[r];
+  for (const r of rules.resources) if (now.hand[r] !== old.hand[r]) delta[r] = now.hand[r] - old.hand[r];
   const fogMoved = now.fog !== old.fog;
   const fogOnMe = fogMoved && !!S.board && S.board.hexes[g.fog].verts.some((v) => g.buildings[v] && g.buildings[v].owner === me);
   if (!lines.length && !lost.length && !Object.keys(delta).length && !fogMoved) return null;
@@ -763,7 +839,7 @@ function infoContent(g, inf) {
   const names = (owners) => listText([...new Set(owners)].map((o) => (o === g.you ? 'you' : g.players[o].name)));
   if (inf.type === 'hex') {
     const hex = b.hexes[inf.id];
-    const t = TERRAIN[hex.terrain];
+    const t = rules.terrain[hex.terrain];
     if (!t.res) return [head('starfish', 'Sandbar'), h('div', { class: 'info-lines' }, h('div', { text: 'Gives nothing. The fog starts the game here.' }))];
     const amounts = {};
     for (const v of hex.verts) { const bd = g.buildings[v]; if (bd) amounts[bd.owner] = (amounts[bd.owner] || 0) + (bd.kind === 'keep' ? 2 : 1); }
@@ -779,13 +855,13 @@ function infoContent(g, inf) {
     const users = [e.a, e.b].map((v) => g.buildings[v]).filter(Boolean).map((bd) => bd.owner);
     return [head(m.type === 'any' ? 'trade' : m.type, 'Market'), h('div', { class: 'info-lines' },
       h('div', { text: m.type === 'any' ? 'Swap 3 of any one resource for 1 of your choice.' : 'Swap 2 ' + m.type + ' for 1 resource of your choice.' }),
-      h('div', { text: users.length ? 'Used by ' + names(users) + '.' : 'To use it, build a hut on one of the two corners its pier touches.' }))];
+      h('div', { text: users.length ? 'Used by ' + names(users) + '.' : `To use it, build a ${rules.terms.hut} on one of the two corners its pier touches.` }))];
   }
   const bd = g.buildings[inf.id];
   if (!bd) return null;
   const owner = g.players[bd.owner];
   const market = b.vertices[inf.id].market;
-  return [head(bd.kind, (bd.owner === g.you ? 'Your ' : owner.name + "'s ") + bd.kind, colorOf(owner)), h('div', { class: 'info-lines' },
+  return [head(bd.kind, (bd.owner === g.you ? 'Your ' : owner.name + "'s ") + rules.terms[bd.kind], colorOf(owner)), h('div', { class: 'info-lines' },
     h('div', { text: bd.kind === 'keep' ? 'Worth 2 renown. Gathers 2 from each tile around it and stores 1 extra card through the fog.' : 'Worth 1 renown. Gathers 1 from each tile around it.' }),
     market && h('div', { text: 'Sits on a market corner: ' + (market === 'any' ? '3 of a kind for 1.' : '2 ' + market + ' for 1.') }))];
 }
@@ -797,7 +873,7 @@ function recapContent(g, rc) {
       rc.fogMoved && h('div', { class: rc.fogOnMe ? 'warn' : null, text: rc.fogOnMe ? 'The fog moved onto one of your tiles.' : 'The fog moved.' }),
       rc.lost.length > 0 && h('div', { class: 'warn', text: 'You lost the ' + listText(rc.lost) + ' title.' }),
       Object.keys(rc.delta).length > 0 && h('div', { class: 'bundle', style: 'justify-content:flex-start;align-items:center' }, h('span', { text: 'Your cards:' }),
-        RES.filter((r) => rc.delta[r]).map((r) => h('span', { class: 'qty' }, ic(r), (rc.delta[r] > 0 ? '+' : '\u2212') + Math.abs(rc.delta[r]))))),
+        rules.resources.filter((r) => rc.delta[r]).map((r) => h('span', { class: 'qty' }, ic(r), (rc.delta[r] > 0 ? '+' : '\u2212') + Math.abs(rc.delta[r]))))),
   ];
 }
 // The small card at the bottom of the map: info about something tapped, or the recap.
@@ -1006,7 +1082,7 @@ function renderLobby() {
   for (let i = S.seats.length; i < 2; i++) rows.push(h('div', { class: 'seat empty', text: 'Waiting for a player\u2026' }));
 
   const seg = (value, items, onPick) => h('div', { class: 'seg' }, items.map(([v, label]) =>
-    h('button', { class: v === value ? 'on' : '', text: label, onclick: host ? () => onPick(v) : null, disabled: !host && v !== value })));
+    h('button', { class: v === value ? 'on' : '', 'aria-pressed': String(v === value), text: label, onclick: host ? () => onPick(v) : null, disabled: !host && v !== value })));
 
   card.textContent = '';
   append(card, [
@@ -1016,6 +1092,9 @@ function renderLobby() {
     me && h('div', { class: 'field' }, h('span', { text: 'Your colour' }),
       h('div', { class: 'swatches' }, swatches(me.color, takenColors(me.id), (c) => { store('color', c); send('color', { color: c }); }))),
     h('div', { class: 'opts' },
+      h('div', { class: 'opt mode-option' }, h('div', null, 'Game mode',
+        h('div', { class: 'hint mode-resources' }, rules.resources.map((r) => h('span', { title: capitalize(r) }, ic(r))))),
+        seg(rules.id, TideModes.all.map((m) => [m.id, m.name]), (mode) => setOpt({ mode }))),
       h('div', { class: 'opt' }, h('div', null, 'Renown to win', h('div', { class: 'hint', text: 'Higher means a longer game' })),
         h('div', { class: 'stepper' },
           h('button', { text: '\u2212', disabled: !host, onclick: () => setOpt({ target: o.target - 1 }) }),
@@ -1024,9 +1103,7 @@ function renderLobby() {
       h('div', { class: 'opt' }, h('div', null, 'Map size', h('div', { class: 'hint', text: 'Auto fits the number of players' })),
         seg(o.mapSize, [['small', 'Small'], ['auto', 'Auto'], ['large', 'Large']], (v) => setOpt({ mapSize: v }))),
       h('div', { class: 'opt' }, h('div', null, 'Fair winds', h('div', { class: 'hint', text: 'Rolling doubles earns a free resource' })),
-        seg(o.fairWinds ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], (v) => setOpt({ fairWinds: v === 'on' }))),
-      h('div', { class: 'opt' }, h('div', null, 'Starting hints', h('div', { class: 'hint', text: 'Numbers on starting corners: rolls out of 36 that pay' })),
-        seg(o.hints ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], (v) => setOpt({ hints: v === 'on' })))),
+        seg(o.fairWinds ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], (v) => setOpt({ fairWinds: v === 'on' })))),
     host
       ? [h('div', { class: 'row' },
           h('button', { class: 'btn', text: '+ Add a bot', disabled: S.seats.length >= 6, onclick: () => send('addBot') }),
@@ -1051,6 +1128,12 @@ function hexPoints(b, hex, shrink) {
   }).join(' ');
 }
 
+// The board is drawn as if lit from the upper left: the island is a thick slab
+// standing in the water and every tile is a bevelled block set into it.
+const LIGHT = { x: -0.55, y: -0.835 };
+const DEPTH = 12;
+let tileNodes = [];
+
 function buildBoard() {
   const b = S.board;
   const svg = $('#board');
@@ -1067,29 +1150,29 @@ function buildBoard() {
   V.z = 1;
 
   const defs = sv('defs');
-  for (const t of Object.keys(TERRAIN)) {
-    defs.append(sv('radialGradient', { id: 'g-' + t, cx: '50%', cy: '32%', r: '80%' },
-      sv('stop', { offset: '0', 'stop-color': TERRAIN[t].a }),
-      sv('stop', { offset: '1', 'stop-color': TERRAIN[t].b })));
+  for (const t of Object.keys(rules.terrain)) {
+    defs.append(sv('radialGradient', { id: 'g-' + t, cx: '34%', cy: '24%', r: '88%' },
+      sv('stop', { offset: '0', 'stop-color': rules.terrain[t].a }),
+      sv('stop', { offset: '1', 'stop-color': rules.terrain[t].b })));
   }
-  defs.append(sv('pattern', { id: 'waves', width: 64, height: 34, patternUnits: 'userSpaceOnUse' },
-    sv('path', { d: 'M0,12 q8,-7 16,0 t16,0', fill: 'none', stroke: 'rgba(255,255,255,.075)', 'stroke-width': 2, 'stroke-linecap': 'round' }),
-    sv('path', { d: 'M32,29 q8,-7 16,0 t16,0', fill: 'none', stroke: 'rgba(255,255,255,.05)', 'stroke-width': 2, 'stroke-linecap': 'round' })));
   svg.append(defs);
 
-  svg.append(sv('rect', { x: V.base.x - 3000, y: V.base.y - 3000, width: V.base.w + 6000, height: V.base.h + 6000, fill: 'url(#waves)' }));
-
-  // Shallows and a sandy rim around the land.
-  const shallows = sv('g', { fill: '#2f9db3', stroke: '#2f9db3', 'stroke-width': 40, 'stroke-linejoin': 'round', opacity: 0.4 });
-  const rim = sv('g', { fill: '#ecdcab', stroke: '#ecdcab', 'stroke-width': 13, 'stroke-linejoin': 'round' });
-  const shade = sv('g', { fill: '#061a22', stroke: '#061a22', 'stroke-width': 13, 'stroke-linejoin': 'round', opacity: 0.35, transform: 'translate(0,7)' });
+  // The island: shallows, a shadow on the water, the cliff, and the sandy top.
+  const slab = (color, width, more) => sv('g', { fill: color, stroke: color, 'stroke-width': width, 'stroke-linejoin': 'round', ...more });
+  const parts = [
+    slab('#2f9db3', 46, { opacity: 0.3, transform: 'translate(0,' + DEPTH * 0.5 + ')' }),
+    slab('#86d6e2', 22, { opacity: 0.2, transform: 'translate(0,' + DEPTH + ')' }),
+    slab('#04141b', 15, { opacity: 0.4, transform: 'translate(8,' + (DEPTH + 9) + ')' }),
+    slab('#6f5d38', 13, { transform: 'translate(0,' + DEPTH + ')' }),
+    slab('#a58d57', 13, { transform: 'translate(0,' + DEPTH * 0.45 + ')' }),
+    slab('#ecdcab', 13),
+  ];
   for (const hex of b.hexes) {
     const pts = hexPoints(b, hex);
-    shallows.append(sv('polygon', { points: pts }));
-    shade.append(sv('polygon', { points: pts }));
-    rim.append(sv('polygon', { points: pts }));
+    for (const part of parts) part.append(sv('polygon', { points: pts }));
   }
-  svg.append(shallows, shade, rim);
+  const gBase = sv('g', null, parts);
+  svg.append(gBase);
 
   // Markets sit on the coast; their little piers show which two corners they serve.
   const gMarkets = sv('g');
@@ -1101,10 +1184,13 @@ function buildBoard() {
     const a = b.vertices[e.a], c = b.vertices[e.b];
     const cx = m.x + m.ox * 41, cy = m.y + m.oy * 41;
     for (const p of [a, c]) {
+      mg.append(sv('line', { x1: cx + 4, y1: cy + 7, x2: p.x + 4, y2: p.y + 7, stroke: 'rgba(4,20,27,.28)', 'stroke-width': 7.5, 'stroke-linecap': 'round' }));
       mg.append(sv('line', { x1: cx, y1: cy, x2: p.x, y2: p.y, stroke: '#3f2510', 'stroke-width': 7.5, 'stroke-linecap': 'round' }));
       mg.append(sv('line', { x1: cx, y1: cy, x2: p.x, y2: p.y, stroke: '#b9834a', 'stroke-width': 4.5, 'stroke-linecap': 'round' }));
       mg.append(sv('line', { x1: cx, y1: cy, x2: p.x, y2: p.y, stroke: '#e6bd85', 'stroke-width': 4.5, 'stroke-dasharray': '1.5 6' }));
     }
+    mg.append(sv('ellipse', { cx: cx + 5, cy: cy + 9, rx: 19, ry: 16, fill: 'rgba(4,20,27,.3)' }));
+    mg.append(sv('circle', { cx, cy: cy + 4, r: 18, fill: '#061a22', stroke: '#b8ad92', 'stroke-width': 2 }));
     mg.append(sv('circle', { cx, cy, r: 18, fill: '#0d2731', stroke: '#f3ead2', 'stroke-width': 2 }));
     if (m.type === 'any') {
       mg.append(sv('text', { x: cx, y: cy + 5, 'text-anchor': 'middle', 'font-size': 14, 'font-weight': 800, fill: '#f3ead2', text: '3:1' }));
@@ -1114,34 +1200,77 @@ function buildBoard() {
     }
   }
 
+  // Tiles further down the board are drawn later, so one that lifts overlaps the row above it.
   const gTiles = sv('g');
-  for (const hex of b.hexes) {
-    const tg = sv('g', { onclick: (ev) => { ev.stopPropagation(); tapInfo('hex', hex.id); } });
+  tileNodes = [];
+  for (const hex of b.hexes.slice().sort((p, q) => p.y - q.y || p.x - q.x)) {
+    const tg = sv('g', { class: 'tile', onclick: (ev) => { ev.stopPropagation(); tapInfo('hex', hex.id); } });
+    tileNodes[hex.id] = tg;
     gTiles.append(tg);
-    const t = TERRAIN[hex.terrain];
-    tg.append(sv('polygon', { points: hexPoints(b, hex), fill: 'url(#g-' + hex.terrain + ')', stroke: 'rgba(6,26,34,.6)', 'stroke-width': 2.5, 'stroke-linejoin': 'round' }));
-    tg.append(sv('polygon', { points: hexPoints(b, hex, 0.86), fill: 'none', stroke: 'rgba(255,255,255,.2)', 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+    const t = rules.terrain[hex.terrain];
+    const out = hex.verts.map((v) => b.vertices[v]);
+    const top = out.map((p) => ({ x: hex.x + (p.x - hex.x) * 0.875, y: hex.y + (p.y - hex.y) * 0.875 }));
+    const xy = (p) => p.x.toFixed(1) + ',' + p.y.toFixed(1);
+    tg.append(sv('polygon', { points: out.map(xy).join(' '), fill: t.b, stroke: 'rgba(4,20,27,.7)', 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+    // Six sloping edges: the ones facing the light are bright, the others in shade.
+    for (let i = 0; i < out.length; i++) {
+      const j = (i + 1) % out.length;
+      const nx = (out[i].x + out[j].x) / 2 - hex.x, ny = (out[i].y + out[j].y) / 2 - hex.y;
+      const lit = (nx * LIGHT.x + ny * LIGHT.y) / Math.hypot(nx, ny);
+      tg.append(sv('polygon', {
+        points: [out[i], out[j], top[j], top[i]].map(xy).join(' '),
+        fill: lit > 0 ? 'rgba(255,255,255,' + (0.06 + lit * 0.4).toFixed(3) + ')' : 'rgba(4,20,27,' + (0.06 - lit * 0.42).toFixed(3) + ')',
+      }));
+    }
+    tg.append(sv('polygon', { points: top.map(xy).join(' '), fill: 'url(#g-' + hex.terrain + ')', stroke: 'rgba(255,255,255,.3)', 'stroke-width': 1.4, 'stroke-linejoin': 'round' }));
     if (t.res) {
-      tg.append(sv('use', { href: '#i-' + t.res, x: hex.x - 22, y: hex.y - 47, width: 44, height: 44 }));
+      tg.append(sv('ellipse', { cx: hex.x + 4, cy: hex.y - 5, rx: 17, ry: 4.5, fill: 'rgba(4,20,27,.24)' }));
+      tg.append(sv('use', { href: '#i-' + t.res, x: hex.x - 22, y: hex.y - 49, width: 44, height: 44 }));
       const hot = hex.number === 6 || hex.number === 8;
       const ink = hot ? '#ff9a70' : '#f3ead2';
       const pips = 6 - Math.abs(7 - hex.number);
-      const g = sv('g', { transform: 'translate(' + hex.x + ',' + (hex.y + 21) + ')' });
+      const g = sv('g', { transform: 'translate(' + hex.x + ',' + (hex.y + 20) + ')' });
+      g.append(sv('rect', { x: -17, y: -8, width: 40, height: 32, rx: 11, fill: 'rgba(4,20,27,.3)' }));
+      g.append(sv('rect', { x: -20, y: -12, width: 40, height: 32, rx: 11, fill: '#04141b', stroke: hot ? '#a85a3c' : '#8f886f', 'stroke-width': hot ? 2.6 : 2 }));
       g.append(sv('rect', { x: -20, y: -16, width: 40, height: 32, rx: 11, fill: '#0d2731', stroke: ink, 'stroke-width': hot ? 2.6 : 2 }));
       g.append(sv('text', { x: 0, y: 4.5, 'text-anchor': 'middle', 'font-size': 20, 'font-weight': 800, fill: ink, text: hex.number }));
       g.append(sv('rect', { x: -pips * 2.6, y: 9, width: pips * 5.2, height: 3, rx: 1.5, fill: ink, opacity: 0.85 }));
       tg.append(g);
     } else {
       tg.append(sv('path', { d: 'M-30,14 q10,-9 20,0 t20,0 t20,0 M-22,26 q8,-7 16,0 t16,0 t16,0', transform: 'translate(' + hex.x + ',' + hex.y + ')', fill: 'none', stroke: '#c7b178', 'stroke-width': 2.5, 'stroke-linecap': 'round' }));
-      tg.append(sv('use', { href: '#i-starfish', x: hex.x - 17, y: hex.y - 38, width: 34, height: 34 }));
+      tg.append(sv('ellipse', { cx: hex.x + 3, cy: hex.y - 8, rx: 13, ry: 4, fill: 'rgba(4,20,27,.2)' }));
+      tg.append(sv('use', { href: '#i-starfish', x: hex.x - 17, y: hex.y - 40, width: 34, height: 34 }));
     }
   }
   svg.append(gTiles, gMarkets);
 
   layers = { flash: sv('g'), mark: sv('g'), walk: sv('g'), build: sv('g'), ring: sv('g'), fog: sv('g'), hot: sv('g') };
-  svg.append(layers.flash, layers.mark, layers.walk, layers.build, layers.ring, layers.fog, layers.hot);
+  const gPieces = sv('g', null, Object.values(layers));
+  svg.append(gPieces);
   S.builtBoardId = S.boardId;
   applyView();
+
+  // A new game: the island comes up out of the water and the tiles are laid on it, centre first.
+  const g = S.game;
+  if (g && g.phase === 'setup' && !Object.keys(g.buildings).length && !calm() && !document.hidden) {
+    try {
+      const mx = (minX + maxX) / 2, my = (minY + maxY) / 2;
+      const rise = { duration: 520, easing: 'cubic-bezier(.2,.8,.3,1)', fill: 'backwards' };
+      gBase.animate([{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }], rise);
+      let last = 0;
+      for (const hex of b.hexes) {
+        const delay = 180 + Math.hypot(hex.x - mx, hex.y - my) * 1.9 + Math.random() * 60;
+        last = Math.max(last, delay);
+        tileNodes[hex.id].animate([
+          { opacity: 0, transform: 'translateY(-34px) scale(.9)' },
+          { opacity: 1, transform: 'translateY(3px) scale(1)', offset: 0.72 },
+          { opacity: 1, transform: 'none' }], { duration: 430, delay, easing: 'cubic-bezier(.3,.7,.4,1)', fill: 'backwards' });
+      }
+      const late = { duration: 380, delay: last + 260, easing: 'ease-out', fill: 'backwards' };
+      gMarkets.animate([{ opacity: 0 }, { opacity: 1 }], late);
+      gPieces.animate([{ opacity: 0 }, { opacity: 1 }], late);
+    } catch (e) { /* older browser: the board simply appears */ }
+  }
 }
 
 // ------------------------------------------------------------------ board: pieces, fog and tappable spots
@@ -1160,6 +1289,7 @@ function walkwayShape(b, e, color, cls) {
   const rel = { x1: l.x1 - l.mx, y1: l.y1 - l.my, x2: l.x2 - l.mx, y2: l.y2 - l.my, 'stroke-linecap': 'round' };
   return sv('g', { transform: 'translate(' + l.mx + ',' + l.my + ')' },
     sv('g', { class: cls || null },
+      sv('line', { ...rel, stroke: 'rgba(4,20,27,.3)', 'stroke-width': 13, transform: 'translate(4,6)' }),
       sv('line', { ...rel, stroke: '#0a1a21', 'stroke-width': 13 }),
       sv('line', { ...rel, stroke: color, 'stroke-width': 8.5 }),
       sv('line', { ...rel, stroke: 'rgba(255,255,255,.28)', 'stroke-width': 2, transform: 'translate(0,-2)' })));
@@ -1167,12 +1297,14 @@ function walkwayShape(b, e, color, cls) {
 function buildingShape(v, kind, color, cls) {
   return sv('g', { transform: 'translate(' + v.x + ',' + v.y + ')' },
     sv('g', { class: cls || null },
-      sv('ellipse', { cx: 0, cy: 12, rx: 15, ry: 6, fill: 'rgba(6,26,34,.4)' }),
+      sv('ellipse', { cx: 5, cy: 14, rx: 17, ry: 7, fill: 'rgba(4,20,27,.38)' }),
+      sv('circle', { cx: 0, cy: 4.5, r: kind === 'keep' ? 17.5 : 15.5, fill: '#a99c7c', stroke: '#0a1a21', 'stroke-width': 1.8 }),
       sv('circle', { cx: 0, cy: 0, r: kind === 'keep' ? 17.5 : 15.5, fill: '#f3ead2', stroke: '#0a1a21', 'stroke-width': 1.8 }),
       sv('use', { href: '#i-' + kind, x: -14.5, y: -15, width: 29, height: 29, style: 'color:' + color })));
 }
 function fogShape(hex, cls) {
   return sv('g', { transform: 'translate(' + hex.x + ',' + (hex.y + 14) + ')', 'pointer-events': 'none' },
+    sv('ellipse', { cx: 7, cy: 27, rx: 34, ry: 7, fill: 'rgba(4,20,27,.22)' }),
     sv('g', { class: cls },
       sv('ellipse', { cx: -17, cy: 4, rx: 25, ry: 15, fill: '#eef3f5', stroke: '#7d949f', 'stroke-width': 2 }),
       sv('ellipse', { cx: 15, cy: -7, rx: 26, ry: 17, fill: '#eef3f5', stroke: '#7d949f', 'stroke-width': 2 }),
@@ -1186,7 +1318,6 @@ function renderPieces() {
   if (!g || !b || !layers || S.builtBoardId !== g.id) return;
   const ui = S.ui;
   for (const k of Object.keys(layers)) layers[k].textContent = '';
-  let strength; // starting-corner hints, worked out once per render when needed
 
   // Tiles that just paid out glow for a moment.
   if (ui.freshRoll && g.turn && g.turn.dice) {
@@ -1217,7 +1348,7 @@ function renderPieces() {
     const left = 1 - (nowT - fm.at) / 700;
     const from = b.hexes[fm.from];
     try {
-      fogNode.firstChild.animate([
+      fogNode.lastChild.animate([
         { transform: 'translate(' + (from.x - fogHex.x) * left + 'px,' + (from.y - fogHex.y) * left + 'px)' },
         { transform: 'translate(0px,0px)' }], { duration: Math.max(60, 700 * left), easing: 'ease-out' });
     } catch (e) { /* older browser: it simply appears */ }
@@ -1258,7 +1389,6 @@ function renderPieces() {
   for (const id of pl.ids) {
     const chosen = sel && sel.id === id;
     let node;
-    if (strength === undefined) strength = hintsOn(g, pl) ? cornerStrength(b, pl.ids) : null;
     if (pl.kind === 'walkway') {
       const l = edgeLine(b, id, 0.2, 0.8);
       node = sv('g', { class: 'hot' },
@@ -1272,19 +1402,9 @@ function renderPieces() {
     } else {
       const v = b.vertices[id];
       const keep = pl.kind === 'keep';
-      if (strength && !chosen) {
-        // Starting hint: how many of the 36 dice rolls pay this corner.
-        const n = strength.of[id];
-        const top = n >= strength.max - 1;
-        node = sv('g', { class: 'hot' },
-          sv('circle', { cx: v.x, cy: v.y, r: 28, fill: 'transparent', 'pointer-events': 'all' }),
-          sv('circle', { class: 'ring', cx: v.x, cy: v.y, r: 15, fill: top ? '#ffc857' : 'rgba(11,30,39,.88)', stroke: '#ffc857', 'stroke-width': 3 }),
-          sv('text', { class: 'strength', x: v.x, y: v.y + 5.5, 'text-anchor': 'middle', fill: top ? '#0b1e27' : '#ffe3a3' }, String(n)));
-      } else {
       node = sv('g', { class: 'hot' },
         sv('circle', { cx: v.x, cy: v.y, r: 28, fill: 'transparent', 'pointer-events': 'all' }),
         !chosen && sv('circle', { class: 'ring', cx: v.x, cy: v.y, r: keep ? 22 : 13, fill: keep ? 'none' : 'rgba(255,200,87,.4)', stroke: '#ffc857', 'stroke-width': keep ? 4.5 : 3.5 }));
-      }
     }
     node.addEventListener('click', () => tapSpot(pl.kind, id));
     layers.hot.append(node);
@@ -1314,6 +1434,13 @@ function applyView() {
   V.cx = clamp(V.cx, V.base.x, V.base.x + V.base.w);
   V.cy = clamp(V.cy, V.base.y, V.base.y + V.base.h);
   svg.setAttribute('viewBox', (V.cx - vw / 2) + ' ' + (V.cy - vh / 2 - V.top / 2 / V.scale) + ' ' + vw + ' ' + vh);
+  // The waves are a layer of their own behind the board (so they can drift
+  // without redrawing it); keep them in step with the map.
+  const sea = $('#sea').style;
+  const tile = 64 * V.scale;
+  sea.setProperty('--tile', tile.toFixed(2) + 'px');
+  sea.backgroundSize = tile.toFixed(2) + 'px ' + (34 * V.scale).toFixed(2) + 'px';
+  sea.backgroundPosition = (W / 2 - V.cx * V.scale).toFixed(1) + 'px ' + (H / 2 + V.top / 2 - V.cy * V.scale).toFixed(1) + 'px';
 }
 function clientToBoard(x, y) {
   const r = $('#board').getBoundingClientRect();
@@ -1391,6 +1518,7 @@ function initPanZoom() {
 // ------------------------------------------------------------------ game screen
 
 function renderGame() {
+  if (window.Dice3D && !calm()) Dice3D.warm();
   if (S.board && S.builtBoardId !== S.game.id && S.boardId === S.game.id) buildBoard();
   renderTop();
   renderPlayers();
@@ -1440,9 +1568,9 @@ function renderPlayers() {
         h('span', { class: 'renown', title: 'Renown' }, ic('star'), p.renown)),
       h('div', { class: 'stats' },
         h('span', { title: 'Resource cards in hand' }, ic('cards'), p.cards),
-        h('span', { title: 'Lore cards' }, ic('lore'), p.loreCount),
+        h('span', { title: `${capitalize(rules.terms.lore)} cards` }, ic('lore'), p.loreCount),
         h('span', { title: 'Scouts sent' }, ic('scout'), p.scouts),
-        h('span', { title: 'Longest walkway chain' }, ic('chain'), p.chain)),
+        h('span', { title: `Longest ${rules.terms.walkway} chain` }, ic('chain'), p.chain)),
       h('div', { class: 'titles' }, titles)));
   });
   if (g.current !== null && g.current !== undefined) {
@@ -1470,44 +1598,26 @@ function renderDice() {
   box.textContent = '';
   const sum = dice[0] + dice[1];
   append(box, [die(dice[0]), die(dice[1], 'b'), h('span', { class: 'sum' + (sum === 7 ? ' seven' : ''), text: sum })]);
-  box.classList.remove('rolled');
-  if (S.ui.freshRoll) { void box.offsetWidth; box.classList.add('rolled'); }
+  box.classList.remove('rolled', 'landed', 'waiting');
+  if (S.ui.freshRoll) { void box.offsetWidth; box.classList.add(landed3d ? 'landed' : 'rolled'); }
 }
 
 // What the player should tap, in words.
-const hintsOn = (g, pl) => !!pl && !!pl.setup && pl.kind === 'hut' && g.options.hints === true;
-// For each corner: how many of the 36 possible dice rolls pay out there.
-function cornerStrength(b, ids) {
-  const of = {};
-  let max = 0;
-  for (const id of ids) {
-    let n = 0;
-    for (const hid of b.vertices[id].hexes) {
-      const hex = b.hexes[hid];
-      if (TERRAIN[hex.terrain].res && hex.number) n += 6 - Math.abs(7 - hex.number);
-    }
-    of[id] = n;
-    if (n > max) max = n;
-  }
-  return { of, max };
-}
-
 function placementText(g, pl) {
   const sel = S.ui.sel;
-  if (sel) return { hut: 'Build the hut here?', walkway: 'Build the walkway here?', keep: 'Raise a keep here?', fog: 'Move the fog here?' }[sel.kind];
+  if (sel) return { hut: `Build the ${rules.terms.hut} here?`, walkway: `Build the ${rules.terms.walkway} here?`, keep: `Raise a ${rules.terms.keep} here?`, fog: 'Move the fog here?' }[sel.kind];
   if (pl.setup) {
-    if (pl.kind === 'walkway') return 'Now tap a glowing edge for its walkway.';
-    if (hintsOn(g, pl)) return (g.setup.round === 2 ? 'Tap a corner for your second hut.' : 'Tap a corner to place your first hut.') + ' Higher numbers gather more often.';
-    return g.setup.round === 2 ? 'Tap a corner for your second hut. It gathers from the tiles around it.' : 'Tap a glowing corner to place your first hut.';
+    if (pl.kind === 'walkway') return `Now tap a glowing edge for its ${rules.terms.walkway}.`;
+    return g.setup.round === 2 ? `Tap a corner for your second ${rules.terms.hut}. It gathers from the tiles around it.` : `Tap a glowing corner to place your first ${rules.terms.hut}.`;
   }
   if (pl.kind === 'fog') return 'Move the fog: tap any tile.';
-  if (pl.kind === 'walkway') return pl.free ? 'Free walkway (' + pl.free + ' left): tap a glowing edge.' : 'Tap a glowing edge to build the walkway.';
-  if (pl.kind === 'hut') return 'Tap a glowing corner to build the hut.';
-  return 'Tap one of your huts to raise a keep.';
+  if (pl.kind === 'walkway') return pl.free ? `Free ${rules.terms.walkway} (` + pl.free + ' left): tap a glowing edge.' : `Tap a glowing edge to build the ${rules.terms.walkway}.`;
+  if (pl.kind === 'hut') return `Tap a glowing corner to build the ${rules.terms.hut}.`;
+  return `Tap one of your ${rules.terms.huts} to raise a ${rules.terms.keep}.`;
 }
 
 function bundle(cards) {
-  return h('span', { class: 'bundle' }, RES.filter((r) => cards[r] > 0).map((r) => h('span', { class: 'qty', title: LABEL[r] }, ic(r), cards[r])));
+  return h('span', { class: 'bundle' }, rules.resources.filter((r) => cards[r] > 0).map((r) => h('span', { class: 'qty', title: capitalize(r) }, ic(r), cards[r])));
 }
 function swapView(leftLabel, left, rightLabel, right) {
   return h('div', { class: 'swap' },
@@ -1525,7 +1635,7 @@ function renderOffer() {
   if (!tr || me < 0 || tr.from === me || g.phase !== 'play' || tr.responses[me] === 'decline') { box.hidden = true; return; }
   const from = g.players[tr.from];
   const hand = g.players[me].hand;
-  const can = RES.every((r) => hand[r] >= tr.want[r]);
+  const can = rules.resources.every((r) => hand[r] >= tr.want[r]);
   const counter = tr.responses[me] === 'counter' && tr.counters ? tr.counters[me] : null;
   const key = tr.id + ':' + (tr.responses[me] || '') + ':' + can + ':' + (counter ? JSON.stringify(counter) : '');
   if (!box.hidden && box.dataset.key === key) return;
@@ -1564,10 +1674,10 @@ function statusOf(g) {
   if (g.phase === 'over') return { text: g.winner === me ? 'You won the game!' : name(g.winner) + ' won the game.' };
   if (g.phase === 'setup') {
     if (g.current === me) {
-      if (g.setup.step === 'walkway') return { text: 'Now place a walkway next to that hut.' };
-      return { text: g.setup.round === 2 ? 'Place your second hut. It gathers from the tiles around it.' : 'Place your first hut on a corner.' };
+      if (g.setup.step === 'walkway') return { text: `Now place a ${rules.terms.walkway} next to that ${rules.terms.hut}.` };
+      return { text: g.setup.round === 2 ? `Place your second ${rules.terms.hut}. It gathers from the tiles around it.` : `Place your first ${rules.terms.hut} on a corner.` };
     }
-    return { text: name(g.current) + ' is placing a ' + g.setup.step, wait: true };
+    return { text: name(g.current) + ' is placing a ' + rules.terms[g.setup.step], wait: true };
   }
   const t = g.turn;
   if (t.step === 'discard') {
@@ -1579,7 +1689,7 @@ function statusOf(g) {
     if (t.step === 'raid') return { text: 'Choose who to raid.' };
     if (t.step === 'boon') return { text: 'Fair winds! Pick a resource.' };
     if (g.trade && g.trade.from === me) return { text: 'Your trade offer is open.' };
-    if (t.free > 0) return { text: 'You have ' + t.free + ' free walkway' + (t.free > 1 ? 's' : '') + ' to place.' };
+    if (t.free > 0) return { text: 'You have ' + t.free + ' free ' + (t.free > 1 ? rules.terms.walkways : rules.terms.walkway) + ' to place.' };
     return { text: 'Build, trade, or end your turn.' };
   }
   const n = name(g.current);
@@ -1589,7 +1699,7 @@ function statusOf(g) {
 
 function missingText(hand, cost) {
   const parts = [];
-  for (const r of RES) {
+  for (const r of rules.resources) {
     const d = (cost[r] || 0) - hand[r];
     if (d > 0) parts.push(d + ' more ' + r);
   }
@@ -1601,31 +1711,31 @@ function buildBlock(g, kind) {
   const hn = g.hints;
   const cost = g.costs[kind];
   if (kind === 'walkway') {
-    if (p.pieces.walkway <= 0) return 'You have used all your walkways.';
+    if (p.pieces.walkway <= 0) return `You have used all your ${rules.terms.walkways}.`;
     if (!hn.walkways.length) return 'There is no free edge next to your network.';
     if (g.turn.free > 0) return null;
   } else if (kind === 'hut') {
-    if (p.pieces.hut <= 0) return 'All your huts are on the map. Raise a keep to get one back.';
-    if (!hn.huts.length) return 'No spot yet. Extend a walkway to a corner with no building next to it.';
+    if (p.pieces.hut <= 0) return `All your ${rules.terms.huts} are on the map. Raise a ${rules.terms.keep} to get one back.`;
+    if (!hn.huts.length) return `No spot yet. Extend a ${rules.terms.walkway} to a corner with no building next to it.`;
   } else if (kind === 'keep') {
-    if (p.pieces.keep <= 0) return 'You have built all your keeps.';
-    if (!hn.keeps.length) return 'You have no hut to upgrade.';
+    if (p.pieces.keep <= 0) return `You have built all your ${rules.terms.keeps}.`;
+    if (!hn.keeps.length) return `You have no ${rules.terms.hut} to upgrade.`;
   } else if (kind === 'lore') {
-    if (!g.deckCount) return 'The lore deck is empty.';
+    if (!g.deckCount) return `The ${rules.terms.lore} deck is empty.`;
   }
   return missingText(p.hand, cost);
 }
 function loreBlock(g, card) {
   const me = g.you;
   if (card === 'heirloom') return 'Heirlooms count automatically. Keep it secret!';
-  if (g.phase !== 'play' || g.turn.player !== me) return 'You can only play lore cards on your own turn.';
+  if (g.phase !== 'play' || g.turn.player !== me) return `You can only play ${rules.terms.lore} cards on your own turn.`;
   const t = g.turn;
-  if (t.lorePlayed) return 'You already played a lore card this turn.';
+  if (t.lorePlayed) return `You already played a ${rules.terms.lore} card this turn.`;
   if (t.step === 'roll' && card !== 'scout') return 'Roll the dice first.';
   if (t.step !== 'roll' && t.step !== 'main') return 'Finish what you are doing first.';
   const lore = g.players[me].lore || [];
   if (!lore.some((c) => c.type === card && c.turn < t.number)) return 'You bought this card this turn. You can play it from your next turn.';
-  if (card === 'surveyor' && !g.hints.walkways.length) return 'There is nowhere to build a walkway right now.';
+  if (card === 'surveyor' && !g.hints.walkways.length) return `There is nowhere to build a ${rules.terms.walkway} right now.`;
   return null;
 }
 
@@ -1667,10 +1777,10 @@ function renderPanel() {
       h('button', { class: 'btn primary small', text: 'I am back', onclick: () => send('takeBack') })));
   }
 
-  panel.append(h('div', { class: 'hand' }, RES.map((r) => {
+  panel.append(h('div', { class: 'hand' }, rules.resources.map((r) => {
     const d = S.ui.handDelta[r] || 0;
-    return h('div', { class: 'res' + (hand[r] ? '' : ' zero') + (d > 0 ? ' up' : d < 0 ? ' down' : ''), title: LABEL[r], 'data-res': r },
-      ic(r), h('b', { text: hand[r] }), h('small', { text: LABEL[r] }),
+    return h('div', { class: 'res' + (hand[r] ? '' : ' zero') + (d > 0 ? ' up' : d < 0 ? ' down' : ''), title: capitalize(r), 'data-res': r },
+      ic(r), h('b', { text: hand[r] }), h('small', { text: capitalize(r) }),
       d !== 0 && h('span', { class: 'delta ' + (d > 0 ? 'plus' : 'minus'), text: (d > 0 ? '+' : '') + d }));
   })));
   S.ui.handDelta = {};
@@ -1701,15 +1811,27 @@ function renderPanel() {
   } else if (g.phase === 'play' && g.turn.player === me) {
     const t = g.turn;
     if (t.step === 'roll') {
-      actions.append(h('button', { class: 'btn primary big', text: 'Roll the dice', onclick: () => act({ type: 'roll' }) }));
+      const rolling = rollAsked || !!rollHold;
+      actions.append(h('button', {
+        class: 'btn primary big', text: rolling ? 'Rolling\u2026' : 'Roll the dice', disabled: rolling,
+        onclick: async () => {
+          if (rollAsked || rollHold) return;
+          rollAsked = true;
+          renderPanel();
+          if (!await act({ type: 'roll' })) { rollAsked = false; if (S.game) renderPanel(); }
+        },
+      }));
     } else if (t.step === 'main') {
       const pl = placement();
       const active = pl ? pl.kind : null;
-      const idle = !pl && t.free === 0 && !(g.trade && g.trade.from === me) && Object.keys(BUILD).every((k) => buildBlock(g, k));
-      actions.append(h('div', { class: 'build-row' }, Object.keys(BUILD).map((kind) => {
+      const idle = !pl && t.free === 0 && !(g.trade && g.trade.from === me) && BUILD.every((k) => buildBlock(g, k));
+      actions.append(h('div', { class: 'build-row' }, BUILD.map((kind) => {
         const block = buildBlock(g, kind);
         const left = kind === 'lore' ? g.deckCount : p.pieces[kind];
+        const free = kind === 'walkway' && t.free > 0;
+        const label = buildName(kind) + ' · ' + (free ? 'Free' : costText(g.costs[kind]));
         return h('button', {
+          title: label, 'aria-label': label + ' · ' + left + ' left',
           class: 'bbtn' + (block ? ' off' : '') + (active === kind ? ' on' : ''),
           onclick: () => {
             if (block) return toast(block, 'err');
@@ -1720,9 +1842,9 @@ function renderPanel() {
             renderPieces(); renderPanel();
           },
         },
-          ic(BUILD[kind].icon, 'piece', myColor),
-          h('span', { class: 't', text: BUILD[kind].name }),
-          h('span', { class: 'cost' }, kind === 'walkway' && t.free > 0 ? h('span', { class: 'left', text: 'FREE' }) : RES.flatMap((r) => Array.from({ length: g.costs[kind][r] || 0 }, (_, n) => h('span', { class: n < hand[r] ? null : 'need' }, ic(r))))),
+          ic(kind, 'piece', myColor),
+          h('span', { class: 't', text: kind === 'lore' ? rules.terms.cardLabel : buildName(kind) }),
+          h('span', { class: 'cost' }, free ? h('span', { class: 'left', text: 'FREE' }) : rules.resources.flatMap((r) => Array.from({ length: g.costs[kind][r] || 0 }, (_, n) => h('span', { class: n < hand[r] ? null : 'need' }, ic(r))))),
           h('span', { class: 'left', text: left + ' left' }));
       })));
       if (pl && S.ui.sel) actions.append(confirmRow());
@@ -1774,11 +1896,11 @@ function sheet(title, iconName, body, opts = {}) {
 
 // A grid of the five resources. `opts.count(r)` shows a badge, `opts.sub(r)` a caption.
 function resGrid(opts) {
-  return h('div', { class: 'pick' }, RES.map((r) => {
+  return h('div', { class: 'pick' }, rules.resources.map((r) => {
     const n = opts.count ? opts.count(r) : 0;
     const dis = opts.disabled && opts.disabled(r);
     return h('div', { class: 'res' + (opts.selected && opts.selected(r) ? ' sel' : '') + (dis ? ' dis' : ''), onclick: () => opts.onPick(r) },
-      ic(r), h('b', { text: opts.big ? opts.big(r) : LABEL[r], style: opts.big ? null : 'font-size:.8rem' }),
+      ic(r), h('b', { text: opts.big ? opts.big(r) : capitalize(r), style: opts.big ? null : 'font-size:.8rem' }),
       opts.sub && h('small', { text: opts.sub(r) }),
       n > 0 && h('span', { class: 'n', text: n }),
       opts.onMinus && h('button', { class: 'minus', text: '\u2212', disabled: n <= 0, onclick: (e) => { e.stopPropagation(); opts.onMinus(r); } }));
@@ -1872,7 +1994,7 @@ function modalTrade(g) {
     body.push(h('button', { class: 'btn primary big', disabled: !give || !want,
       text: give && want ? 'Trade ' + g.rates[give] + ' ' + give + ' for 1 ' + want : 'Pick what to give and get',
       onclick: () => act({ type: 'bankTrade', give, want }) }));
-    body.push(h('p', { class: 'muted small-text', text: 'The market takes 4 of a kind for 1. A hut or keep on a market corner improves that to 3 for 1, or 2 for 1 for the pictured resource.' }));
+    body.push(h('p', { class: 'muted small-text', text: `The market takes 4 of a kind for 1. A ${rules.terms.hut} or ${rules.terms.keep} on a market corner improves that to 3 for 1, or 2 for 1 for the pictured resource.` }));
   } else if (g.trade && g.trade.from === me) {
     const tr = g.trade;
     body.push(swapView('You give', tr.give, 'You get', tr.want));
@@ -1882,7 +2004,7 @@ function modalTrade(g) {
       const r = tr.responses[i];
       const c = r === 'counter' && tr.counters ? tr.counters[i] : null;
       if (c) {
-        const can = RES.every((x) => hand[x] >= c.want[x]);
+        const can = rules.resources.every((x) => hand[x] >= c.want[x]);
         body.push(h('div', { class: 'resp counter' },
           h('div', { class: 'resp-head' }, h('span', { class: 'dot', style: 'background:' + colorOf(p) }), h('span', { class: 'name', text: p.name }), h('span', { class: 'tag gold', text: 'Counter-offer' })),
           swapView('You give', c.want, 'You get', c.give),
@@ -1914,7 +2036,7 @@ function modalTrade(g) {
     const ready = sumCards(give) > 0 && sumCards(want) > 0;
     body.push(h('button', { class: 'btn primary big', disabled: !ready, text: ready ? 'Offer to everyone' : 'Pick cards on both sides',
       onclick: async () => {
-        const clean = (o) => Object.fromEntries(RES.filter((r) => o[r] > 0).map((r) => [r, o[r]]));
+        const clean = (o) => Object.fromEntries(rules.resources.filter((r) => o[r] > 0).map((r) => [r, o[r]]));
         if (await act({ type: 'offerTrade', give: clean(give), want: clean(want) })) { ui.give = {}; ui.want = {}; }
       } }));
   }
@@ -1932,12 +2054,12 @@ function modalCounter(g) {
   if (ui.counterFor !== tr.id) {
     ui.counterFor = tr.id;
     ui.cGive = {}; ui.cWant = {};
-    for (const r of RES) { ui.cGive[r] = Math.min(tr.want[r] || 0, hand[r]); ui.cWant[r] = tr.give[r] || 0; }
+    for (const r of rules.resources) { ui.cGive[r] = Math.min(tr.want[r] || 0, hand[r]); ui.cWant[r] = tr.give[r] || 0; }
   }
   const give = ui.cGive, want = ui.cWant;
-  for (const r of RES) if ((give[r] || 0) > hand[r]) give[r] = hand[r];
+  for (const r of rules.resources) if ((give[r] || 0) > hand[r]) give[r] = hand[r];
   const ready = sumCards(give) > 0 && sumCards(want) > 0;
-  const same = RES.every((r) => (give[r] || 0) === (tr.want[r] || 0) && (want[r] || 0) === (tr.give[r] || 0));
+  const same = rules.resources.every((r) => (give[r] || 0) === (tr.want[r] || 0) && (want[r] || 0) === (tr.give[r] || 0));
   return sheet('Counter-offer', 'trade', [
     h('p', { class: 'muted small-text', text: 'Change the deal and send it back to ' + from.name + '.' }),
     h('h3', { text: 'You give (tap to add)' }),
@@ -1955,7 +2077,7 @@ function modalCounter(g) {
     h('button', { class: 'btn primary big', disabled: !ready || same,
       text: !ready ? 'Pick cards on both sides' : same ? 'Same as their offer: change something' : 'Send to ' + from.name,
       onclick: async () => {
-        const clean = (o) => Object.fromEntries(RES.filter((r) => o[r] > 0).map((r) => [r, o[r]]));
+        const clean = (o) => Object.fromEntries(rules.resources.filter((r) => o[r] > 0).map((r) => [r, o[r]]));
         if (await act({ type: 'counterTrade', id: tr.id, give: clean(give), want: clean(want) })) { ui.counterFor = null; closeModal(); }
       } }),
   ]);
@@ -1964,37 +2086,37 @@ function modalCounter(g) {
 function modalRules() {
   const g = S.game;
   const target = g ? g.options.target : S.options.target || 10;
-  const costs = g ? g.costs : { walkway: { timber: 1, reed: 1 }, hut: { timber: 1, reed: 1, fish: 2 }, keep: { stone: 2, pearl: 2, fish: 1 }, lore: { pearl: 1, stone: 1, reed: 1 } };
-  const costRow = (kind, text) => [ic(BUILD[kind].icon, 'piece', '#ffc857'), h('div', null, h('b', { text: BUILD[kind].name }), h('div', { class: 'muted small-text', text })), bundle(costs[kind])];
+  const costs = g ? g.costs : rules.costs;
+  const costRow = (kind, text) => [ic(kind, 'piece', '#ffc857'), h('div', null, h('b', { text: buildName(kind) }), h('div', { class: 'muted small-text', text })), bundle(costs[kind])];
   const li = (...kids) => h('li', null, ...kids);
   return sheet('How to play', 'lore', h('div', { class: 'rules', style: 'display:flex;flex-direction:column;gap:10px' },
     h('p', { text: 'Be the first to reach ' + target + ' renown on your own turn.' }),
-    h('h3', { text: 'What things cost' }),
+    h('h3', { text: rules.name + ' costs' }),
     h('div', { class: 'costs' },
       costRow('walkway', 'Extends your network along an edge.'),
       costRow('hut', '1 renown. Gathers 1 from each tile around it.'),
-      costRow('keep', '2 renown. Replaces a hut and gathers 2.'),
+      costRow('keep', `2 renown. Replaces a ${rules.terms.hut} and gathers 2.`),
       costRow('lore', 'A secret card with a special power.')),
     h('h3', { text: 'Your turn' }),
     h('ul', null,
-      li('Roll the dice. Every tile showing that number pays its resource to the huts and keeps on its corners.'),
-      li('Then build, trade with the market or with other players, and play at most one lore card.'),
+      li(`Roll the dice. Every tile showing that number pays its resource to the ${rules.terms.huts} and ${rules.terms.keeps} on its corners.`),
+      li(`Then build, trade with the market or with other players, and play at most one ${rules.terms.lore} card.`),
       li('End your turn when you are done.'),
       li('Not sure what something is? Tap any tile, market, building or player to find out.')),
     h('h3', { text: 'Trading with players' }),
     h('p', { text: 'On your turn, offer a trade to everyone. The others can accept, say no, or send back a counter-offer, and you choose which deal to take.' }),
     h('h3', { text: 'The tiles' }),
-    h('div', { class: 'bundle', style: 'justify-content:flex-start' }, Object.keys(TERRAIN).filter((t) => TERRAIN[t].res).map((t) =>
-      h('span', { class: 'qty' }, ic(TERRAIN[t].res), TERRAIN[t].name + ' \u2192 ' + TERRAIN[t].res))),
+    h('div', { class: 'bundle', style: 'justify-content:flex-start' }, Object.keys(rules.terrain).filter((t) => rules.terrain[t].res).map((t) =>
+      h('span', { class: 'qty' }, ic(rules.terrain[t].res), rules.terrain[t].name + ' \u2192 ' + rules.terrain[t].res))),
     h('p', { class: 'muted small-text', text: 'The bar under each number shows how often it is rolled. The sandbar gives nothing.' }),
     h('h3', { text: 'Building rules' }),
     h('ul', null,
-      li('Walkways must touch your own walkway, hut or keep.'),
-      li('A hut needs one of your walkways, and no building on any neighbouring corner.'),
-      li('You have 16 walkways, 5 huts and 4 keeps. Raising a keep gives the hut piece back.')),
+      li(`${capitalize(rules.terms.walkways)} must touch your own ${rules.terms.walkway}, ${rules.terms.hut} or ${rules.terms.keep}.`),
+      li(`A ${rules.terms.hut} needs one of your ${rules.terms.walkways}, and no building on any neighbouring corner.`),
+      li(`You have 16 ${rules.terms.walkways}, 5 ${rules.terms.huts} and 4 ${rules.terms.keeps}. Raising a ${rules.terms.keep} gives the ${rules.terms.hut} piece back.`)),
     h('h3', { text: 'The fog (rolling a 7)' }),
     h('ul', null,
-      li('No tile pays out. Anyone holding more than 8 cards discards down to 8 (each keep stores 1 more).'),
+      li(`No tile pays out. Anyone holding more than 8 cards discards down to 8 (each ${rules.terms.keep} stores 1 more).`),
       li('The roller moves the fog to any tile. That tile pays nothing while the fog sits on it.'),
       li('The roller then raids one player with a building on that tile and takes a random card.')),
     h('h3', { text: 'Fair winds' }),
@@ -2003,11 +2125,11 @@ function modalRules() {
     h('p', { text: 'Anyone can swap 4 of one resource for 1 of another. Build on a market corner for 3 for 1, or 2 for 1 for the resource on its sign.' }),
     h('h3', { text: 'Titles (2 renown each, and they can be taken from you)' }),
     h('ul', null,
-      li(h('b', { text: 'Wayfinder: ' }), 'the longest unbroken chain of walkways, at least 5 long. An opponent building on a corner cuts the chain.'),
+      li(h('b', { text: 'Wayfinder: ' }), `the longest unbroken chain of ${rules.terms.walkways}, at least 5 long. An opponent building on a corner cuts the chain.`),
       li(h('b', { text: 'Fogwarden: ' }), 'the most scouts sent out, at least 3.')),
-    h('h3', { text: 'Lore cards' }),
+    h('h3', { text: `${capitalize(rules.terms.lore)} cards` }),
     h('ul', null, Object.keys(LORE).map((t) => li(h('b', { text: LORE[t].name + ': ' }), LORE[t].text))),
-    h('p', { class: 'muted small-text', text: 'You cannot play a lore card on the turn you buy it.' })));
+    h('p', { class: 'muted small-text', text: `You cannot play a ${rules.terms.lore} card on the turn you buy it.` })));
 }
 
 function modalLog(g) {
@@ -2082,7 +2204,7 @@ function modalOver(g) {
   return sheet(g.winner === g.you ? 'You win!' : winner.name + ' wins!', 'star', [
     h('p', { text: winner.name + ' reached ' + winner.renown + ' renown after ' + g.turn.number + ' turns.' }),
     h('table', { class: 'scores' },
-      h('tr', null, ['Player', 'Huts', 'Keeps', 'Titles', 'Secret', 'Total'].map((t) => h('th', { text: t }))),
+      h('tr', null, ['Player', capitalize(rules.terms.huts), capitalize(rules.terms.keeps), 'Titles', 'Secret', 'Total'].map((t) => h('th', { text: t }))),
       order.map((i) => {
         const p = g.players[i];
         const titles = (g.titles.wayfinder === i ? 1 : 0) + (g.titles.fogwarden === i ? 1 : 0);
@@ -2109,8 +2231,8 @@ function modalPlayer(g, i) {
   return sheet(p.name + (mine ? ' (you)' : ''), 'star', [
     h('table', { class: 'scores' },
       h('tr', null, ['Renown from', 'Count', 'Renown'].map((t) => h('th', { text: t }))),
-      row('Huts', huts, huts),
-      row('Keeps', keeps, keeps * 2),
+      row(capitalize(rules.terms.huts), huts, huts),
+      row(capitalize(rules.terms.keeps), keeps, keeps * 2),
       g.titles.wayfinder === i && row('Wayfinder title', '', 2),
       g.titles.fogwarden === i && row('Fogwarden title', '', 2),
       heir > 0 && row('Heirloom cards (secret)', heir, heir),
@@ -2118,11 +2240,11 @@ function modalPlayer(g, i) {
     !mine && h('p', { class: 'muted small-text', text: 'Secret heirloom cards could add more.' }),
     h('div', { class: 'bundle', style: 'justify-content:flex-start' },
       h('span', { class: 'qty' }, ic('cards'), p.cards + ' cards'),
-      h('span', { class: 'qty' }, ic('lore'), p.loreCount + ' lore'),
+      h('span', { class: 'qty' }, ic('lore'), p.loreCount + ' ' + rules.terms.lore + (p.loreCount === 1 ? ' card' : ' cards')),
       h('span', { class: 'qty' }, ic('scout'), p.scouts + ' scouts (3 for Fogwarden)'),
       h('span', { class: 'qty' }, ic('chain'), 'chain of ' + p.chain + ' (5 for Wayfinder)')),
     nudgeTargets(g).includes(i) && h('button', { class: 'btn', text: 'Nudge ' + p.name + ' (buzzes their phone)', onclick: () => { closeModal(); nudge([i]); } }),
-    h('p', { class: 'muted small-text', text: 'Pieces left: ' + p.pieces.walkway + ' walkways, ' + p.pieces.hut + ' huts, ' + p.pieces.keep + ' keeps. Keeps ' + p.cap + ' cards safe when the fog rolls in.' }),
+    h('p', { class: 'muted small-text', text: 'Pieces left: ' + p.pieces.walkway + ` ${rules.terms.walkways}, ` + p.pieces.hut + ` ${rules.terms.huts}, ` + p.pieces.keep + ` ${rules.terms.keeps}. Your storehouse protects ` + p.cap + ' cards when the fog rolls in.' }),
   ]);
 }
 

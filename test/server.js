@@ -110,6 +110,22 @@ async function main() {
   ok(page.ok && /Tidewrights/.test(await page.text()), 'the page is served with a table code in the address');
   ok(/default-src 'self'/.test(page.headers.get('content-security-policy') || ''), 'the page carries a content security policy');
   ok((await fetch(BASE + '/..%2fserver.js')).status !== 200, 'files outside the public folder are not served');
+  ok((await fetch(BASE + '/dice3d.js')).ok, 'the 3D dice script is served');
+  for (const name of fs.readdirSync(path.join(ROOT, 'public', 'vendor')).filter((f) => f.endsWith('.min.js'))) {
+    const size = fs.statSync(path.join(ROOT, 'public', 'vendor', name)).size;
+    const lib = await new Promise((resolve, reject) => {
+      http.get(BASE + '/vendor/' + name, { headers: { 'Accept-Encoding': 'gzip' } }, (res) => {
+        let n = 0;
+        res.on('data', (d) => { n += d.length; });
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, bytes: n }));
+      }).on('error', reject);
+    });
+    ok(lib.status === 200 && /javascript/.test(lib.headers['content-type']), name + ' is served as a script');
+    ok(lib.headers['content-encoding'] === 'gzip' && lib.bytes < size / 2, name + ' goes out compressed');
+    ok(/immutable/.test(lib.headers['cache-control']), name + ' may be kept by the browser');
+    const plain = await fetch(BASE + '/vendor/' + name, { headers: { 'Accept-Encoding': 'identity' } });
+    ok(plain.ok && (await plain.arrayBuffer()).byteLength === size, name + ' is also served uncompressed');
+  }
 
   // ---- tables and codes
   r = await api({ type: 'create', token: A });
@@ -131,6 +147,11 @@ async function main() {
   ok((await api({ type: 'join', token: B, t: code, name: 'Ben' })).ok, 'Ben joins');
   await a.wait((s) => s.state.seats.length === 2 && s.state.seats.every((x) => x.connected), 'both are seated and connected');
   ok(a.state.you === 's1' && a.state.hostId === 's1' && b.state.you === 's2', 'each stream knows its own seat; the first is host');
+  ok(a.state.options.mode === 'tidewrights', 'new tables use Tidewrights');
+  const classic = { type: 'options', t: code, options: { mode: 'classic' } };
+  ok(!(await api({ ...classic, token: B })).ok, 'only the host can pick the mode');
+  ok((await api({ ...classic, token: A })).ok, 'the host selects Classic');
+  await b.wait((s) => s.state.options.mode === 'classic', 'everyone sees the mode change');
   ok((await api({ type: 'join', token: C, t: other, name: 'Cy' })).ok, 'the other table is separate');
   await sleep(100);
   ok(a.state.seats.length === 2, 'joining another table does not touch this one');
@@ -160,6 +181,8 @@ async function main() {
   ok((await api({ type: 'start', token: A, t: code })).ok, 'the host starts the game');
   await a.wait((s) => s.state.game && s.state.board, 'the game and the board arrive');
   const gameId = a.state.game.id;
+  ok(a.state.game.options.mode === 'classic' && a.state.game.costs.keep.ore === 3, 'the game uses Classic costs');
+  ok(!(await api({ type: 'options', t: code, token: A, options: { mode: 'tidewrights' } })).ok, 'mode is locked during play');
   const copy = await a.wait((s) => { const k = s.last('backup'); return k && k.rev >= s.state.rev - 1 ? k : null; }, 'players are sent a sealed copy');
   ok(typeof copy.blob === 'string' && copy.blob.length > 500 && !/Ann|Ben|token/.test(copy.blob), 'the copy is not readable');
   const watcher = stream(code, C);
@@ -188,6 +211,7 @@ async function main() {
   let a2 = stream(code, A, finalCopy.rev);
   await a2.wait((s) => s.state && s.state.game, 'after a restart the game is back from the save file');
   ok(a2.state.game.id === gameId && a2.state.you === 's1', 'same game, same seat');
+  ok(a2.state.game.options.mode === 'classic', 'mode survives a restart');
   ok(!a2.last('stale') && !a2.last('gone'), 'no copy is asked for when the disk has it');
   a2.close();
   await stop();
@@ -210,6 +234,7 @@ async function main() {
   a2 = stream(code, A, finalCopy.rev);
   await a2.wait((s) => s.state && s.state.game, 'the restored game is served');
   ok(a2.state.game.id === gameId && a2.state.you === 's1' && a2.state.rev === finalCopy.rev, 'same game, same seat, same version');
+  ok(a2.state.game.options.mode === 'classic' && a2.state.game.costs.hut.wool === 1, 'restored games keep their mode and prices');
   ok(a2.state.game.players.find((p) => p.id === 's2').bot === true, 'including the very last change');
   const b3 = stream(code, NEW);
   await b3.wait((s) => s.state && s.state.you === 's2', 'the other player is still seated too');

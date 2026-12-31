@@ -3,9 +3,7 @@
 // Flat-top hexes on axial coordinates (q, r). Corners live on an integer
 // lattice so shared vertices and edges are matched exactly, with no float fuzz.
 
-const RES = ['timber', 'stone', 'reed', 'fish', 'pearl'];
-const TERRAIN_RES = { grove: 'timber', quarry: 'stone', marsh: 'reed', shoal: 'fish', reef: 'pearl', sandbar: null };
-const RES_TERRAIN = { timber: 'grove', stone: 'quarry', reed: 'marsh', fish: 'shoal', pearl: 'reef' };
+const modes = require('../public/modes');
 
 const S = 60; // hex size in board units (centre to corner)
 const SQ3 = Math.sqrt(3);
@@ -114,7 +112,8 @@ function apportion(total, weights) {
 
 const NUMBER_CYCLE = [6, 8, 5, 9, 4, 10, 3, 11, 5, 9, 6, 8, 4, 10, 3, 11, 2, 12];
 
-function generateBoard(tileCount, rng = Math.random) {
+function generateBoard(tileCount, rng = Math.random, mode) {
+  const { resources, weights, terrainByResource } = modes.get(mode);
   const cells = growLand(tileCount, rng);
   const hexes = cells.map((c, id) => ({ id, q: c.q, r: c.r }));
   const byKey = new Map(hexes.map((h) => [key(h.q, h.r), h.id]));
@@ -164,9 +163,9 @@ function generateBoard(tileCount, rng = Math.random) {
   // ---- terrain ------------------------------------------------------------
   const n = hexes.length;
   const barren = n >= 27 ? 2 : 1;
-  const split = apportion(n - barren, { timber: 4, reed: 4, fish: 4, stone: 3, pearl: 3 });
+  const split = apportion(n - barren, weights);
   const pool = [];
-  for (const res of RES) for (let i = 0; i < split[res]; i++) pool.push(RES_TERRAIN[res]);
+  for (const res of resources) for (let i = 0; i < split[res]; i++) pool.push(terrainByResource[res]);
   for (let i = 0; i < barren; i++) pool.push('sandbar');
   // Try a handful of shuffles and keep the one with the fewest same-terrain neighbours.
   let bestT = null, bestTScore = Infinity;
@@ -225,7 +224,7 @@ function generateBoard(tileCount, rng = Math.random) {
   }
   const L = loop.length;
   const K = Math.max(5, Math.min(12, Math.round(n * 0.42), Math.floor(L / 3)));
-  const types = shuffle(RES.concat(Array(Math.max(0, K - 5)).fill('any')).slice(0, K), rng);
+  const types = shuffle(resources.concat(Array(Math.max(0, K - 5)).fill('any')).slice(0, K), rng);
   const offset = Math.floor(rng() * L);
   const markets = [];
   for (let i = 0; i < K; i++) {
@@ -243,4 +242,4 @@ function generateBoard(tileCount, rng = Math.random) {
   return { board: { size: S, hexes, vertices, edges, markets }, fog };
 }
 
-module.exports = { RES, TERRAIN_RES, RES_TERRAIN, generateBoard, shuffle };
+module.exports = { generateBoard, shuffle };

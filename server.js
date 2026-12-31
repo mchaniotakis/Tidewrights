@@ -52,7 +52,7 @@ const KEEP_AWAKE = /^(1|true|yes|on|always)$/i.test(process.env.TIDEWRIGHTS_KEEP
 const KEEP_AWAKE_EVERY = Number(process.env.TIDEWRIGHTS_KEEP_AWAKE_EVERY) || 10 * MINUTE;
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
+  '.txt': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
 };
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -602,16 +602,36 @@ function tooFast(ip) {
   return ++h.n > 400; // per 10 seconds; a whole table behind one address stays far below this
 }
 
+const VENDOR = path.join(PUBLIC, 'vendor');
+const packed = new Map(); // vendor file -> its gzipped bytes
+
 function serveStatic(req, res, pathname) {
   let rel;
   try { rel = decodeURIComponent(pathname); } catch (e) { res.writeHead(400); return res.end(); }
   if (rel === '/') rel = '/index.html';
   const file = path.normalize(path.join(PUBLIC, rel));
   if (!file.startsWith(PUBLIC + path.sep)) { res.writeHead(403); return res.end(); }
+  // The libraries in /vendor are large and carry their version in their name:
+  // they go out compressed, and a browser may keep them for good.
+  const vendor = file.startsWith(VENDOR + path.sep);
+  const zip = vendor && /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''));
+  const send = (data, zipped) => {
+    res.writeHead(200, {
+      'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
+      'Cache-Control': vendor ? 'public, max-age=31536000, immutable' : 'no-cache',
+      ...(vendor ? { Vary: 'Accept-Encoding' } : null), ...(zipped ? { 'Content-Encoding': 'gzip' } : null), ...SECURITY_HEADERS,
+    });
+    res.end(req.method === 'HEAD' ? undefined : data);
+  };
+  if (zip && packed.has(file)) return send(packed.get(file), true);
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ...SECURITY_HEADERS });
-    res.end(req.method === 'HEAD' ? undefined : data);
+    if (!zip) return send(data, false);
+    zlib.gzip(data, { level: 9 }, (failed, small) => {
+      if (failed) return send(data, false);
+      packed.set(file, small);
+      send(small, true);
+    });
   });
 }
 

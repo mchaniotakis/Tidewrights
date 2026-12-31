@@ -3,14 +3,10 @@
 // The server owns one `state` object and feeds player actions through
 // applyAction(); viewFor() produces what a given player is allowed to see.
 
-const { RES, TERRAIN_RES, generateBoard, shuffle } = require('./board');
+const { generateBoard, shuffle } = require('./board');
+const modes = require('../public/modes');
+const rulesFor = (state) => modes.get(state.options.mode);
 
-const COSTS = {
-  walkway: { timber: 1, reed: 1 },
-  hut: { timber: 1, reed: 1, fish: 2 },
-  keep: { stone: 2, pearl: 2, fish: 1 },
-  lore: { pearl: 1, stone: 1, reed: 1 },
-};
 const PIECES = { walkway: 16, hut: 5, keep: 4 };
 const STOREHOUSE = 8; // cards that survive a fog roll (+1 per keep)
 const WAYFINDER_MIN = 5;
@@ -22,14 +18,14 @@ class GameError extends Error {}
 const fail = (msg) => { throw new GameError(msg); };
 
 const isInt = (x) => Number.isInteger(x);
-const emptyHand = () => ({ timber: 0, stone: 0, reed: 0, fish: 0, pearl: 0 });
-const handSize = (h) => RES.reduce((s, r) => s + h[r], 0);
+const emptyHand = (rules) => Object.fromEntries(rules.resources.map((r) => [r, 0]));
+const handSize = (h) => Object.values(h).reduce((s, count) => s + count, 0);
 const canAfford = (hand, cost) => Object.keys(cost).every((r) => hand[r] >= cost[r]);
 const pay = (hand, cost) => { for (const r of Object.keys(cost)) hand[r] -= cost[r]; };
-const isRes = (r) => RES.includes(r);
+const isRes = (state, r) => rulesFor(state).resources.includes(r);
 
 function fmtCards(cards) {
-  const parts = RES.filter((r) => cards[r] > 0).map((r) => cards[r] + ' ' + r);
+  const parts = Object.keys(cards).filter((r) => cards[r] > 0).map((r) => cards[r] + ' ' + r);
   return parts.length ? parts.join(', ') : 'nothing';
 }
 
@@ -57,7 +53,7 @@ function buildDeck(nPlayers, rng) {
 function normalizeOptions(o = {}) {
   const target = isInt(o.target) ? Math.max(6, Math.min(15, o.target)) : 10;
   const mapSize = ['small', 'auto', 'large'].includes(o.mapSize) ? o.mapSize : 'auto';
-  return { target, mapSize, fairWinds: o.fairWinds !== false, hints: o.hints === true };
+  return { mode: modes.get(o.mode).id, target, mapSize, fairWinds: o.fairWinds !== false };
 }
 
 function createGame(defs, options, rng = Math.random) {
@@ -67,14 +63,14 @@ function createGame(defs, options, rng = Math.random) {
   let tiles = TILES_BY_PLAYERS[n];
   if (opts.mapSize === 'small') tiles -= 3;
   if (opts.mapSize === 'large') tiles += 4;
-  const { board, fog } = generateBoard(tiles, rng);
+  const { board, fog } = generateBoard(tiles, rng, opts.mode);
   const order = shuffle(defs.map((_, i) => i), rng);
   const players = order.map((i) => ({
     id: defs[i].id,
     name: defs[i].name,
     color: defs[i].color,
     bot: !!defs[i].bot,
-    hand: emptyHand(),
+    hand: emptyHand(modes.get(opts.mode)),
     lore: [],
     scouts: 0,
     pieces: { ...PIECES },
@@ -103,7 +99,7 @@ function createGame(defs, options, rng = Math.random) {
     winner: null,
   };
   log(state, null, 'A new archipelago rises from the tide. ' + players.map((p) => p.name).join(', ') + ' set sail.');
-  log(state, queue[0], nm(state, queue[0]) + ' places the first hut.');
+  log(state, queue[0], nm(state, queue[0]) + ` places the first ${rulesFor(state).terms.hut}.`);
   return state;
 }
 
@@ -258,7 +254,7 @@ function updateWayfinder(state) {
   }
   if (next !== cur) {
     state.titles.wayfinder = next;
-    if (next !== null) log(state, next, nm(state, next) + ' becomes the Wayfinder (' + max + ' walkways in a row, +2 renown).');
+    if (next !== null) log(state, next, nm(state, next) + ' becomes the Wayfinder (' + max + ` ${rulesFor(state).terms.walkways} in a row, +2 renown).`);
     else log(state, null, 'Nobody holds the Wayfinder title any more.');
   }
 }
@@ -298,11 +294,11 @@ function requireTurn(state, pi, steps) {
   if (steps && !steps.includes(state.turn.step)) fail('You cannot do that right now.');
 }
 
-function sanitizeCards(obj) {
-  const out = emptyHand();
+function sanitizeCards(state, obj) {
+  const out = emptyHand(rulesFor(state));
   if (!obj || typeof obj !== 'object') fail('Bad cards.');
   for (const k of Object.keys(obj)) {
-    if (!isRes(k)) fail('Unknown resource.');
+    if (!isRes(state, k)) fail('Unknown resource.');
     const n = obj[k];
     if (!isInt(n) || n < 0 || n > 99) fail('Bad card count.');
     out[k] = n;
@@ -318,8 +314,8 @@ function stealRandom(state, thief, victim, rng) {
     return;
   }
   let t = Math.floor(rng() * total);
-  let got = RES[0];
-  for (const r of RES) {
+  let got;
+  for (const r of rulesFor(state).resources) {
     if (t < hand[r]) { got = r; break; }
     t -= hand[r];
   }
@@ -338,11 +334,11 @@ function finishFog(state) {
 }
 
 function produce(state, sum) {
-  const gains = state.players.map(() => emptyHand());
+  const gains = state.players.map(() => emptyHand(rulesFor(state)));
   let any = false;
   for (const h of state.board.hexes) {
     if (h.number !== sum || h.id === state.fog) continue;
-    const res = TERRAIN_RES[h.terrain];
+    const res = rulesFor(state).terrain[h.terrain].res;
     if (!res) continue;
     for (const v of h.verts) {
       const b = state.buildings[v];
@@ -359,7 +355,7 @@ function produce(state, sum) {
   const parts = [];
   gains.forEach((g, i) => {
     if (!handSize(g)) return;
-    for (const r of RES) state.players[i].hand[r] += g[r];
+    for (const r of rulesFor(state).resources) state.players[i].hand[r] += g[r];
     parts.push(nm(state, i) + ' +' + fmtCards(g));
   });
   log(state, null, parts.join(' · '));
@@ -369,33 +365,35 @@ function produce(state, sum) {
 
 const ACTIONS = {
   placeHut(state, pi, a) {
+    const { terms } = rulesFor(state);
     if (state.phase !== 'setup') fail('Setup is over.');
     if (currentPlayer(state) !== pi) fail('It is not your turn.');
-    if (state.setup.step !== 'hut') fail('Place your walkway first.');
-    if (!isInt(a.v) || !canPlaceHut(state, pi, a.v, true)) fail('You cannot place a hut there.');
+    if (state.setup.step !== 'hut') fail(`Place your ${terms.walkway} first.`);
+    if (!isInt(a.v) || !canPlaceHut(state, pi, a.v, true)) fail(`You cannot place a ${terms.hut} there.`);
     const p = state.players[pi];
     state.buildings[a.v] = { owner: pi, kind: 'hut' };
     p.pieces.hut--;
     const second = state.setup.pos >= state.players.length;
     if (second) {
-      const got = emptyHand();
+      const got = emptyHand(rulesFor(state));
       for (const h of state.board.vertices[a.v].hexes) {
-        const res = TERRAIN_RES[state.board.hexes[h].terrain];
+        const res = rulesFor(state).terrain[state.board.hexes[h].terrain].res;
         if (res) { got[res]++; p.hand[res]++; }
       }
-      log(state, pi, nm(state, pi) + ' places a second hut and gathers ' + fmtCards(got) + '.');
+      log(state, pi, nm(state, pi) + ` places a second ${terms.hut} and gathers ` + fmtCards(got) + '.');
     } else {
-      log(state, pi, nm(state, pi) + ' places a hut.');
+      log(state, pi, nm(state, pi) + ` places a ${terms.hut}.`);
     }
     state.setup.lastHut = a.v;
     state.setup.step = 'walkway';
   },
 
   placeWalkway(state, pi, a) {
+    const { terms } = rulesFor(state);
     if (state.phase !== 'setup') fail('Setup is over.');
     if (currentPlayer(state) !== pi) fail('It is not your turn.');
-    if (state.setup.step !== 'walkway') fail('Place your hut first.');
-    if (!isInt(a.e) || !setupWalkways(state).includes(a.e)) fail('The walkway must touch the hut you just placed.');
+    if (state.setup.step !== 'walkway') fail(`Place your ${terms.hut} first.`);
+    if (!isInt(a.e) || !setupWalkways(state).includes(a.e)) fail(`Your ${terms.walkway} must touch the ${terms.hut} you just placed.`);
     state.walkways[a.e] = pi;
     state.players[pi].pieces.walkway--;
     state.setup.pos++;
@@ -447,7 +445,7 @@ const ACTIONS = {
     if (state.phase !== 'play' || state.turn.step !== 'discard') fail('Nobody needs to discard right now.');
     const need = state.turn.discards[pi];
     if (!need) fail('You do not need to discard.');
-    const cards = sanitizeCards(a.cards);
+    const cards = sanitizeCards(state, a.cards);
     if (handSize(cards) !== need) fail('You must discard exactly ' + need + ' cards.');
     const hand = state.players[pi].hand;
     if (!canAfford(hand, cards)) fail('You do not have those cards.');
@@ -487,68 +485,71 @@ const ACTIONS = {
 
   boon(state, pi, a) {
     requireTurn(state, pi, ['boon']);
-    if (!isRes(a.res)) fail('Pick a resource.');
+    if (!isRes(state, a.res)) fail('Pick a resource.');
     state.players[pi].hand[a.res]++;
     state.turn.step = 'main';
     log(state, pi, nm(state, pi) + ' takes 1 ' + a.res + ' on the fair winds.');
   },
 
   build(state, pi, a) {
+    const { costs, terms } = rulesFor(state);
     requireTurn(state, pi, ['main']);
     const p = state.players[pi];
     if (a.kind === 'walkway') {
-      if (p.pieces.walkway <= 0) fail('You have no walkways left.');
-      if (!isInt(a.e) || !canPlaceWalkway(state, pi, a.e)) fail('A walkway must connect to your own network.');
+      if (p.pieces.walkway <= 0) fail(`You have no ${terms.walkways} left.`);
+      if (!isInt(a.e) || !canPlaceWalkway(state, pi, a.e)) fail(`A ${terms.walkway} must connect to your own network.`);
       if (state.turn.free > 0) state.turn.free--;
       else {
-        if (!canAfford(p.hand, COSTS.walkway)) fail('You cannot afford a walkway.');
-        pay(p.hand, COSTS.walkway);
+        if (!canAfford(p.hand, costs.walkway)) fail(`You cannot afford a ${terms.walkway}.`);
+        pay(p.hand, costs.walkway);
       }
       state.walkways[a.e] = pi;
       p.pieces.walkway--;
-      log(state, pi, nm(state, pi) + ' builds a walkway.');
+      log(state, pi, nm(state, pi) + ` builds a ${terms.walkway}.`);
       updateWayfinder(state);
     } else if (a.kind === 'hut') {
-      if (p.pieces.hut <= 0) fail('You have no huts left. Upgrade one into a keep first.');
-      if (!isInt(a.v) || !canPlaceHut(state, pi, a.v, false)) fail('A hut needs your walkway and a free corner on each side.');
-      if (!canAfford(p.hand, COSTS.hut)) fail('You cannot afford a hut.');
-      pay(p.hand, COSTS.hut);
+      if (p.pieces.hut <= 0) fail(`You have no ${terms.huts} left. Upgrade one into a ${terms.keep} first.`);
+      if (!isInt(a.v) || !canPlaceHut(state, pi, a.v, false)) fail(`A ${terms.hut} needs your ${terms.walkway} and a free corner on each side.`);
+      if (!canAfford(p.hand, costs.hut)) fail(`You cannot afford a ${terms.hut}.`);
+      pay(p.hand, costs.hut);
       state.buildings[a.v] = { owner: pi, kind: 'hut' };
       p.pieces.hut--;
-      log(state, pi, nm(state, pi) + ' builds a hut.');
+      log(state, pi, nm(state, pi) + ` builds a ${terms.hut}.`);
       updateWayfinder(state); // a new hut can cut somebody's chain
     } else if (a.kind === 'keep') {
       const b = state.buildings[a.v];
-      if (!isInt(a.v) || !b || b.owner !== pi || b.kind !== 'hut') fail('Only your own huts can become keeps.');
-      if (p.pieces.keep <= 0) fail('You have no keeps left.');
-      if (!canAfford(p.hand, COSTS.keep)) fail('You cannot afford a keep.');
-      pay(p.hand, COSTS.keep);
+      if (!isInt(a.v) || !b || b.owner !== pi || b.kind !== 'hut') fail(`Only your own ${terms.huts} can become ${terms.keeps}.`);
+      if (p.pieces.keep <= 0) fail(`You have no ${terms.keeps} left.`);
+      if (!canAfford(p.hand, costs.keep)) fail(`You cannot afford a ${terms.keep}.`);
+      pay(p.hand, costs.keep);
       b.kind = 'keep';
       p.pieces.keep--;
       p.pieces.hut++;
-      log(state, pi, nm(state, pi) + ' raises a keep.');
+      log(state, pi, nm(state, pi) + ` raises a ${terms.keep}.`);
     } else {
       fail('Unknown building.');
     }
   },
 
   buyLore(state, pi) {
+    const { costs, terms } = rulesFor(state);
     requireTurn(state, pi, ['main']);
     const p = state.players[pi];
-    if (!state.deck.length) fail('The lore deck is empty.');
-    if (!canAfford(p.hand, COSTS.lore)) fail('You cannot afford a lore card.');
-    pay(p.hand, COSTS.lore);
+    if (!state.deck.length) fail(`The ${terms.lore} deck is empty.`);
+    if (!canAfford(p.hand, costs.lore)) fail(`You cannot afford a ${terms.lore} card.`);
+    pay(p.hand, costs.lore);
     const type = state.deck.pop();
     p.lore.push({ type, turn: state.turn.number });
-    log(state, pi, nm(state, pi) + ' buys a lore card.', { [pi]: 'You buy a lore card: ' + type + '.' });
+    log(state, pi, nm(state, pi) + ` buys a ${terms.lore} card.`, { [pi]: `You buy a ${terms.lore} card: ` + type + '.' });
   },
 
   playLore(state, pi, a) {
+    const { terms } = rulesFor(state);
     requireTurn(state, pi, ['roll', 'main']);
     const t = state.turn;
     const p = state.players[pi];
     if (!LORE_TYPES.includes(a.card) || a.card === 'heirloom') fail('That card cannot be played.');
-    if (t.lorePlayed) fail('You can play only one lore card per turn.');
+    if (t.lorePlayed) fail(`You can play only one ${terms.lore} card per turn.`);
     if (t.step === 'roll' && a.card !== 'scout') fail('Roll the dice first. Only a scout can go out before the roll.');
     const idx = p.lore.findIndex((c) => c.type === a.card && c.turn < t.number);
     if (idx < 0) fail(p.lore.some((c) => c.type === a.card) ? 'You cannot play a card on the turn you bought it.' : 'You do not have that card.');
@@ -562,20 +563,20 @@ const ACTIONS = {
       t.resume = t.step;
       t.step = 'fog';
     } else if (a.card === 'bounty') {
-      if (!Array.isArray(a.res) || a.res.length !== 2 || !a.res.every(isRes)) fail('Pick two resources.');
+      if (!Array.isArray(a.res) || a.res.length !== 2 || !a.res.every((r) => isRes(state, r))) fail('Pick two resources.');
       p.lore.splice(idx, 1);
       t.lorePlayed = true;
       for (const r of a.res) p.hand[r]++;
       log(state, pi, nm(state, pi) + ' plays Bounty and takes ' + a.res.join(' and ') + '.');
     } else if (a.card === 'surveyor') {
       const free = Math.min(2, p.pieces.walkway);
-      if (free <= 0 || !legalWalkways(state, pi).length) fail('You have nowhere to build a walkway.');
+      if (free <= 0 || !legalWalkways(state, pi).length) fail(`You have nowhere to build a ${terms.walkway}.`);
       p.lore.splice(idx, 1);
       t.lorePlayed = true;
       t.free = free;
-      log(state, pi, nm(state, pi) + ' plays Surveyor and may build ' + free + ' free walkway' + (free > 1 ? 's' : '') + '.');
+      log(state, pi, nm(state, pi) + ' plays Surveyor and may build ' + free + ' free ' + (free > 1 ? terms.walkways : terms.walkway) + '.');
     } else if (a.card === 'toll') {
-      if (!isRes(a.res)) fail('Pick a resource.');
+      if (!isRes(state, a.res)) fail('Pick a resource.');
       p.lore.splice(idx, 1);
       t.lorePlayed = true;
       let total = 0;
@@ -592,7 +593,7 @@ const ACTIONS = {
 
   bankTrade(state, pi, a) {
     requireTurn(state, pi, ['main']);
-    if (!isRes(a.give) || !isRes(a.want) || a.give === a.want) fail('Pick two different resources.');
+    if (!isRes(state, a.give) || !isRes(state, a.want) || a.give === a.want) fail('Pick two different resources.');
     const p = state.players[pi];
     const rate = bankRate(state, pi, a.give);
     if (p.hand[a.give] < rate) fail('You need ' + rate + ' ' + a.give + ' for that trade.');
@@ -603,10 +604,10 @@ const ACTIONS = {
 
   offerTrade(state, pi, a) {
     requireTurn(state, pi, ['main']);
-    const give = sanitizeCards(a.give);
-    const want = sanitizeCards(a.want);
+    const give = sanitizeCards(state, a.give);
+    const want = sanitizeCards(state, a.want);
     if (!handSize(give) || !handSize(want)) fail('A trade needs something on both sides.');
-    if (RES.some((r) => give[r] && want[r])) fail('You cannot ask for a resource you are also giving.');
+    if (rulesFor(state).resources.some((r) => give[r] && want[r])) fail('You cannot ask for a resource you are also giving.');
     if (!canAfford(state.players[pi].hand, give)) fail('You do not have those cards.');
     state.trade = { id: ++state.tradeSeq, from: pi, give, want, responses: {}, counters: {} };
     log(state, pi, nm(state, pi) + ' offers ' + fmtCards(give) + ' for ' + fmtCards(want) + '.');
@@ -639,10 +640,10 @@ const ACTIONS = {
     if (state.phase !== 'play' || !tr) fail('That offer is gone.');
     if (a.id !== undefined && a.id !== tr.id) fail('That offer is gone.');
     if (pi === tr.from) fail('You cannot counter your own offer.');
-    const give = sanitizeCards(a.give);
-    const want = sanitizeCards(a.want);
+    const give = sanitizeCards(state, a.give);
+    const want = sanitizeCards(state, a.want);
     if (!handSize(give) || !handSize(want)) fail('A trade needs something on both sides.');
-    if (RES.some((r) => give[r] && want[r])) fail('You cannot ask for a resource you are also giving.');
+    if (rulesFor(state).resources.some((r) => give[r] && want[r])) fail('You cannot ask for a resource you are also giving.');
     if (!canAfford(state.players[pi].hand, give)) fail('You do not have those cards.');
     if (!tr.counters) tr.counters = {};
     tr.responses[pi] = 'counter';
@@ -660,7 +661,7 @@ const ACTIONS = {
     const them = state.players[a.with];
     if (!canAfford(me.hand, c.want)) fail('You do not have the cards they are asking for.');
     if (!canAfford(them.hand, c.give)) fail(them.name + ' no longer has those cards.');
-    for (const r of RES) {
+    for (const r of rulesFor(state).resources) {
       me.hand[r] += c.give[r] - c.want[r];
       them.hand[r] += c.want[r] - c.give[r];
     }
@@ -678,7 +679,7 @@ const ACTIONS = {
     const them = state.players[a.with];
     if (!canAfford(me.hand, tr.give)) fail('You no longer have those cards.');
     if (!canAfford(them.hand, tr.want)) fail(them.name + ' no longer has those cards.');
-    for (const r of RES) {
+    for (const r of rulesFor(state).resources) {
       me.hand[r] += tr.want[r] - tr.give[r];
       them.hand[r] += tr.give[r] - tr.want[r];
     }
@@ -714,7 +715,7 @@ function applyAction(state, pi, action, rng = Math.random) {
 function viewFor(state, pi) {
   const over = state.phase === 'over';
   const rates = {};
-  if (pi >= 0) for (const r of RES) rates[r] = bankRate(state, pi, r);
+  if (pi >= 0) for (const r of rulesFor(state).resources) rates[r] = bankRate(state, pi, r);
   return {
     id: state.id,
     phase: state.phase,
@@ -755,12 +756,12 @@ function viewFor(state, pi) {
     winner: state.winner,
     hints: hints(state, pi),
     rates,
-    costs: COSTS,
+    costs: rulesFor(state).costs,
   };
 }
 
 module.exports = {
-  RES, COSTS, PIECES, LORE_TYPES, GameError,
+  rulesFor, PIECES, LORE_TYPES, GameError,
   createGame, applyAction, viewFor, normalizeOptions,
   currentPlayer, actors, score, hints, handSize, canAfford, bankRate, storehouseCap,
   canPlaceHut, canPlaceWalkway, legalHuts, legalWalkways, setupWalkways, ownHuts, longestChain,

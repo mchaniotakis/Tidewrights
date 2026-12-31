@@ -7,7 +7,7 @@
 
 const E = require('../game/engine');
 const bot = require('../game/bot');
-const { RES } = require('../game/board');
+const check = require('node:assert/strict');
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -31,7 +31,7 @@ function checkInvariants(state) {
   }
   for (const e of Object.keys(state.walkways)) pieces[state.walkways[e]].walkway++;
   state.players.forEach((p, i) => {
-    for (const r of RES) assert(Number.isInteger(p.hand[r]) && p.hand[r] >= 0, 'bad hand for ' + p.name + ': ' + JSON.stringify(p.hand));
+    for (const r of E.rulesFor(state).resources) assert(Number.isInteger(p.hand[r]) && p.hand[r] >= 0, 'bad hand for ' + p.name + ': ' + JSON.stringify(p.hand));
     for (const k of ['walkway', 'hut', 'keep']) {
       assert(p.pieces[k] >= 0, 'negative pieces');
       assert(p.pieces[k] + pieces[i][k] === E.PIECES[k], 'piece count drifted for ' + k);
@@ -68,10 +68,10 @@ function playGame(seed, nPlayers, options) {
 
 // Throw malformed and out-of-turn actions at a live game: every one must be
 // refused with a GameError and leave the state untouched.
-function fuzz(seed) {
+function fuzz(seed, mode) {
   const rng = mulberry32(seed);
   const defs = [0, 1, 2].map((i) => ({ id: 's' + i, name: 'P' + i, color: 'c' + i, bot: true }));
-  const state = E.createGame(defs, {}, rng);
+  const state = E.createGame(defs, { mode }, rng);
   const junk = [undefined, null, -1, 1.5, 9999, 'x', {}, [], { timber: -1 }, { timber: 1e9 }, { gold: 1 }, '__proto__', NaN];
   const types = ['placeHut', 'placeWalkway', 'roll', 'discard', 'moveFog', 'raid', 'boon', 'build', 'buyLore', 'playLore',
     'bankTrade', 'offerTrade', 'respondTrade', 'counterTrade', 'acceptCounter', 'confirmTrade', 'cancelTrade', 'endTurn', 'constructor', 'toString', '', 42];
@@ -136,6 +136,69 @@ function tradeScenario() {
   checkInvariants(s);
   console.log('Trade scenario: offers, answers and counter-offers behave.');
 }
+// Buy each piece first one card short, then with exactly its printed price.
+function checkMode(mode, resources, costs) {
+  const s = E.createGame([{ name: 'A' }, { name: 'B' }], { mode }, mulberry32(123));
+  const p = s.players[0];
+  const empty = { ...p.hand };
+  check.deepEqual(Object.keys(empty), resources);
+  check.deepEqual(E.viewFor(s, 0).costs, costs);
+  check.deepEqual(Object.keys(E.viewFor(s, 0).rates), resources);
+  check.deepEqual(new Set(s.board.markets.map((m) => m.type).filter((r) => r !== 'any')), new Set(resources));
+  check.deepEqual(new Set(s.board.hexes.map((h) => E.rulesFor(s).terrain[h.terrain].res)), new Set([...resources, null]));
+  if (mode === 'tidewrights') delete s.options.mode; // a game saved before modes existed
+
+  // Start with one building and its first edge, then extend to a free corner.
+  s.phase = 'play';
+  s.turn = { player: 0, number: 1, step: 'main', free: 0 };
+  const edge = s.board.edges[0];
+  s.buildings[edge.a] = { owner: 0, kind: 'hut' };
+  s.walkways[edge.id] = 0;
+  p.pieces.hut--;
+  p.pieces.walkway--;
+  const next = s.board.vertices[edge.b].edges.find((id) => id !== edge.id);
+  function buy(kind, action) {
+    for (const r of Object.keys(costs[kind])) {
+      p.hand = { ...empty, ...costs[kind] };
+      p.hand[r]--;
+      const before = JSON.stringify(s);
+      check.throws(() => E.applyAction(s, 0, action), /cannot afford/);
+      check.equal(JSON.stringify(s), before);
+    }
+    p.hand = { ...empty, ...costs[kind] };
+    E.applyAction(s, 0, action);
+    check.deepEqual(p.hand, empty);
+  }
+  buy('walkway', { type: 'build', kind: 'walkway', e: next });
+  const v = E.legalHuts(s, 0, false)[0];
+  buy('hut', { type: 'build', kind: 'hut', v });
+  buy('keep', { type: 'build', kind: 'keep', v });
+  check.equal(s.buildings[v].kind, 'keep');
+  check.equal(p.pieces.hut, E.PIECES.hut - 1);
+  buy('lore', { type: 'buyLore' });
+  check.equal(p.lore.length, 1);
+  const [give, want] = resources;
+  const foreign = mode === 'classic' ? 'timber' : 'brick';
+  p.hand[give] = 4;
+  s.players[1].hand[want] = 1;
+  check.throws(() => E.applyAction(s, 0, { type: 'bankTrade', give, want: foreign }), E.GameError);
+  check.throws(() => E.applyAction(s, 0, { type: 'offerTrade', give: { [give]: 1 }, want: { [foreign]: 1 } }), E.GameError);
+  E.applyAction(s, 0, { type: 'offerTrade', give: { [give]: 1 }, want: { [want]: 1 } });
+  E.applyAction(s, 1, { type: 'respondTrade', accept: true });
+  E.applyAction(s, 0, { type: 'confirmTrade', with: 1 });
+  check.deepEqual(p.hand, { ...empty, [give]: 3, [want]: 1 });
+  checkInvariants(s);
+}
+check.equal(E.normalizeOptions().mode, 'tidewrights');
+check.equal(E.normalizeOptions({ mode: 'unknown' }).mode, 'tidewrights');
+checkMode('classic', ['brick', 'lumber', 'ore', 'grain', 'wool'], {
+  walkway: { brick: 1, lumber: 1 }, hut: { brick: 1, lumber: 1, wool: 1, grain: 1 },
+  keep: { ore: 3, grain: 2 }, lore: { ore: 1, wool: 1, grain: 1 },
+});
+checkMode('tidewrights', ['timber', 'stone', 'reed', 'fish', 'pearl'], {
+  walkway: { timber: 1, reed: 1 }, hut: { timber: 1, reed: 1, fish: 2 },
+  keep: { stone: 2, pearl: 2, fish: 1 }, lore: { pearl: 1, stone: 1, reed: 1 },
+});
 tradeScenario();
 
 const games = Number(process.argv[2]) || 300;
@@ -144,7 +207,7 @@ let total = 0;
 const started = Date.now();
 for (let g = 0; g < games; g++) {
   const n = 2 + (g % 5);
-  const options = { target: [10, 10, 8, 12][g % 4], mapSize: ['auto', 'small', 'large'][g % 3], fairWinds: g % 7 !== 0 };
+  const options = { mode: g % 8 < 4 ? 'classic' : 'tidewrights', target: [10, 10, 8, 12][g % 4], mapSize: ['auto', 'small', 'large'][g % 3], fairWinds: g % 7 !== 0 };
   const res = playGame(1000 + g, n, options);
   if (options.target === 10) {
     (stats[n] = stats[n] || []).push(res.turns);
@@ -158,6 +221,6 @@ for (const n of Object.keys(stats)) {
   console.log('  ' + n + ' players, first to 10: ' + Math.round(avg / n) + ' rounds on average (' + Math.round(a[0] / n) + '-' + Math.round(a[a.length - 1] / n) + ')');
 }
 let rej = 0, acc = 0;
-for (let s = 0; s < 6; s++) { const f = fuzz(50 + s); rej += f.rejected; acc += f.accepted; }
+for (let s = 0; s < 6; s++) { const f = fuzz(50 + s, s % 2 ? 'classic' : 'tidewrights'); rej += f.rejected; acc += f.accepted; }
 console.log('Fuzzing: ' + rej + ' bad actions refused cleanly, ' + acc + ' random actions happened to be legal.');
 console.log('OK');

@@ -17,6 +17,20 @@ beyond Node.js.
 
 A server can hold many tables at once; each one is separate.
 
+## Game modes
+
+The host chooses **Game mode** in the lobby before starting. **Tidewrights**
+keeps the original setup and is the default for new tables and older saves.
+**Classic** changes the resources, building names and costs. Both modes use
+the same island generator, fog, card effects, titles and renown rules.
+
+| Tidewrights | Cost | Classic | Cost |
+| --- | --- | --- | --- |
+| Walkway | 1 timber + 1 reed | Road | 1 brick + 1 lumber |
+| Hut | 1 timber + 1 reed + 2 fish | Settlement | 1 brick + 1 lumber + 1 wool + 1 grain |
+| Keep (upgrade) | 2 stone + 2 pearl + 1 fish | City (upgrade) | 3 ore + 2 grain |
+| Lore card | 1 pearl + 1 stone + 1 reed | Development card | 1 ore + 1 wool + 1 grain |
+
 ## Run it on your own computer
 
     ./play.sh
@@ -112,10 +126,12 @@ only. The server limits how many tables and requests one visitor can make.
   building or player card explains it.
 - Someone taking too long? Tap their player card (or the Nudge button that shows
   up after 20 seconds) to buzz their phone.
-- "Starting hints" in the lobby (off unless the host switches it on) puts a number
-  on each starting corner: how many of the 36 dice rolls pay there.
 - Animations can be switched off in the Menu (they follow the phone's
   "reduce motion" setting by default).
+- The dice are thrown in 3D. The server decides the roll; the browser plays the
+  throw out in a small physics world and turns each die so the rolled number
+  ends on top, then the table updates when the dice come to rest. With
+  animations off, or on a device without WebGL, the flat dice show at once.
 
 ## Files
 
@@ -123,10 +139,15 @@ only. The server limits how many tables and requests one visitor can make.
 - `game/board.js` - random island generator and hex geometry
 - `game/engine.js` - all the rules
 - `game/bot.js` - the computer players
+- `public/modes.js` - resources, terrain, names and costs shared by the game and browser
 - `public/` - the page players see (`index.html`, `style.css`, `client.js`,
-  and `qr.js` for the invite QR code)
+  `qr.js` for the invite QR code, and `dice3d.js` for the 3D dice)
+- `public/vendor/` - three.js and cannon-es (both MIT), copied in as files so
+  there is still nothing to install; only the 3D dice use them
 - `render.yaml`, `Dockerfile` - hosting
 - `test/simulate.js` - plays hundreds of bot games to check the rules
+- `test/dice.js` - throws the 3D dice hundreds of times and checks they land on
+  the numbers asked for
 - `test/server.js` - starts the server and checks codes, rejoining and recovery
 
-Run both tests with `npm test`.
+Run all the tests with `npm test`.
