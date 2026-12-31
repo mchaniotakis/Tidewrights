@@ -14,6 +14,12 @@ services:
       # value once and keeps it.
       - key: TIDEWRIGHTS_SECRET
         generateValue: true
+      # Keeps the free server from going to sleep, so the first visit is not a
+      # one-minute wait. It then runs all month, which uses nearly all of the
+      # 750 free hours a Render workspace gets: remove this if you run other
+      # free services in the same workspace.
+      - key: TIDEWRIGHTS_KEEP_AWAKE
+        value: "1"
 
     # Optional, paid plans only: keep the save file on a disk as well.
     # Change "plan" above to a paid one, then uncomment both parts.

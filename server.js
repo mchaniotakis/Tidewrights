@@ -45,6 +45,11 @@ const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O or 1/I to mix
 const CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+// A free host puts a quiet server to sleep (Render: after 15 minutes) and takes
+// about a minute to wake it. With TIDEWRIGHTS_KEEP_AWAKE=1 the server visits
+// its own public address often enough that it never looks quiet.
+const KEEP_AWAKE = /^(1|true|yes|on|always)$/i.test(process.env.TIDEWRIGHTS_KEEP_AWAKE || '');
+const KEEP_AWAKE_EVERY = Number(process.env.TIDEWRIGHTS_KEEP_AWAKE_EVERY) || 10 * MINUTE;
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
@@ -759,6 +764,24 @@ function tailscaleInfo(cb) {
   tryNext(0);
 }
 
+// The visit has to come in from outside, through the public address: that is
+// the traffic the host counts. Only the first failure of a run is reported.
+function keepAwake() {
+  if (!KEEP_AWAKE) return;
+  if (!/^https?:\/\//.test(PUBLIC_URL)) return console.log('  Keep-awake is off: it needs a public address (PUBLIC_URL).\n');
+  console.log('  Keep-awake is on: the server will not go to sleep.\n');
+  let failing = false;
+  setInterval(() => {
+    fetch(PUBLIC_URL + '/healthz', { signal: AbortSignal.timeout(20000) }).then((r) => {
+      if (!r.ok) throw new Error('answer ' + r.status);
+      failing = false;
+    }).catch((err) => {
+      if (!failing) console.error('Keep-awake visit failed: ' + err.message);
+      failing = true;
+    });
+  }, KEEP_AWAKE_EVERY);
+}
+
 load();
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') console.error('\nPort ' + PORT + ' is already in use. Try: PORT=' + (PORT + 1) + ' node server.js\n');
@@ -770,6 +793,7 @@ server.listen(PORT, HOST, () => {
   if (PUBLIC_URL) {
     // Hosted: the page's own address is the one to share.
     console.log('\n  Tidewrights is running at ' + PUBLIC_URL + ' (port ' + PORT + ').\n');
+    keepAwake();
     return;
   }
   const addr = localAddresses();

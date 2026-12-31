@@ -272,6 +272,21 @@ async function main() {
   r = await api({ type: 'restore', token: A, blob: k.blob });
   ok(r.ok && r.restored, 'copies still open after a restart thanks to the key file');
   await stop();
+
+  // ---- keep-awake: the server visits its own public address, only when asked to
+  let visits = 0;
+  const outside = http.createServer((req, res) => { if (req.url === '/healthz') visits++; res.end('ok'); });
+  await new Promise((resolve) => outside.listen(0, '127.0.0.1', resolve));
+  const outsideUrl = 'http://127.0.0.1:' + outside.address().port;
+  await start({ PUBLIC_URL: outsideUrl, TIDEWRIGHTS_KEEP_AWAKE: '', TIDEWRIGHTS_KEEP_AWAKE_EVERY: '100' });
+  await sleep(600);
+  ok(visits === 0, 'no keep-awake visits unless switched on');
+  await stop();
+  await start({ PUBLIC_URL: outsideUrl, TIDEWRIGHTS_KEEP_AWAKE: '1', TIDEWRIGHTS_KEEP_AWAKE_EVERY: '100' });
+  for (let i = 0; i < 60 && visits < 3; i++) await sleep(50);
+  ok(visits >= 3, 'keep-awake visits the public address again and again');
+  await stop();
+  await new Promise((resolve) => outside.close(resolve));
 }
 
 main().then(() => {

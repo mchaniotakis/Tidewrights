@@ -57,9 +57,15 @@ Every later push to the repository is deployed automatically.
 
 What to expect on Render's free plan:
 
-- The server goes to sleep after 15 minutes with nobody on the page, and the
-  first visit afterwards takes about a minute. While a table is open in
-  someone's browser it stays awake.
+- Render puts a free server to sleep after 15 minutes with nobody on the
+  page, and the first visit afterwards takes about a minute. `render.yaml`
+  switches this off with `TIDEWRIGHTS_KEEP_AWAKE=1`: the server then visits
+  its own address every 10 minutes and stays up. That uses about 744 of the
+  750 free hours a Render workspace gets each month, so remove the setting if
+  you run other free services there. If you created the service by hand
+  instead of from the blueprint, add the variable under **Environment**.
+- To redeploy by hand: **Manual Deploy**, then **Deploy latest commit** (or
+  **Clear build cache & deploy** to rebuild from nothing).
 - Its disk is wiped on every sleep, restart and deploy. Games survive anyway:
   after every move each player's browser receives a sealed copy of the table,
   and hands it back when the server no longer knows the table. Players see
