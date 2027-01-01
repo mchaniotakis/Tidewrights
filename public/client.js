@@ -510,7 +510,7 @@ function throwDice(dice, msg) {
     onDone: () => { diceAt = null; $('#dice3d').style.transform = ''; },
   });
   if (!res) return false;
-  diceAt = { cx: V.cx, cy: V.cy, scale: V.scale, off: V.off, W: V.W, H: V.H }; // they stay on this spot of the map
+  diceAt = { cx: V.cx, cy: V.cy, scale: V.scale, off: V.off, offX: V.offX, W: V.W, H: V.H }; // they stay on this spot of the map
   rollHold = { msg, rest: [], timer: setTimeout(landDice, res.ms) };
   $('#dice').classList.add('waiting');
   renderPanel();
@@ -816,7 +816,7 @@ function announceRoll(g) {
 }
 function boardToClient(x, y) {
   measureView();
-  return { x: V.px + V.W / 2 + (x - V.cx) * V.scale, y: V.py + V.H / 2 + V.off + (y - V.cy) * V.scale };
+  return { x: V.px + V.W / 2 + V.offX + (x - V.cx) * V.scale, y: V.py + V.H / 2 + V.off + (y - V.cy) * V.scale };
 }
 // Resource icons fly from the tiles that paid to whoever gathered them.
 function playRollFx() {
@@ -919,6 +919,46 @@ function renderInfo() {
   if (content) append(box, content);
 }
 
+// ------------------------------------------------------------------ played sideways
+//
+// On a phone the game is played in landscape: the map has the whole screen and
+// a raid has a thumb at either end. Somebody at a table who holds the phone
+// upright is asked to turn it. Where the browser can do the turning itself
+// (full screen on Android) a button offers that; whoever would rather stay
+// upright can say so, and is not asked again until the page is opened anew.
+const UPRIGHT = window.matchMedia('(orientation: portrait)');
+const TOUCH = window.matchMedia('(pointer: coarse)');
+let stayUpright = false;
+try { stayUpright = sessionStorage.getItem('tidewrights.upright') === '1'; } catch (e) { /* no storage */ }
+const isPhone = () => TOUCH.matches && Math.min(window.screen.width, window.screen.height) <= 540;
+const canLock = () => !!(document.documentElement.requestFullscreen && window.screen.orientation && window.screen.orientation.lock);
+function syncRotate() {
+  const atTable = !$('#screen-game').hidden || !$('#screen-lobby').hidden;
+  const ask = atTable && !stayUpright && isPhone() && UPRIGHT.matches;
+  $('#rotate').hidden = !ask;
+  if (ask) $('#rotate-lock').hidden = !canLock();
+}
+// Full screen, then held in landscape whichever way the phone is turned.
+async function lockSideways() {
+  try {
+    if (!document.fullscreenElement) await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    await window.screen.orientation.lock('landscape');
+  } catch (e) {
+    toast('Your browser cannot turn the screen by itself: turn the phone instead.', 'err');
+  }
+  syncRotate();
+}
+function initRotate() {
+  UPRIGHT.addEventListener('change', syncRotate);
+  window.addEventListener('resize', syncRotate);
+  $('#rotate-lock').addEventListener('click', lockSideways);
+  $('#rotate-skip').addEventListener('click', () => {
+    stayUpright = true;
+    try { sessionStorage.setItem('tidewrights.upright', '1'); } catch (e) { /* no storage */ }
+    syncRotate();
+  });
+}
+
 // ------------------------------------------------------------------ top-level render
 
 function render() {
@@ -931,6 +971,7 @@ function render() {
   else if (inGame && (seated || S.ui.spectate)) screen = 'game';
   else if (!seated) screen = 'join';
   for (const n of ['home', 'wait', 'gone', 'join', 'lobby', 'game']) $('#screen-' + n).hidden = n !== screen;
+  syncRotate();
   renderBanner();
   if (screen === 'home') renderHome();
   if (screen === 'gone') renderGone();
@@ -1237,9 +1278,12 @@ function renderLobby() {
 // is zoomed (z) and so how many screen pixels a board unit takes (scale). W, H,
 // px and py are the part of the screen the map lives in; box is the piece of the
 // board that is painted and R the scale it was last painted at.
-const V = { base: null, box: null, cx: 0, cy: 0, z: 1, scale: 1, top: 0, bot: 0, off: 0, W: 0, H: 0, px: 0, py: 0, R: 0, seaR: 0, seaW: 0, seaH: 0 };
-// A phone held upright: the map fills the screen and everything else floats over it (same test as in style.css).
-const PHONE = window.matchMedia('(max-width: 899.98px) and (orientation: portrait), (max-width: 619.98px)');
+// top, bot and right are the room the floating parts take at those edges, and off and offX how far that moves the middle.
+const V = { base: null, box: null, cx: 0, cy: 0, z: 1, scale: 1, top: 0, bot: 0, right: 0, off: 0, offX: 0, W: 0, H: 0, px: 0, py: 0, R: 0, seaR: 0, seaW: 0, seaH: 0 };
+// A phone: the map fills the screen and everything else floats over it (same test as in style.css).
+const PHONE = window.matchMedia('(max-width: 899.98px) and (orientation: portrait), (max-width: 619.98px), (orientation: landscape) and (max-height: 520px)');
+// A phone held sideways: the floating parts are at the two short edges.
+const SIDEWAYS = window.matchMedia('(orientation: landscape) and (max-height: 520px)');
 let layers = null;
 
 function hexPoints(b, hex, shrink) {
@@ -1596,10 +1640,12 @@ function frameView() {
   const W = V.W, H = V.H;
   if (!W || !H || !V.base) return false;
   // Room kept clear of the map: on a phone syncHud measures what floats over it.
-  if (!PHONE.matches) { V.top = W < 700 ? 54 : 0; V.bot = 0; }
+  if (!PHONE.matches) { V.top = W < 700 ? 54 : 0; V.bot = 0; V.right = 0; }
   const room = Math.max(H - V.top - V.bot, Math.min(H, 140));
   V.off = (H - room) / 2 * (V.top + V.bot ? (V.top - V.bot) / (V.top + V.bot) : 0);
-  const fit = Math.min(W / V.base.w, room / V.base.h);
+  const wide = Math.max(W - V.right, Math.min(W, 140));
+  V.offX = -(W - wide) / 2;
+  const fit = Math.min(wide / V.base.w, room / V.base.h);
   V.z = clamp(V.z, 0.85, 5);
   V.scale = fit * V.z;
   V.cx = clamp(V.cx, V.base.x, V.base.x + V.base.w);
@@ -1634,7 +1680,7 @@ function placeView(sharp) {
   const stale = () => Math.abs(paintScale() / V.R - 1) > 0.002;
   if (!V.R || (sharp && !fingers && stale())) paintMap();
   const k = s / V.R;
-  let tx = V.W / 2 + (V.box.x - V.cx) * s, ty = V.H / 2 + V.off + (V.box.y - V.cy) * s;
+  let tx = V.W / 2 + V.offX + (V.box.x - V.cx) * s, ty = V.H / 2 + V.off + (V.box.y - V.cy) * s;
   if (Math.abs(k - 1) < 0.001) { tx = Math.round(tx * dpr) / dpr; ty = Math.round(ty * dpr) / dpr; } // on whole pixels, so it stays crisp
   $('#world').style.transform = 'translate3d(' + tx.toFixed(2) + 'px,' + ty.toFixed(2) + 'px,0) scale(' + k.toFixed(5) + ')';
 
@@ -1643,7 +1689,7 @@ function placeView(sharp) {
   if (!fits || (sharp && !fingers && Math.abs(s / V.seaR - 1) > 0.002)) paintSea();
   const tile = 64 * s, row = 34 * s;
   const wrapTo = (v, n) => ((v % n) + n) % n - n;
-  const sx = wrapTo(V.W / 2 - V.cx * s, tile), sy = wrapTo(V.H / 2 + V.off - V.cy * s, row);
+  const sx = wrapTo(V.W / 2 + V.offX - V.cx * s, tile), sy = wrapTo(V.H / 2 + V.off - V.cy * s, row);
   $('#sea').style.transform = 'translate3d(' + sx.toFixed(2) + 'px,' + sy.toFixed(2) + 'px,0) scale(' + (s / V.seaR).toFixed(5) + ')';
 
   placeDice();
@@ -1665,7 +1711,7 @@ function moveView() {
   if (!viewRaf) viewRaf = requestAnimationFrame(() => { viewRaf = 0; placeView(false); });
 }
 function clientToBoard(x, y) {
-  return { x: V.cx + (x - V.px - V.W / 2) / V.scale, y: V.cy + (y - V.py - V.H / 2 - V.off) / V.scale };
+  return { x: V.cx + (x - V.px - V.W / 2 - V.offX) / V.scale, y: V.cy + (y - V.py - V.H / 2 - V.off) / V.scale };
 }
 function zoomAt(x, y, factor) {
   const before = clientToBoard(x, y);
@@ -1682,7 +1728,7 @@ let diceAt = null; // the view at the moment of the throw
 function placeDice() {
   if (!diceAt) return;
   const a = diceAt, k = V.scale / a.scale;
-  const tx = V.W / 2 + (a.cx - V.cx) * V.scale - a.W / 2 * k;
+  const tx = V.W / 2 + V.offX + (a.cx - V.cx) * V.scale - (a.W / 2 + a.offX) * k;
   const ty = V.H / 2 + V.off + (a.cy - V.cy) * V.scale - (a.H / 2 + a.off) * k;
   const still = Math.abs(k - 1) < 1e-4 && Math.abs(tx) < 0.05 && Math.abs(ty) < 0.05;
   $('#dice3d').style.transform = still ? '' : 'translate3d(' + tx.toFixed(2) + 'px,' + ty.toFixed(2) + 'px,0) scale(' + k.toFixed(5) + ')';
@@ -1753,13 +1799,13 @@ function initPanZoom() {
     if (!b) return;
     measureView();
     if (b.dataset.zoom === 'fit') { V.z = 1; V.cx = V.base.x + V.base.w / 2; V.cy = V.base.y + V.base.h / 2; }
-    else zoomAt(V.px + V.W / 2, V.py + V.H / 2, b.dataset.zoom === 'in' ? 1.4 : 1 / 1.4);
+    else zoomAt(V.px + V.W / 2 + V.offX, V.py + V.H / 2 + V.off, b.dataset.zoom === 'in' ? 1.4 : 1 / 1.4);
     applyView();
   });
   // Older browsers cut the map off with a box that can still be scrolled by the page itself: keep it at rest.
   wrap.addEventListener('scroll', () => { if (wrap.scrollTop || wrap.scrollLeft) wrap.scrollTo(0, 0); });
   new ResizeObserver(() => { syncHud(); applyView(); }).observe(wrap);
-  PHONE.addEventListener('change', () => { syncHud(); applyView(); });
+  for (const q of [PHONE, SIDEWAYS]) q.addEventListener('change', () => { syncHud(); applyView(); });
 }
 
 // ------------------------------------------------------------------ a frame meter, for chasing slowness
@@ -1792,7 +1838,7 @@ function syncHud() {
   const wrap = $('#board-wrap');
   const css = wrap.style;
   if (!PHONE.matches) {
-    for (const k of ['--fit-b', '--band-top', '--bar-b']) css.removeProperty(k);
+    for (const k of ['--fit-b', '--fit-r', '--band-top', '--bar-b']) css.removeProperty(k);
     return false;
   }
   if (!S.game || $('#screen-game').hidden) return false;
@@ -1800,15 +1846,27 @@ function syncHud() {
   if (!box.height) return false;
   const rect = (sel) => { const el = document.querySelector(sel); return el && el.getClientRects().length ? el.getBoundingClientRect() : null; };
   const players = rect('#players'), mid = rect('#panel .hud-mid'), bar = rect('#panel .hud-bar');
-  // The build list is as tall on every turn, so the map does not move when the text beside it grows.
-  const edge = rect('#panel .build-list') || mid || bar;
   const top = players ? Math.round(players.bottom - box.top) + 6 : 0;
-  const bot = edge ? Math.round(box.bottom - edge.top) + 6 : 0;
-  css.setProperty('--fit-b', bot + 'px');
-  css.setProperty('--band-top', (mid ? Math.round(mid.top - box.top) : 60) + 'px');
-  css.setProperty('--bar-b', (bar ? Math.round(box.bottom - bar.top) : 0) + 'px');
-  if (top === V.top && bot === V.bot) return false;
-  V.top = top; V.bot = bot;
+  let bot = 0, right = 0;
+  if (SIDEWAYS.matches) {
+    // Held sideways: the build list, the hand and the buttons stand in a column at the right edge.
+    const col = rect('#panel .build-list') || rect('#panel .hand') || rect('#panel .actions');
+    right = col ? Math.round(box.right - col.left) + 6 : 0;
+    css.setProperty('--fit-b', '0px');
+    css.setProperty('--fit-r', right + 'px');
+    css.setProperty('--band-top', top + 'px');
+    css.setProperty('--bar-b', '0px');
+  } else {
+    // The build list is as tall on every turn, so the map does not move when the text beside it grows.
+    const edge = rect('#panel .build-list') || mid || bar;
+    bot = edge ? Math.round(box.bottom - edge.top) + 6 : 0;
+    css.setProperty('--fit-b', bot + 'px');
+    css.removeProperty('--fit-r');
+    css.setProperty('--band-top', (mid ? Math.round(mid.top - box.top) : 60) + 'px');
+    css.setProperty('--bar-b', (bar ? Math.round(box.bottom - bar.top) : 0) + 'px');
+  }
+  if (top === V.top && bot === V.bot && right === V.right) return false;
+  V.top = top; V.bot = bot; V.right = right;
   return true;
 }
 
@@ -1856,6 +1914,7 @@ function renderPlayers() {
   const count = g.players.length;
   // On a phone: one row for up to four players, two rows for five or six.
   box.style.setProperty('--cols', count > 4 ? Math.ceil(count / 2) : count);
+  box.style.setProperty('--n', count); // held sideways they are always in one row
   g.players.forEach((p, i) => {
     const seat = seatOf(p);
     const offline = seat && !seat.connected && !p.bot;
@@ -3683,6 +3742,7 @@ function init() {
   for (const b of document.querySelectorAll('[data-home]')) b.addEventListener('click', () => go(''));
   initPanZoom();
   initMeter();
+  initRotate();
   render();
   if (CODE) connect();
   else if (!BAD_CODE) loadMine();
