@@ -135,6 +135,8 @@ const TidePixels = (() => {
     star: ['..Y..', '.YYY.', 'YYWYY', '.YYY.', '..Y..'],
     spark: ['...W...', '...W...', '..WWW..', 'WWWWWWW', '..WWW..', '...W...', '...W...'],
     glint: ['.W.', 'WWW', '.W.'],
+    ting: ['....W....', '....W....', '...UWU...', '..UWWWU..', 'WWWWWWWWW', '..UWWWU..', '...UWU...', '....W....', '....W....'],
+    gull0: ['W.....W', '.WW.WW.', '...W...'], gull1: ['.......', 'WWW.WWW', '...W...'],
     dust0: ['.www..', 'wwwwl.', 'wwwwwl', '.wwll.', '..ll..'],
     dust1: ['.ww..', 'wwwl.', '.wwll', '..l..'],
     dust2: ['.w.', 'w.l', '.l.'],
@@ -177,7 +179,7 @@ const TidePixels = (() => {
     snatch: 'snatch', sand: 'smoke', charge: 'charge', whirl: 'whirl', sprint: 'sprint', slip: 'dodge',
   };
   const LINED = { // which of them get a dark line around them, and whether around the corners too
-    star: 0, spark: 0, rock: 0, bush: 0, leaf: 0,
+    star: 0, spark: 0, rock: 0, bush: 0, leaf: 0, gull0: 0, gull1: 0,
     bash: 1, wall: 1, blink: 1, mist: 1, roots_: 1, vines: 1, snatch: 1, smoke: 1, charge: 1, whirl: 1, sprint: 1, dodge: 1,
   };
 
@@ -306,21 +308,34 @@ const TidePixels = (() => {
   }
 
   // The sweep of a weapon: a crescent, opening to the right.
+  // The sweep of a weapon, in three pictures: it opens, it is whole, it fades.
   function slash(k) {
-    const b = make(16, 26);
+    const b = make(18, 30);
     const c = RGB;
-    const open = [0.95, 1.2, 1.35][k] || 1.2;
-    for (let y = 0; y < 26; y++) for (let x = 0; x < 16; x++) {
-      const dx = x + 2.5, dy = y - 12.5, d = Math.hypot(dx, dy), a = Math.atan2(dy, dx);
-      if (Math.abs(a) > open) continue;
-      const thick = (1 - Math.abs(a) / open) * (k === 2 ? 1.8 : 3.2) + 0.6;
-      if (d <= 14 && d >= 14 - thick) put(b, x, y, d > 13 ? c.W : k === 2 ? c.w : c.Y, k === 2 ? 170 : 255);
+    const from = [-1.25, -1.2, -0.2][k], to = [0.25, 1.2, 1.3][k], R = 15;
+    for (let y = 0; y < 30; y++) for (let x = 0; x < 18; x++) {
+      const dx = x + 1.5, dy = y - 14.5, d = Math.hypot(dx, dy), a = Math.atan2(dy, dx);
+      if (a < from || a > to) continue;
+      // thickest where the blade is now (the leading end), a thin tail behind it
+      const lead = (a - from) / (to - from);
+      const thick = k === 2 ? 0.8 + lead * 1.6 : 1 + lead * 4;
+      if (d > R || d < R - thick) continue;
+      put(b, x, y, d > R - 1.3 ? c.W : k === 2 ? c.w : c.Y, k === 2 ? 190 : 255);
+    }
+    return b;
+  }
+  // Where a Wizard blinks away from and to: a tall spark, in three pictures.
+  function warp(k) {
+    const b = make(9, 21);
+    const c = RGB;
+    const hw = [4.5, 2.6, 1.4][k], hh = [10.5, 8.5, 5.5][k];
+    for (let y = 0; y < 21; y++) for (let x = 0; x < 9; x++) {
+      const u = Math.abs(x + 0.5 - 4.5) / hw + Math.abs(y + 0.5 - 10.5) / hh;
+      if (u <= 1) put(b, x, y, u < 0.42 ? c.W : u < 0.75 ? c.P : c.p);
     }
     return b;
   }
 
-  // The points of a ring r pixels across its half, one for every pixel of it:
-  // calls dot(x, y) for each, from the middle. `gap` leaves out every other stretch.
   function ring(r, dot, gap) {
     const n = Math.max(8, Math.round(2 * Math.PI * r));
     let lx = null, ly = null;
@@ -589,6 +604,7 @@ const TidePixels = (() => {
     hut: (team) => hut(team), boat: (team) => boat(team), palmL: () => palm(-1), palmR: () => palm(1), tower: () => tower(),
     mist0: () => puff(0), mist1: () => puff(1), mist2: () => puff(2), smoke0: () => puff(0, true), smoke1: () => puff(1, true), smoke2: () => puff(2, true),
     pow: () => pow(), slash0: () => slash(0), slash1: () => slash(1), slash2: () => slash(2),
+    warp0: () => warp(0), warp1: () => warp(1), warp2: () => warp(2),
   };
   const cache = new Map();
   function art(name, team) {

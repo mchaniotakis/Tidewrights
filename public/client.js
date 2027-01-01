@@ -3049,6 +3049,7 @@ function arenaDraw() {
     count: ar.over ? '' : clock < 0 ? String(Math.ceil(-clock / 1000)) : clock < 700 ? 'GO!' : '',
     target: ar.over || ar.zoomed || !sf ? null : arenaTarget(f, sf),
     over: ar.result,
+    leave: ar.leaving ? (now - ar.leaving) / 280 : undefined,
   });
   if (!sf) return;
 
@@ -3133,10 +3134,18 @@ function arenaOver(f) {
   else tone([440, 523], 0.1, 0.06);
   ar.box.classList.add('over');
   arenaBanner();
-  ar.closeTimer = setTimeout(closeArena, 3800);
+  ar.closeTimer = setTimeout(arenaLeave, 3800);
   // A tap puts it away, but not one that was still meant for the fight.
   const since = performance.now();
-  ar.box.onpointerdown = () => { if (ar && ar.over && performance.now() - since > 700) closeArena(); };
+  ar.box.onpointerdown = () => { if (ar && ar.over && performance.now() - since > 700) arenaLeave(); };
+}
+// The picture closes to the dark, and then the board is back.
+function arenaLeave() {
+  if (!ar || ar.leaving) return;
+  if (calm()) return closeArena();
+  ar.leaving = performance.now();
+  clearTimeout(ar.closeTimer);
+  ar.closeTimer = setTimeout(closeArena, 300);
 }
 function arenaBanner() {
   const g = S.game;

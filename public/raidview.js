@@ -116,7 +116,8 @@ const TideRaidView = (() => {
     // what only the eye cares about, for every figure
     const anim = o.figs.map((f, i) => ({
       ...f, i, x: null, y: null, face: f.side === o.guard ? 1 : -1, walk: i * 1.7, move: 0,
-      swingAt: -9, hurtAt: -9, upAt: -9, castAt: -9, blockAt: -9, bornAt: -9, down: false, trail: [], trailAt: 0, dustAt: 0, carry: 0, gotAt: -9,
+      swingAt: -9, hurtAt: -9, upAt: -9, castAt: -9, blockAt: -9, bornAt: -9, flashAt: -9, handsAt: -9, spinAt: -9,
+      down: false, trail: [], trailAt: 0, dustAt: 0, carry: 0, gotAt: -9,
       ring: canvasOf(ringBuf(f.color)), tag: null,
     }));
     const parts = [];   // dust, sparks, leaves: { x, y, z, vx, vy, vz, t, life, ... }
@@ -126,7 +127,11 @@ const TideRaidView = (() => {
     const beams = [];   // something that flies from one figure to another
     const things = { walls: new Map(), clouds: new Map(), cards: new Map() }; // when each was first seen, and the ones that just went
     const stores = w.stores.map(() => ({ shake: -9, open: -9 }));
-    let countShown = '', countAt = 0, overAt = 0, cheered = false, gotShown = 0, gotAt = -9, mapPic = null, mapKey = '';
+    const stowed = w.lands.map(() => -9); // when a card last landed in each side's boat
+    const gulls = [];                     // they cross the island now and then
+    let gullIn = 1.5 + Math.random() * 3, hurt = 0;
+    let countShown = '', countAt = 0, overAt = 0, cheered = 0, gotShown = 0, gotAt = -9, mapPic = null, mapKey = '', firstT = null;
+    const confetti = [];                  // it falls over the screen when I have won
 
     // ---- the size of things
 
@@ -222,6 +227,10 @@ const TideRaidView = (() => {
 
     const spot = (f, i) => (f.f[i] ? { x: f.f[i][0] * U, y: f.f[i][1] * U } : null);
 
+    // Where the boat of a side rides.
+    const boatAt = (side) => { const l = w.lands[side]; return l ? { x: Math.round((w.c.x + Math.cos(l.a) * (w.R + 1.75)) * U), y: Math.round((w.c.y + Math.sin(l.a) * (w.R + 1.75)) * U) } : null; };
+    const flashAt = (kind, x, y, life) => parts.push({ kind, x, y, z: 0, vx: 0, vy: 0, vz: 0, g: 0, t: 0, life });
+
     // What happened in the fight (see step() in arena.js), to be seen.
     function event(e, f) {
       const t = lastT;
@@ -229,148 +238,171 @@ const TideRaidView = (() => {
       const other = Number.isInteger(e[2]) && e[0] !== 'grab' ? anim[e[2]] : null, q = other ? spot(f, e[2]) : null;
       const mine = (i) => i === o.me;
       const faceTo = (a, from, to) => { if (from && to && Math.abs(to.x - from.x) > 1) a.face = to.x > from.x ? 1 : -1; };
+      const strike = (a, miss) => { if (t - a.swingAt > 0.35) { a.swingAt = t; slashes.push({ i: a.i, t: 0, miss }); } };
+      // where a blow lands: between the two, nearer to whoever takes it
+      const meet = () => ({ x: p ? q.x + (p.x - q.x) * 0.3 : q.x, y: (p ? q.y + (p.y - q.y) * 0.3 : q.y) - 5 });
       switch (e[0]) {
         case 'go': countShown = 'GO!'; countAt = t; break;
         case 'miss':
-          if (who && p && t - who.swingAt > 0.35) { who.swingAt = t; slashes.push({ i: who.i, t: 0, miss: true }); }
+          if (who && p) strike(who, true);
           break;
-        case 'hit':
+        case 'hit': {
           if (!who || !other || !q) break;
-          if (p) faceTo(who, p, q);
-          if (t - who.swingAt > 0.35) { who.swingAt = t; slashes.push({ i: who.i, t: 0 }); }
+          faceTo(who, p, q);
+          faceTo(other, q, p); // it takes the blow from the front, and falls on its back
+          strike(who, false);
           other.hurtAt = t;
-          parts.push({ kind: 'pow', x: q.x, y: q.y - 6, z: 0, vx: 0, vy: 0, vz: 0, g: 0, t: 0, life: 0.22 });
-          sparks(q.x, q.y - 4, 9, [P.W, P.Y, other.color], 70);
-          puffs(q.x, q.y + 4, 4, 26);
-          if (e[3]) word('DROPPED!', q.x, q.y - 22, P.Y);
-          if (mine(e[2])) shake = Math.max(shake, 5); else if (mine(e[1])) shake = Math.max(shake, 2.5);
+          const m = meet();
+          flashAt('pow', m.x, m.y, 0.24);
+          sparks(m.x, m.y, 8, [P.W, P.Y, P.y], 85);
+          puffs(q.x, q.y + 5, 3, 24);
+          if (e[3]) word('DROPPED!', q.x, q.y - 26, P.Y);
+          if (mine(e[2])) { shake = Math.max(shake, 5); hurt = 1; } else if (mine(e[1])) shake = Math.max(shake, 2.5);
           break;
-        case 'block':
+        }
+        case 'block': {
           if (!who || !other || !q) break;
-          if (p) faceTo(who, p, q);
-          if (t - who.swingAt > 0.35) { who.swingAt = t; slashes.push({ i: who.i, t: 0, miss: true }); }
+          faceTo(who, p, q);
+          faceTo(other, q, p);
+          strike(who, true);
           other.blockAt = t;
-          sparks(q.x, q.y - 6, 7, [P.W, P.l, P.U], 80);
-          word('BLOCK!', q.x, q.y - 22, P.U);
+          const m = meet();
+          flashAt('ting', m.x, m.y, 0.2);
+          sparks(m.x, m.y, 6, [P.W, P.U, P.l], 80);
+          word('BLOCK!', q.x, q.y - 26, P.U);
           if (mine(e[1]) || mine(e[2])) shake = Math.max(shake, 2);
           break;
-        case 'grab':
+        }
+        case 'grab': {
           if (!who || !p) break;
           who.gotAt = t;
           if (stores[e[2]]) stores[e[2]].open = t;
-          sparks(p.x, p.y - 14, 6, [P.Y, P.W], 40);
+          const st = w.stores[e[2]];
+          if (st) { beams.push({ x0: st.x * U, y0: st.y * U - 8, x1: p.x, y1: p.y - 22, t: 0, life: 0.18, kind: 'card', arc: 10, i: who.i }); who.handsAt = t + 0.18; }
+          sparks(p.x, p.y - 18, 6, [P.Y, P.W], 40);
           break;
+        }
         case 'pick':
           if (!who || !p) break;
           who.gotAt = t;
-          sparks(p.x, p.y - 12, 6, [P.Y, P.W], 40);
-          word('GOT IT!', p.x, p.y - 24, P.Y);
+          sparks(p.x, p.y - 14, 6, [P.Y, P.W], 40);
+          word('GOT IT!', p.x, p.y - 28, P.Y);
           break;
         case 'back':
           if (!p) break;
-          sparks(p.x, p.y - 8, 8, [P.M, P.W], 50);
-          word('SAVED!', p.x, p.y - 22, P.M);
+          sparks(p.x, p.y - 8, 10, [P.M, P.N, P.W], 55);
+          wave(p.x, p.y + 4, 3, 16, P.M, 0.3);
+          word('SAVED!', p.x, p.y - 24, P.M);
           break;
-        case 'home':
+        case 'home': {
           if (!who || !p) break;
-          sparks(p.x, p.y - 10, 26, [who.color, P.W, P.Y, X.PAL.y], 110, { life: 1 });
-          word('+1', p.x, p.y - 24, P.Y, { big: true, life: 1.3, rise: 20 });
-          wave(p.x, p.y, 4, 34, who.color, 0.5);
+          // the card flies to the boat, which rocks when it lands
+          const bt = boatAt(who.side);
+          if (bt) {
+            beams.push({ x0: p.x, y0: p.y - 20, x1: bt.x, y1: bt.y + 1, t: 0, life: 0.42, kind: 'card', arc: 20, done: () => { sparks(bt.x, bt.y, 8, [P.Y, P.W], 45); wave(bt.x, bt.y + 8, 4, 14, P.W, 0.45); } });
+            stowed[who.side] = t + 0.42;
+          }
+          sparks(p.x, p.y - 12, 26, [who.color, P.W, P.Y, P.y], 110, { life: 1 });
+          word('+1', p.x, p.y - 26, P.Y, { big: true, life: 1.3, rise: 20 });
+          wave(p.x, p.y + 4, 4, 34, who.color, 0.5, { thick: 2 });
+          wave(p.x, p.y + 4, 2, 24, P.W, 0.4);
           break;
+        }
         case 'charge':
           if (!who || !p) break;
           who.castAt = t;
-          puffs(p.x, p.y + 5, 8, 44);
-          word('CHARGE!', p.x, p.y - 22, P.R);
+          puffs(p.x, p.y + 6, 8, 44);
+          word('CHARGE!', p.x, p.y - 24, P.R);
           break;
         case 'whirl':
           if (!who || !p) break;
           who.castAt = t; who.spinAt = t;
-          wave(p.x, p.y, 6, A.WHIRL.range * U, P.Y, 0.3, { thick: 2 });
-          wave(p.x, p.y, 2, A.WHIRL.range * U * 0.8, P.W, 0.34);
-          for (let i = 0; i < 4; i++) slashes.push({ i: who.i, t: -i * 0.04, spin: i * (TAU / 4) });
-          puffs(p.x, p.y + 4, 10, 60);
+          wave(p.x, p.y + 4, 6, A.WHIRL.range * U, P.Y, 0.3, { thick: 2 });
+          wave(p.x, p.y + 4, 2, A.WHIRL.range * U * 0.8, P.W, 0.34);
+          for (let i = 0; i < 4; i++) slashes.push({ i: who.i, t: -i * 0.03, spin: i * (TAU / 4) });
+          puffs(p.x, p.y + 5, 10, 60);
+          word('WHIRL!', p.x, p.y - 26, P.Y);
           if (mine(e[1])) shake = Math.max(shake, 2.5);
           break;
         case 'sprint':
           if (!who || !p) break;
           who.castAt = t;
-          puffs(p.x, p.y + 5, 7, 40);
-          word('SPRINT!', p.x, p.y - 22, P.M);
+          puffs(p.x, p.y + 6, 7, 40);
+          word('SPRINT!', p.x, p.y - 24, P.M);
           break;
         case 'slip':
           if (!who || !p) break;
           who.castAt = t;
           sparks(p.x, p.y - 6, 8, [P.U, P.W], 50);
-          word('DODGE!', p.x, p.y - 22, P.U);
+          word('DODGE!', p.x, p.y - 24, P.U);
           break;
         case 'net':
           if (!who || !p || !q) break;
           faceTo(who, p, q);
           who.castAt = t;
-          beams.push({ x0: p.x, y0: p.y - 10, x1: q.x, y1: q.y, t: 0, life: 0.16, kind: 'leaf' });
-          setTimeout(() => { sparks(q.x, q.y + 2, 8, [P.b, P.G, P.m], 46); puffs(q.x, q.y + 5, 5, 30); }, 150);
-          word('ROOTED!', q.x, q.y - 22, P.M);
+          beams.push({ x0: p.x, y0: p.y - 12, x1: q.x, y1: q.y, t: 0, life: 0.16, kind: 'leaf', arc: 8 });
+          parts.push({ kind: 'burst', x: q.x, y: q.y + 4, z: 0, vx: 0, vy: 0, vz: 0, g: 0, t: -0.15, life: 0.01, colors: [P.b, P.G, P.m], n: 8 });
+          word('ROOTED!', q.x, q.y - 24, P.M, { t: -0.12 });
           break;
         case 'rip':
           if (!who || !p) break;
           who.castAt = t;
-          wave(p.x, p.y, A.RIP.range * U, 10, P.G, 0.42, { thick: 2, gap: 5 });
-          wave(p.x, p.y, A.RIP.range * U * 0.7, 6, P.M, 0.46, { gap: 3 });
+          wave(p.x, p.y + 4, A.RIP.range * U, 10, P.G, 0.42, { thick: 2, gap: 5 });
+          wave(p.x, p.y + 4, A.RIP.range * U * 0.7, 6, P.M, 0.46, { gap: 3 });
           for (let i = 0; i < (calm ? 8 : 18); i++) {
             const a = rnd(0, TAU), r = rnd(0.5, 1) * A.RIP.range * U;
             parts.push({ kind: 'leaf', x: p.x + Math.cos(a) * r, y: p.y + Math.sin(a) * r, z: rnd(2, 8), vx: -Math.cos(a) * r * 2.2, vy: -Math.sin(a) * r * 2.2, vz: 0, g: 0, t: 0, life: 0.42, spin: rnd(0, TAU) });
           }
-          word('VINES!', p.x, p.y - 24, P.M);
+          word('VINES!', p.x, p.y - 26, P.M);
           break;
         case 'shove':
           if (!who || !p) break;
           who.castAt = t; who.blockAt = t;
-          wave(p.x, p.y, 5, A.SHOVE.range * U + 6, P.W, 0.26, { thick: 2 });
-          wave(p.x, p.y, 2, A.SHOVE.range * U, P.l, 0.3);
-          puffs(p.x, p.y + 4, 9, 70);
-          word('BASH!', p.x, p.y - 22, P.w);
+          wave(p.x, p.y + 4, 5, A.SHOVE.range * U + 6, P.W, 0.26, { thick: 2 });
+          wave(p.x, p.y + 4, 2, A.SHOVE.range * U, P.l, 0.3);
+          puffs(p.x, p.y + 5, 9, 70);
+          word('BASH!', p.x, p.y - 24, P.w);
           if (mine(e[1])) shake = Math.max(shake, 2.5);
           break;
         case 'wall':
           if (!who || !p) break;
           who.castAt = t;
-          word('WALL!', p.x, p.y - 26, P.l);
+          word('WALL!', p.x, p.y - 28, P.l);
           break;
         case 'step': {
           if (!who || !p) break;
-          who.castAt = t;
+          who.castAt = t; who.flashAt = t;
           const from = { x: e[2] * U, y: e[3] * U };
-          sparks(from.x, from.y - 6, 10, [P.P, P.p, P.W], 50);
-          sparks(p.x, p.y - 6, 10, [P.P, P.W, P.U], 60);
-          parts.push({ kind: 'blink', x: from.x, y: from.y - 6, z: 0, vx: 0, vy: 0, vz: 0, g: 0, t: 0, life: 0.3 });
-          parts.push({ kind: 'blink', x: p.x, y: p.y - 6, z: 0, vx: 0, vy: 0, vz: 0, g: 0, t: 0, life: 0.3 });
-          const n = Math.max(2, Math.round(Math.hypot(p.x - from.x, p.y - from.y) / 7));
+          flashAt('warp', from.x, from.y - 4, 0.27);
+          flashAt('warp', p.x, p.y - 4, 0.27);
+          sparks(from.x, from.y - 6, 8, [P.P, P.p, P.W], 50);
+          sparks(p.x, p.y - 6, 8, [P.P, P.W, P.U], 60);
+          const n = Math.max(2, Math.round(Math.hypot(p.x - from.x, p.y - from.y) / 6));
           for (let i = 1; i < n; i++) parts.push({ kind: 'bit', x: from.x + ((p.x - from.x) * i) / n, y: from.y + ((p.y - from.y) * i) / n, z: 7, vx: 0, vy: 0, vz: 8, g: 0, t: -i * 0.012, life: 0.3 + i * 0.02, color: i % 2 ? P.P : P.W, size: 1 });
           break;
         }
         case 'bank':
           if (!who || !p) break;
           who.castAt = t;
-          word('MIST!', p.x, p.y - 24, P.w);
+          word('MIST!', p.x, p.y - 26, P.w);
           break;
         case 'snatch':
           if (!who || !p || !q) break;
           faceTo(who, p, q);
-          who.castAt = t; who.gotAt = t;
-          beams.push({ x0: q.x, y0: q.y - 16, x1: p.x, y1: p.y - 16, t: 0, life: 0.18, kind: 'card' });
-          sparks(q.x, q.y - 10, 6, [P.Y, P.W], 50);
-          word('SNATCHED!', q.x, q.y - 24, P.Y);
+          who.castAt = t; who.gotAt = t; who.handsAt = t + 0.18;
+          beams.push({ x0: q.x, y0: q.y - 22, x1: p.x, y1: p.y - 22, t: 0, life: 0.18, kind: 'card', arc: 8 });
+          sparks(q.x, q.y - 12, 6, [P.Y, P.W], 50);
+          word('SNATCHED!', q.x, q.y - 26, P.Y);
           break;
         case 'sand':
           if (!who || !p) break;
           who.castAt = t;
-          wave(p.x, p.y, 4, A.SAND.range * U, P.g, 0.35, { thick: 2 });
+          wave(p.x, p.y + 4, 4, A.SAND.range * U, P.g, 0.35, { thick: 2 });
           for (let i = 0; i < (calm ? 7 : 16); i++) {
             const a = rnd(0, TAU), r = Math.sqrt(Math.random()) * A.SAND.range * U;
-            parts.push({ kind: 'smoke', x: p.x, y: p.y, z: 4, vx: (Math.cos(a) * r) / 0.35, vy: (Math.sin(a) * r) / 0.35, vz: rnd(2, 10), g: 0, t: 0, life: rnd(0.9, 1.5), drag: 0.35, pick: i % 3 });
+            parts.push({ kind: 'smoke', x: p.x, y: p.y, z: 4, vx: (Math.cos(a) * r) / 0.35, vy: (Math.sin(a) * r) / 0.35, vz: rnd(2, 10), g: 0, t: 0, life: rnd(0.7, 1.2), drag: 0.35, pick: i % 3 });
           }
-          word('SMOKE!', p.x, p.y - 24, P.l);
+          word('SMOKE!', p.x, p.y - 26, P.l);
           break;
         default:
       }
@@ -450,7 +482,7 @@ const TideRaidView = (() => {
       const bx = gx + jit + (down ? -a.face * lie * 5 : 0), by = gy + 6 - hop - lift - (down ? lie * 2 : 0);
       const rot = down ? -a.face * lie * (Math.PI / 2) : tilt + (a.spinAt && t - a.spinAt < 0.3 ? ((t - a.spinAt) / 0.3) * TAU : 0);
       const flip = a.face < 0;
-      const flash = since < 0.1 || (t - a.blockAt < 0.08);
+      const flash = since < 0.1 || t - a.blockAt < 0.08 || t - a.flashAt < 0.09;
 
       // where it has just been, when it is charging or sprinting
       if (fig.flags & (F.dash | F.fast | F.slip)) {
@@ -491,8 +523,9 @@ const TideRaidView = (() => {
         }
         if (rooted) stand(pic('roots'), gx, gy + 9, 1);
         // what it carries, held up over its head
-        if (fig.carry) {
-          const pop = t - a.gotAt < 0.25 ? Math.sin(((t - a.gotAt) / 0.25) * Math.PI) * 5 : 0;
+        if (fig.carry && t >= a.handsAt) { // (not while it is still flying to its hands)
+          const got = t - Math.max(a.gotAt, a.handsAt);
+          const pop = got < 0.25 ? Math.sin((got / 0.25) * Math.PI) * 5 : 0;
           const c = cardPic(fig.carry === 9 ? '' : o.resources[fig.carry - 1]);
           stand(c, bx, by - 17 - pop + (down ? 6 : 0) - (a.move ? Math.round(Math.sin(a.walk * 2) * 0.6) : 0), alpha);
           if (Math.floor(t * 3 + a.i) % 4 === 0) centre(pic('glint'), bx + 5, by - 27 - pop, 1, 0.9);
@@ -532,7 +565,8 @@ const TideRaidView = (() => {
       w.lands.forEach((l, side) => {
         if (!l) return;
         const bx = (w.c.x + Math.cos(l.a) * (w.R + 1.75)) * U, by = (w.c.y + Math.sin(l.a) * (w.R + 1.75)) * U;
-        if (seen(bx, by, 40)) stand(pic('boat', o.sides[side]), bx, by + 10 + Math.round(Math.sin(t * 1.7 + side * 2) * 1.2));
+        const u = t - stowed[side], dip = u >= 0 && u < 0.5 ? Math.round(Math.sin((u / 0.5) * Math.PI) * 2) : 0; // a card has just landed in it
+        if (seen(bx, by, 40)) stand(pic('boat', o.sides[side]), bx, by + 10 + dip + Math.round(Math.sin(t * 1.7 + side * 2) * 1.2));
       });
 
       // ---- where everybody is, and how they move
@@ -680,34 +714,45 @@ const TideRaidView = (() => {
       for (let i = slashes.length - 1; i >= 0; i--) {
         const v = slashes[i];
         v.t += dt;
-        if (v.t >= 0.2) { slashes.splice(i, 1); continue; }
+        if (v.t >= 0.21) { slashes.splice(i, 1); continue; }
         if (v.t < 0) continue;
         const a = anim[v.i], fig = s.figs[v.i];
         if (!a || !fig) continue;
-        const fr = v.t < 0.07 ? 0 : v.t < 0.14 ? 1 : 2;
-        const c = pic('slash' + fr);
-        const ax = fig.x * U, ay = fig.y * U - 3;
+        const whirl = v.spin !== undefined;
+        const c = pic('slash' + (whirl ? 1 : v.t < 0.06 ? 0 : v.t < 0.13 ? 1 : 2));
         ctx.save();
-        ctx.translate(sx(ax), sy(ay));
-        if (v.spin !== undefined) ctx.rotate(v.spin + v.t * 14);
+        ctx.translate(sx(fig.x * U), sy(fig.y * U - 3));
+        if (whirl) ctx.rotate(v.spin + v.t * 15);
         else if (a.face < 0) ctx.scale(-1, 1);
-        ctx.globalAlpha = v.miss ? 0.75 : 1;
-        ctx.drawImage(c, Math.round((v.spin !== undefined ? 8 : 3) * k), Math.round(-13 * k), c.width * k, c.height * k);
+        ctx.globalAlpha = whirl ? 1 - v.t / 0.21 : v.miss ? 0.8 : 1;
+        // the middle of the sweep is the figure; a whirl reaches further out
+        ctx.drawImage(c, Math.round((whirl ? 12 : 3) * k), Math.round(-14.5 * k), c.width * k, c.height * k);
         ctx.restore();
         ctx.globalAlpha = 1;
       }
       for (let i = beams.length - 1; i >= 0; i--) {
         const v = beams[i];
         v.t += dt;
-        if (v.t >= v.life) { beams.splice(i, 1); continue; }
-        const u = v.t / v.life, x = v.x0 + (v.x1 - v.x0) * u, y = v.y0 + (v.y1 - v.y0) * u - Math.sin(u * Math.PI) * 8;
-        if (v.kind === 'card') centre(pic('cardBack'), x, y, 1, 1, u * 6);
-        else { centre(pic('leaf'), x, y, 1, 1, u * 10); dot(x - (v.x1 - v.x0) * 0.08, y + 1, 1, P.M, 0.8); dot(x - (v.x1 - v.x0) * 0.16, y + 2, 1, P.G, 0.6); }
+        if (v.t >= v.life) { beams.splice(i, 1); if (v.done) v.done(); continue; }
+        if (v.i !== undefined && s.figs[v.i]) { v.x1 = s.figs[v.i].x * U; v.y1 = s.figs[v.i].y * U - 22; } // it follows whoever it flies to
+        const u = v.t / v.life, x = v.x0 + (v.x1 - v.x0) * u, y = v.y0 + (v.y1 - v.y0) * u - Math.sin(u * Math.PI) * (v.arc || 8);
+        if (v.kind === 'card') {
+          centre(pic('cardBack'), x, y, 1, 1, u * 7);
+          if (!calm && Math.random() < 0.6) parts.push({ kind: 'bit', x, y: y + 2, z: 0, vx: rnd(-6, 6), vy: rnd(-6, 6), vz: 0, g: 0, t: 0, life: 0.28, color: Math.random() < 0.5 ? P.Y : P.W, size: 1 });
+        } else {
+          centre(pic('leaf'), x, y, 1, 1, u * 10);
+          dot(x - (v.x1 - v.x0) * 0.08, y + 1, 1, P.M, 0.8);
+          dot(x - (v.x1 - v.x0) * 0.16, y + 2, 1, P.G, 0.6);
+        }
       }
       for (let i = parts.length - 1; i >= 0; i--) {
         const p = parts[i];
         p.t += dt;
-        if (p.t >= p.life) { parts.splice(i, 1); continue; }
+        if (p.t >= p.life) {
+          parts.splice(i, 1);
+          if (p.kind === 'burst') sparks(p.x, p.y, p.n, p.colors, 55); // (something that lands a moment after it is thrown)
+          continue;
+        }
         if (p.t < 0) continue;
         if (p.drag) { const f = Math.exp(-dt / p.drag * 3); p.vx *= f; p.vy *= f; }
         p.x += p.vx * dt; p.y += p.vy * dt; p.vz -= p.g * dt; p.z += p.vz * dt;
@@ -715,10 +760,28 @@ const TideRaidView = (() => {
         const u = p.t / p.life;
         if (p.kind === 'dust') centre(pic(u < 0.35 ? 'dust0' : u < 0.7 ? 'dust1' : 'dust2'), p.x, p.y - p.z, 1, 0.85 * (1 - u * 0.5));
         else if (p.kind === 'bit') dot(p.x, p.y - p.z, p.size, p.color, u > 0.7 ? 1 - (u - 0.7) / 0.3 : 1);
-        else if (p.kind === 'pow') centre(pic('pow'), p.x, p.y, u < 0.4 ? 1 : 2, u > 0.75 ? 0.6 : 1);
-        else if (p.kind === 'blink') centre(pic('blink'), p.x, p.y, u < 0.5 ? 2 : 1, 1 - u * 0.7, u * 2);
+        else if (p.kind === 'pow') centre(pic('pow'), p.x, p.y, u < 0.45 ? 1 : 2, u < 0.45 ? 1 : 0.4 * (1 - (u - 0.45) / 0.55) + 0.1);
+        else if (p.kind === 'ting') centre(pic('ting'), p.x, p.y, u < 0.5 ? 2 : 1, u > 0.6 ? 0.6 : 1);
+        else if (p.kind === 'warp') centre(pic(u < 0.34 ? 'warp0' : u < 0.67 ? 'warp1' : 'warp2'), p.x, p.y, 1, 1);
         else if (p.kind === 'leaf') centre(pic('leaf'), p.x, p.y - p.z, 1, 1 - u * u, p.spin + p.t * 9);
-        else if (p.kind === 'smoke') centre(pic('smoke' + p.pick), p.x, p.y - p.z, 1, 0.8 * (1 - u * u));
+        else if (p.kind === 'smoke') centre(pic('smoke' + p.pick), p.x, p.y - p.z, 1, 0.62 * (1 - u));
+      }
+      // gulls cross the island now and then, and their shadows with them
+      if (!calm) {
+        gullIn -= dt;
+        if (gullIn <= 0 && !gulls.length) {
+          gullIn = rnd(6, 12);
+          const dir = Math.random() < 0.5 ? 1 : -1, y0 = camY + rnd(-0.32, 0.2) * (H / k);
+          for (let j = Math.random() < 0.4 ? 2 : 1; j > 0; j--) gulls.push({ x: camX - dir * (W / k / 2 + 14 + j * 13), y: y0 + j * 8, vx: dir * rnd(40, 52), vy: rnd(-5, 5), ph: rnd(0, 6) });
+        }
+      }
+      for (let i = gulls.length - 1; i >= 0; i--) {
+        const g = gulls[i];
+        g.x += g.vx * dt; g.y += g.vy * dt;
+        if (Math.abs(g.x - camX) > W / k / 2 + 70) { gulls.splice(i, 1); continue; }
+        ctx.fillStyle = 'rgba(20,12,24,.16)';
+        ctx.fillRect(sx(g.x - 3), sy(g.y + 24), 6 * k, 2 * k);
+        centre(pic('gull' + (Math.floor(t * 5 + g.ph) % 2)), g.x, g.y + Math.round(Math.sin(t * 2 + g.ph) * 1.5), 1, 1);
       }
       if (parts.length > 400) parts.splice(0, parts.length - 400);
 
@@ -771,6 +834,7 @@ const TideRaidView = (() => {
         const p = pops[i];
         p.t += dt;
         if (p.t >= p.life) { pops.splice(i, 1); continue; }
+        if (p.t < 0) continue;
         const c = textPic(p.s, p.ink, null), d = textPic(p.s, P.k, null);
         if (!c) continue;
         const u = p.t / p.life, e = 1 - (1 - u) * (1 - u);
@@ -939,7 +1003,8 @@ const TideRaidView = (() => {
       }
 
       // how to steer, until it has been done
-      if (s.how && !s.over) {
+      const counting = /^\d+$/.test(s.count || '');
+      if (s.how && !s.over && !counting) {
         const lines = wrap(s.how, Math.min(SW - 24, 230));
         const hy = B - 30 - lines.length * 7;
         lines.forEach((l, i) => write(l, mid - widthOf(l) / 2, hy + i * 7, P.W));
@@ -955,6 +1020,11 @@ const TideRaidView = (() => {
         const nw = write(o.hero.name, x0 + 18, y0 + 4, P.Y);
         write(o.hero.passive, x0 + 18 + nw + 4, y0 + 4, P.l);
         void label;
+        // and, while everybody waits for the start, what that is good for
+        if (counting && o.hero.text) {
+          const lines = wrap(o.hero.text, Math.min(SW - 150, 170));
+          lines.forEach((l, i) => write(l, mid - widthOf(l) / 2, y0 - 4 - (lines.length - i) * 7, P.W));
+        }
       }
 
       // an arrow at the edge of the screen, to what I am after: it points one of eight ways, so that it stays crisp
@@ -962,7 +1032,7 @@ const TideRaidView = (() => {
         const dx = s.target.x * U * k - camPX, dy = s.target.y * U * k - camPY;
         const x0 = hx(safe.l + 20), x1 = W - hx(safe.r + 20), y0 = hx(T + 44), y1 = hx(B - 22);
         const px0 = W / 2 + dx, py0 = H / 2 + dy;
-        if (px0 < x0 || px0 > x1 || py0 < y0 || py0 > y1) {
+        if (px0 < hx(4) || px0 > W - hx(4) || py0 < hx(4) || py0 > H - hx(4)) { // only when it is off the screen
           // where the line from the middle of the screen to it leaves the part of the screen that is clear
           const f = Math.min(dx > 0 ? (x1 - W / 2) / dx : dx < 0 ? (x0 - W / 2) / dx : 9, dy > 0 ? (y1 - H / 2) / dy : dy < 0 ? (y0 - H / 2) / dy : 9);
           const px = W / 2 + dx * f, py = H / 2 + dy * f;
@@ -978,6 +1048,18 @@ const TideRaidView = (() => {
         }
       }
 
+      // I have been hit: the edge of the screen says so
+      if (hurt > 0.02) {
+        hurt = Math.max(0, hurt - dt * 2.6);
+        const b1 = hx(3), b2 = hx(6);
+        ctx.fillStyle = P.R;
+        ctx.globalAlpha = hurt * 0.55;
+        ctx.fillRect(0, 0, W, b1); ctx.fillRect(0, H - b1, W, b1); ctx.fillRect(0, b1, b1, H - 2 * b1); ctx.fillRect(W - b1, b1, b1, H - 2 * b1);
+        ctx.globalAlpha = hurt * 0.28;
+        ctx.fillRect(b1, b1, W - 2 * b1, b2 - b1); ctx.fillRect(b1, H - b2, W - 2 * b1, b2 - b1); ctx.fillRect(b1, b2, b2 - b1, H - 2 * b2); ctx.fillRect(W - b2, b2, b2 - b1, H - 2 * b2);
+        ctx.globalAlpha = 1;
+      }
+
       // how it ended
       if (s.over) {
         if (!overAt) overAt = t;
@@ -986,25 +1068,67 @@ const TideRaidView = (() => {
         const rows = s.over.rows || [];
         const bw = Math.min(SW - 12, Math.max(90, ...head.map((l) => widthOf(l, m) + 14), ...rows.map((r) => widthOf(r.name) + 22 + r.cards.length * 12)));
         const bh = head.length * 13 + 6 + rows.length * 15 + (rows.length ? 3 : 0);
-        const x0 = mid - bw / 2, y0 = Math.round(SH * 0.4 - bh / 2) - Math.round(Math.max(0, 1 - age / 0.18) * 10);
-        ctx.globalAlpha = clamp(age / 0.18, 0, 1) * 0.45;
+        // it drops in from above, and settles with a small bounce
+        const u = clamp(age / 0.26, 0, 1), back = 1 + 2.2 * Math.pow(u - 1, 3) + 1.2 * Math.pow(u - 1, 2);
+        const x0 = mid - bw / 2, rest = Math.round(SH * 0.4 - bh / 2), y0 = calm ? rest : Math.round(rest - (1 - back) * (rest + bh + 4));
+        ctx.globalAlpha = clamp(age / 0.2, 0, 1) * 0.5;
         ctx.fillStyle = P.n;
         ctx.fillRect(0, 0, W, H);
         ctx.globalAlpha = 1;
+        // confetti for a raid I have won, in three throws
+        if (s.over.won === true && !calm && cheered < 3 && age > 0.15 + cheered * 0.5) {
+          cheered++;
+          for (let i = 0; i < 26; i++) confetti.push({ x: rnd(0, SW), y: rnd(-30, -2), vx: rnd(-8, 8), vy: rnd(34, 70), ph: rnd(0, 6), color: [P.Y, P.W, P.R, P.M, P.U, P.P][i % 6] });
+        }
+        for (let i = confetti.length - 1; i >= 0; i--) {
+          const c = confetti[i];
+          c.y += c.vy * dt;
+          c.x += (c.vx + Math.sin(t * 5 + c.ph) * 14) * dt;
+          if (c.y > SH + 4) { confetti.splice(i, 1); continue; }
+          const wide = Math.floor(t * 7 + c.ph) % 2 === 0; // it turns as it falls
+          ctx.fillStyle = c.color;
+          ctx.fillRect(hx(c.x), hx(c.y), hx(wide ? 2 : 1), hx(wide ? 1 : 2));
+        }
         panel(x0, y0, bw, bh, 0.95);
         ctx.fillStyle = s.over.won === true ? P.Y : s.over.won === false ? P.r : P.g;
         ctx.fillRect(hx(x0), hx(y0), hx(bw), hx(2));
         head.forEach((l, i) => big(l, mid - widthOf(l, m) / 2, y0 + 6 + i * 13, s.over.won === false ? P.R : s.over.won === true ? P.Y : P.W, m));
+        // then who took what, one after the other, the cards popping in
         rows.forEach((r, i) => {
+          const at0 = 0.34 + i * 0.16;
+          if (age < at0 && !calm) return;
           const y = y0 + head.length * 13 + 7 + i * 15, rw = widthOf(r.name) + 10 + r.cards.length * 12, x = mid - rw / 2;
           ctx.fillStyle = P.k; ctx.fillRect(hx(x - 1), hx(y + 2), hx(7), hx(7));
           ctx.fillStyle = r.color; ctx.fillRect(hx(x), hx(y + 3), hx(5), hx(5));
           const nw = write(r.name, x + 9, y + 3, P.w);
-          r.cards.forEach((res, j) => { const c = cardPic(res || ''); ctx.drawImage(c, hx(x + 12 + nw + j * 12), hx(y), c.width * hk, c.height * hk); });
+          r.cards.forEach((res, j) => {
+            const since = age - at0 - 0.1 - j * 0.09;
+            if (since < 0 && !calm) return;
+            const c = cardPic(res || '');
+            ctx.drawImage(c, hx(x + 12 + nw + j * 12), hx(y - (since < 0.07 && !calm ? 3 : 0)), c.width * hk, c.height * hk);
+          });
         });
-        if (s.over.won === true && !cheered) { cheered = true; for (let i = 0; i < 40; i++) parts.push({ kind: 'bit', x: camX + rnd(-60, 60), y: camY - 20, z: rnd(10, 40), vx: rnd(-50, 50), vy: rnd(-20, 20), vz: rnd(30, 120), g: 200, t: 0, life: rnd(0.8, 1.6), color: [P.Y, P.W, P.R, P.M, P.U][i % 5], size: 2 }); }
       }
-      void dt;
+
+      // the raid opens out of the dark, and closes into it
+      if (firstT === null) firstT = t;
+      if (!calm) {
+        if (s.leave !== undefined) iris(1 - clamp(s.leave, 0, 1));
+        else if (t - firstT < 0.45) iris((t - firstT) / 0.45);
+      }
+    }
+    // Everything is dark but a round hole in the middle of the screen.
+    function iris(open) { // 0 shut … 1 open
+      const cx = W >> 1, cy = Math.round(H * 0.45), step = hk * 3;
+      const r = Math.floor((Math.hypot(cx, Math.max(cy, H - cy)) + step * 2) * open / step) * step;
+      ctx.fillStyle = P.n;
+      for (let y = 0; y < H; y += step) {
+        const dy = Math.abs(y + step / 2 - cy);
+        if (dy >= r) { ctx.fillRect(0, y, W, step); continue; }
+        const half = Math.floor(Math.sqrt(r * r - dy * dy) / step) * step;
+        ctx.fillRect(0, y, cx - half, step);
+        ctx.fillRect(cx + half, y, W - cx - half, step);
+      }
     }
 
     return { resize, frame, event, swing, at, ready };
