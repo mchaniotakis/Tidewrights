@@ -690,19 +690,24 @@ function liveScenario() {
   refused(() => E.applyAction(s, B, { type: 'offerTrade', give: { timber: 1 }, want: { fish: 1 } }), 'trading in the middle of a raid');
   refused(() => E.applyAction(s, A, { type: 'moveFog', hex: s.board.hexes.find((h) => h.id !== s.fog).id }), 'moving the fog again');
   // everybody has a character: one nobody else has, unless they chose
-  check.deepEqual(s.players.map((p) => p.hero), ['reaver', 'runner', 'netcaster']);
-  check.equal(E.viewFor(s, C).players[A].hero, 'reaver'); // and everybody sees who fights as what
-  check.deepEqual(E.createGame([{ id: 'a', name: 'Ann', hero: 'smuggler' }, { id: 'b', name: 'Ben', hero: 'smuggler' }, { id: 'c', name: 'Cy', hero: 'toString' }], {}, mulberry32(3))
-    .players.map((p) => p.name + ' ' + p.hero).sort(), ['Ann smuggler', 'Ben smuggler', 'Cy reaver']);
+  check.deepEqual(s.players.map((p) => p.hero), ['knight', 'wizard', 'druid']);
+  check.equal(E.viewFor(s, C).players[A].hero, 'knight'); // and everybody sees who fights as what
+  check.deepEqual(E.createGame([{ id: 'a', name: 'Ann', hero: 'thief' }, { id: 'b', name: 'Ben', hero: 'thief' }, { id: 'c', name: 'Cy', hero: 'toString' }], {}, mulberry32(3))
+    .players.map((p) => p.name + ' ' + p.hero).sort(), ['Ann thief', 'Ben thief', 'Cy knight']);
+  // a table saved when the characters had other names still means the same ones
+  check.deepEqual(E.createGame([{ id: 'a', name: 'Ann', hero: 'warden' }, { id: 'b', name: 'Ben', hero: 'smuggler' }, { id: 'c', name: 'Cy', hero: 'runner' }], {}, mulberry32(3))
+    .players.map((p) => p.name + ' ' + p.hero).sort(), ['Ann knight', 'Ben thief', 'Cy ranger']);
   // what the fight is about, as the arena wants it: the game steers for the bots
-  check.deepEqual(E.skirmishSetup(s), { id: 1, sides: [[0], [1], [2]], lead: A, guard: B, cap: 1, heroes: { 0: 'reaver', 1: 'runner', 2: 'netcaster' },
+  check.deepEqual(E.skirmishSetup(s), { id: 1, sides: [[0], [1], [2]], lead: A, guard: B, cap: 1, heroes: { 0: 'knight', 1: 'wizard', 2: 'druid' },
     hand: { timber: 2, stone: 0, reed: 0, fish: 1, pearl: 0 }, resources: ['timber', 'stone', 'reed', 'fish', 'pearl'], auto: [0, 1, 2] });
   s.players[B].bot = false;
   check.deepEqual(E.skirmishSetup(s).auto, [0, 1, 2].filter((i) => i !== B));
   s.players[B].bot = true;
   delete s.players[C].hero; // a game from before there were characters: by seat
   assert(E.heroOf(s, C) === arena.HERO_IDS[C] && E.skirmishSetup(s).heroes[C] === arena.HERO_IDS[C] && E.viewFor(s, A).players[C].hero === arena.HERO_IDS[C], 'a player without a character has one by their seat');
-  s.players[C].hero = 'netcaster';
+  s.players[C].hero = 'netcaster'; // and one from when the Druid was called something else: the same character
+  assert(E.heroOf(s, C) === 'druid' && E.skirmishSetup(s).heroes[C] === 'druid' && E.viewFor(s, A).players[C].hero === 'druid', 'an old name still means its character');
+  s.players[C].hero = 'druid';
   // the fight is over: Cy, who did not move the fog, carried a fish to their own beach
   assert(E.settleSkirmish(s, [{ pi: C, res: 'fish' }]) === true && s.skirmish === null && s.turn.step === 'main', 'the loot settles the raid and the turn goes on');
   assert(s.players[C].hand.fish === 1 && s.players[A].hand.fish === 0 && s.players[B].hand.fish === 0 && s.players[B].hand.timber === 2, 'a card belongs to whoever carried it off');
@@ -874,7 +879,7 @@ function arenaScenario() {
   const sum = (o) => Object.values(o).reduce((a, b) => a + b, 0);
   // Player 0 moved the fog and raids, player 1 defends. Neither of these
   // characters changes how walking, striking or taking a card goes.
-  const PLAIN = { 0: 'fogwalker', 1: 'runner', 2: 'runner', 3: 'runner' };
+  const PLAIN = { 0: 'wizard', 1: 'ranger', 2: 'ranger', 3: 'ranger' };
   const still = (sim) => { for (const f of sim.figures) arena.input(sim, f.pi, { x: f.x, y: f.y }); return sim; };
   const fresh = (over) => arena.create({ id: 9, sides: [[0], [1]], lead: 0, guard: 1, heroes: PLAIN, cap: 1, hand: { timber: 1, fish: 2 }, resources: R, ready: 0, ...over }, rng);
   // The same with every player holding their figure still, so that the game does not start steering them.
@@ -922,7 +927,12 @@ function arenaScenario() {
     assert(w.size === 2 * (w.R + arena.RIM) && w.c.x === w.size / 2, 'the island is not in the middle of its map');
   }
   assert(arena.plan(6, 6, 0, 1).R > arena.plan(2, 2, 0, 1).R && arena.plan(99, 2, 0, 1).R === arena.ISLAND.max, 'the island does not grow with the table');
-  for (const bad of [undefined, null, 7, 'toString', 'constructor', ['reaver'], {}]) assert(!arena.isHero(bad), 'that is no character');
+  for (const bad of [undefined, null, 7, 'toString', 'constructor', ['barbarian'], {}]) assert(!arena.isHero(bad), 'that is no character');
+  check.deepEqual(['warden', 'fogwalker', 'netcaster', 'smuggler', 'reaver', 'runner'].map(arena.heroId), arena.HERO_IDS); // what the characters were called once
+  check.deepEqual(arena.HERO_IDS.map(arena.heroId), arena.HERO_IDS);
+  for (const bad of [undefined, null, 7, 'toString', 'constructor', 'hasOwnProperty', 'Knight', ['knight'], {}]) assert(arena.heroId(bad) === null && !arena.isHero(bad), 'that is no character, and never was');
+  assert(!arena.isHero('warden') && arena.create({ id: 1, sides: [[0], [1]], lead: 0, guard: 1, heroes: { 0: 'warden', 1: 'nobody' }, hand: {}, resources: R }).figures.map((f) => f.hero).join() === 'knight,wizard',
+    'a fight takes an old name for its character, and anything else for the character of that seat');
   assert(arena.HERO_IDS.length === 6 && arena.HERO_IDS.every((h) => arena.isHero(h) && arena.KIT[h].length === 2 && arena.WAIT[h].big > arena.WAIT[h].small
     && ['passive', 'small', 'big'].every((k) => arena.HEROES[h][k].length === 2)), 'every character has a trait, a small ability and a big one');
 
@@ -1160,7 +1170,7 @@ function arenaScenario() {
   check.deepEqual(arena.outcome(sim).loot, [{ pi: 2, res: 'fish' }]); // the card is the teammate's who carried it home
 
   // ---- a beach is out of the fight
-  sim = duel('reaver', 'reaver');
+  sim = duel('barbarian', 'barbarian');
   [r, g] = sim.figures;
   w = sim.w;
   const edge = w.R - arena.BEACH;
@@ -1207,50 +1217,50 @@ function arenaScenario() {
   assert(!sim.figures[0].auto && sim.figures[1].auto, 'and for a bot from the start');
 
   // ---- the characters
-  // Reaver: soon back up, a charge, and a whirl
-  sim = duel('reaver', 'runner');
+  // Barbarian: soon back up, a charge, and a whirl
+  sim = duel('barbarian', 'ranger');
   [r, g] = sim.figures;
   place(r, P.x, P.y); place(g, P.x + 0.9, P.y);
   act(sim, 1, { strike: true });
-  assert(near(r.stun, arena.STUN / 2, 1e-9), 'a Reaver is knocked down for half as long');
-  sim = duel('reaver', 'runner');
+  assert(near(r.stun, arena.STUN / 2, 1e-9), 'a Barbarian is knocked down for half as long');
+  sim = duel('barbarian', 'ranger');
   [r, g] = sim.figures;
   place(r, P.x - 3, P.y); place(g, P.x, P.y + 0.8); face(r, 1, 0);
   act(sim, 0, { small: true });
-  assert(happened(sim, 'charge', 0) && r.dash && near(r.a1, arena.WAIT.reaver.small), 'a charge did not start');
+  assert(happened(sim, 'charge', 0) && r.dash && near(r.a1, arena.WAIT.barbarian.small), 'a charge did not start');
   act(sim, 0, { small: true });
-  assert(!happened(sim, 'charge', 0) && near(r.a1, arena.WAIT.reaver.small - TICK, 1e-6), 'an ability has to be waited for before it is used again');
+  assert(!happened(sim, 'charge', 0) && near(r.a1, arena.WAIT.barbarian.small - TICK, 1e-6), 'an ability has to be waited for before it is used again');
   until(sim, () => g.stun > 0 || !r.dash);
   assert(g.stun > 0 && !r.dash && happened(sim, 'hit', 0, 1, 0) && near(dist(g, { x: P.x, y: P.y + 0.8 }), arena.CHARGE.knock, 0.01) && g.x > P.x + 1, 'a charge goes for the opponent ahead and throws them down');
   const after = [r.x, r.y];
   run(sim, 0.3);
-  check.deepEqual([r.x, r.y], after); // and the Reaver stays where the charge ended
-  sim = duel('reaver', 'runner');
+  check.deepEqual([r.x, r.y], after); // and the Barbarian stays where the charge ended
+  sim = duel('barbarian', 'ranger');
   [r, g] = sim.figures;
   place(r, P.x - 2, P.y); place(g, P.x - 5, P.y); face(r, 1, 0);
   act(sim, 0, { small: true });
   run(sim, arena.CHARGE.time + 0.2);
   assert(!r.dash && g.stun === 0 && near(r.x, P.x - 2 + arena.CHARGE.dist, 0.05) && near(r.y, P.y), 'with nobody ahead a charge goes straight on: ' + [r.x - P.x, r.y - P.y]);
-  sim = duel('reaver', 'runner');
+  sim = duel('barbarian', 'ranger');
   [r, g] = sim.figures;
   park(sim, g);
   place(r, P.x - 2, P.y); face(r, 1, 0);
   arena.input(sim, 0, { x: P.x + 5, y: P.y, small: true });
   run(sim, arena.CHARGE.time + 0.5);
-  assert(r.x > P.x - 2 + arena.CHARGE.dist + 1, 'a Reaver who was on the way somewhere walks on after a charge');
-  sim = make({ sides: [[0, 2], [1, 3]], heroes: { 0: 'reaver', 1: 'runner', 2: 'runner', 3: 'warden' }, hand: { fish: 2 } });
+  assert(r.x > P.x - 2 + arena.CHARGE.dist + 1, 'a Barbarian who was on the way somewhere walks on after a charge');
+  sim = make({ sides: [[0, 2], [1, 3]], heroes: { 0: 'barbarian', 1: 'ranger', 2: 'ranger', 3: 'knight' }, hand: { fish: 2 } });
   [r1, r2, g1, g2] = sim.figures;
   place(r1, T.x, T.y); place(r2, T.x + 1, T.y); place(g1, T.x - arena.WHIRL.range + 0.1, T.y); place(g2, T.x, T.y + arena.WHIRL.range + 0.3);
   act(sim, 0, { big: true });
-  assert(happened(sim, 'whirl', 0) && g1.stun > 0 && near(g1.x, T.x - arena.WHIRL.range + 0.1 - arena.WHIRL.knock) && r2.stun === 0 && g2.stun === 0 && near(r1.a2, arena.WAIT.reaver.big),
-    'a whirl knocks down the opponents around the Reaver, and nobody else');
+  assert(happened(sim, 'whirl', 0) && g1.stun > 0 && near(g1.x, T.x - arena.WHIRL.range + 0.1 - arena.WHIRL.knock) && r2.stun === 0 && g2.stun === 0 && near(r1.a2, arena.WAIT.barbarian.big),
+    'a whirl knocks down the opponents around the Barbarian, and nobody else');
 
-  // Runner: light feet, a sprint, and slipping away
-  sim = duel('runner', 'netcaster');
+  // Ranger: light feet, a sprint, and slipping away
+  sim = duel('ranger', 'druid');
   [r, g] = sim.figures;
   check.equal(arena.pace(r), arena.SPEED);
   r.carry = 'fish';
-  assert(arena.pace(r) === arena.LIGHT && arena.LIGHT > arena.LOADED && arena.LIGHT < arena.SPEED && arena.pace({ ...r, hero: 'reaver' }) === arena.LOADED, 'a card hardly slows a Runner down');
+  assert(arena.pace(r) === arena.LIGHT && arena.LIGHT > arena.LOADED && arena.LIGHT < arena.SPEED && arena.pace({ ...r, hero: 'barbarian' }) === arena.LOADED, 'a card hardly slows a Ranger down');
   r.carry = null;
   place(r, P.x, P.y); park(sim, g);
   arena.input(sim, 0, { x: P.x - 9, y: P.y, small: true });
@@ -1258,7 +1268,7 @@ function arenaScenario() {
   assert(happened(sim, 'sprint', 0) === false && near(P.x - r.x, arena.SPEED * arena.SPRINT.speed, 0.05), 'a sprint is not faster: ' + (P.x - r.x));
   run(sim, arena.SPRINT.time - 1 + 0.1);
   assert(r.haste === 0 && arena.pace(r) === arena.SPEED, 'and it does not pass');
-  sim = duel('runner', 'netcaster');
+  sim = duel('ranger', 'druid');
   [r, g] = sim.figures;
   place(r, P.x, P.y); place(g, P.x + 1, P.y);
   r.root = 1; r.slow = 1;
@@ -1266,20 +1276,20 @@ function arenaScenario() {
   assert(happened(sim, 'slip', 0) && r.root === 0 && r.slow === 0 && flag(sim, 1, 0, 'slip'), 'slipping away shakes off a net');
   arena.input(sim, 1, { strike: true, small: true, big: true });
   arena.step(sim, TICK, rng);
-  assert(r.stun === 0 && r.root === 0 && r.slow === 0 && happened(sim, 'miss', 1) && g.a1 === 0 && g.a2 === 0, 'and nothing touches a Runner who has slipped away');
+  assert(r.stun === 0 && r.root === 0 && r.slow === 0 && happened(sim, 'miss', 1) && g.a1 === 0 && g.a2 === 0, 'and nothing touches a Ranger who has slipped away');
   run(sim, Math.max(arena.SLIP, arena.COOLDOWN) + 0.1);
   act(sim, 1, { strike: true });
   assert(r.stun > 0, 'but only for a moment');
 
-  // Netcaster: a long gaff, a net, and the riptide
-  sim = duel('runner', 'netcaster');
+  // Druid: a long gaff, a net, and the riptide
+  sim = duel('ranger', 'druid');
   [r, g] = sim.figures;
   place(r, P.x, P.y); place(g, P.x + arena.REACH + arena.GAFF - 0.1, P.y);
   act(sim, 0, { strike: true });
-  assert(g.stun === 0, 'everybody reaches as far as the Netcaster');
+  assert(g.stun === 0, 'everybody reaches as far as the Druid');
   act(sim, 1, { strike: true });
-  assert(r.stun > 0 && arena.reach(g) === arena.REACH + arena.GAFF, 'the Netcaster reaches farther');
-  sim = three({ heroes: { 0: 'runner', 1: 'netcaster', 2: 'runner' } });
+  assert(r.stun > 0 && arena.reach(g) === arena.REACH + arena.GAFF, 'the Druid reaches farther');
+  sim = three({ heroes: { 0: 'ranger', 1: 'druid', 2: 'ranger' } });
   [r, g, c] = sim.figures;
   w = sim.w;
   park(sim, r); park(sim, c);
@@ -1290,8 +1300,8 @@ function arenaScenario() {
   place(r, Q.x + 2, Q.y); place(c, Q.x - arena.NET.range + 0.5, Q.y);
   arena.input(sim, 0, { x: Q.x + 6, y: Q.y });
   act(sim, 1, { small: true });
-  assert(happened(sim, 'net', 1, 2) && near(c.root, arena.NET.time) && r.root === 0 && near(g.a1, arena.WAIT.netcaster.small), 'a net goes for whoever carries a card');
-  sim = three({ heroes: { 0: 'runner', 1: 'netcaster', 2: 'runner' } });
+  assert(happened(sim, 'net', 1, 2) && near(c.root, arena.NET.time) && r.root === 0 && near(g.a1, arena.WAIT.druid.small), 'a net goes for whoever carries a card');
+  sim = three({ heroes: { 0: 'ranger', 1: 'druid', 2: 'ranger' } });
   [r, g, c] = sim.figures;
   park(sim, c);
   place(g, Q.x, Q.y); place(r, w.stores[3].x, w.stores[3].y);
@@ -1304,7 +1314,7 @@ function arenaScenario() {
   assert(r.carry === null && r.grab === 0 && flag(sim, 1, 0, 'root'), 'and takes no card, though they stand in a store');
   run(sim, 0.5);
   assert(r.root === 0 && r.x < held[0] - 0.5, 'until the net comes off');
-  sim = three({ heroes: { 0: 'runner', 1: 'netcaster', 2: 'runner' } });
+  sim = three({ heroes: { 0: 'ranger', 1: 'druid', 2: 'ranger' } });
   [r, g, c] = sim.figures;
   place(g, Q.x, Q.y); place(r, Q.x + arena.RIP.range + 0.5, Q.y); place(c, Q.x + arena.RIP.range + 0.5, Q.y + 1);
   act(sim, 1, { big: true });
@@ -1312,41 +1322,41 @@ function arenaScenario() {
   place(r, Q.x + 4.5, Q.y); place(c, Q.x - 1.5, Q.y);
   act(sim, 1, { big: true });
   assert(happened(sim, 'rip', 1) && near(r.x, Q.x + 4.5 - arena.RIP.pull, 0.07) && near(c.x, Q.x - 1, 0.07) && near(r.slow, arena.RIP.slow) && c.slow > 0 && r.stun === 0
-    && arena.pace(r) === arena.SPEED * arena.SLOW && near(g.a2, arena.WAIT.netcaster.big), 'the riptide drags every opponent nearby to the Netcaster, and slows them');
+    && arena.pace(r) === arena.SPEED * arena.SLOW && near(g.a2, arena.WAIT.druid.big), 'the riptide drags every opponent nearby to the Druid, and slows them');
 
-  // Warden: a shield, a shove, and a barricade
-  sim = duel('warden', 'runner');
+  // Knight: a shield, a shove, and a barricade
+  sim = duel('knight', 'ranger');
   [r, g] = sim.figures;
   w = sim.w;
   give(sim, r, 'fish');
   place(r, P.x, P.y); place(g, P.x + 0.9, P.y);
-  assert(flag(sim, 1, 0, 'block'), 'a Warden\'s shield is not shown');
+  assert(flag(sim, 1, 0, 'block'), 'a Knight\'s shield is not shown');
   act(sim, 1, { strike: true });
-  assert(r.stun === 0 && r.carry === 'fish' && r.x === P.x && happened(sim, 'block', 1, 0) && near(r.block, arena.BLOCK) && !flag(sim, 1, 0, 'block'), 'a Warden\'s shield stops a hit');
+  assert(r.stun === 0 && r.carry === 'fish' && r.x === P.x && happened(sim, 'block', 1, 0) && near(r.block, arena.BLOCK) && !flag(sim, 1, 0, 'block'), 'a Knight\'s shield stops a hit');
   run(sim, arena.COOLDOWN);
   act(sim, 1, { strike: true });
   assert(r.stun > 0 && r.carry === null, 'but not the next one');
   run(sim, arena.BLOCK);
   assert(r.block === 0 && flag(sim, 1, 0, 'block'), 'until it is back');
-  sim = duel('runner', 'warden');
+  sim = duel('ranger', 'knight');
   [r, g] = sim.figures;
   place(g, w.stores[3].x + 0.5, w.stores[3].y); place(r, w.stores[3].x, w.stores[3].y);
   run(sim, 0.5);
   assert(r.grab > 0.4, 'the raider is not at the store');
   const before = { x: r.x, y: r.y };
   act(sim, 1, { small: true });
-  assert(happened(sim, 'shove', 1) && near(dist(r, before), arena.SHOVE.push, 0.12) && r.x < before.x && r.stun === 0 && r.grab === 0 && near(g.a1, arena.WAIT.warden.small), 'a shove throws an opponent back, out of the store');
+  assert(happened(sim, 'shove', 1) && near(dist(r, before), arena.SHOVE.push, 0.12) && r.x < before.x && r.stun === 0 && r.grab === 0 && near(g.a1, arena.WAIT.knight.small), 'a shove throws an opponent back, out of the store');
   place(r, g.x + arena.SHOVE.range + 0.3, g.y);
   g.a1 = 0;
   act(sim, 1, { small: true });
   assert(!sim.events.length && g.a1 === 0, 'a shove with nobody near is not spent');
-  sim = duel('runner', 'warden');
+  sim = duel('ranger', 'knight');
   [r, g] = sim.figures;
   place(g, P.x, P.y); face(g, 0, -1);
   place(r, P.x + 0.3, P.y + 0.2);
   act(sim, 1, { big: true });
   assert(happened(sim, 'wall', 1) && sim.w.walls.length === 1 && near(g.y, P.y - arena.WALL.r - arena.BODY) && g.x === P.x && g.ty === g.y
-    && near(dist(r, { x: P.x, y: P.y }), arena.WALL.r + arena.BODY), 'a barricade rises where the Warden stood, and everybody is outside it');
+    && near(dist(r, { x: P.x, y: P.y }), arena.WALL.r + arena.BODY), 'a barricade rises where the Knight stood, and everybody is outside it');
   check.deepEqual(arena.frame(sim, 0).w, [[n2(P.x), n2(P.y)]]);
   place(r, P.x - 3, P.y);
   arena.input(sim, 0, { x: P.x + 3, y: P.y });
@@ -1358,24 +1368,24 @@ function arenaScenario() {
   run(sim, 2);
   assert(near(r.x, P.x, 0.05), 'and then the way is free');
 
-  // Fogwalker: the veil, a step through the fog, and a fog bank
-  sim = three({ heroes: { 0: 'fogwalker', 1: 'runner', 2: 'runner' }, cap: 2 });
+  // Wizard: the veil, a step through the fog, and a fog bank
+  sim = three({ heroes: { 0: 'wizard', 1: 'ranger', 2: 'ranger' }, cap: 2 });
   [r, g, c] = sim.figures;
   w = sim.w;
   place(r, Q.x, Q.y); place(g, Q.x + arena.VEIL + 0.5, Q.y); place(c, Q.x - arena.VEIL + 0.5, Q.y);
   arena.step(sim, TICK, rng);
-  assert(arena.sees(sim, 0, r) && !arena.sees(sim, 1, r) && arena.sees(sim, 2, r) && arena.sees(sim, -1, r) && arena.sees(sim, 0, g) && arena.sees(sim, 2, g), 'a Fogwalker is seen from close by alone');
+  assert(arena.sees(sim, 0, r) && !arena.sees(sim, 1, r) && arena.sees(sim, 2, r) && arena.sees(sim, -1, r) && arena.sees(sim, 0, g) && arena.sees(sim, 2, g), 'a Wizard is seen from close by alone');
   assert(arena.frame(sim, 1).f[0] === 0 && Array.isArray(arena.frame(sim, 2).f[0]) && Array.isArray(arena.frame(sim, 0).f[0]) && Array.isArray(arena.frame(sim, -1).f[0]) && arena.frame(sim, 1).f.length === 3,
-    'a Fogwalker who is not seen is left out of the picture');
+    'a Wizard who is not seen is left out of the picture');
   place(c, Q.x - arena.VEIL - 0.5, Q.y);
-  assert(!arena.sees(sim, 2, r) && !arena.sees(sim, -1, r) && arena.frame(sim, -1).f[0] === 0, 'somebody watching sees a Fogwalker when an opponent does');
+  assert(!arena.sees(sim, 2, r) && !arena.sees(sim, -1, r) && arena.frame(sim, -1).f[0] === 0, 'somebody watching sees a Wizard when an opponent does');
   face(r, 0, -1);
   act(sim, 0, { small: true });
-  assert(near(r.y, Q.y - arena.STEP) && r.x === Q.x && r.ty === r.y && near(r.a1, arena.WAIT.fogwalker.small)
-    && sim.events.some((e) => e[0] === 'step' && e[1] === 0 && near(e[2], Q.x) && near(e[3], Q.y)), 'a step through the fog carries a Fogwalker ahead, to stay');
-  assert(arena.frame(sim, 0).ev.some((e) => e[0] === 'step') && !arena.frame(sim, 1).ev.length && !arena.frame(sim, 2).ev.length && !arena.frame(sim, -1).ev.length, 'what a hidden Fogwalker does is told to nobody else');
+  assert(near(r.y, Q.y - arena.STEP) && r.x === Q.x && r.ty === r.y && near(r.a1, arena.WAIT.wizard.small)
+    && sim.events.some((e) => e[0] === 'step' && e[1] === 0 && near(e[2], Q.x) && near(e[3], Q.y)), 'a step through the fog carries a Wizard ahead, to stay');
+  assert(arena.frame(sim, 0).ev.some((e) => e[0] === 'step') && !arena.frame(sim, 1).ev.length && !arena.frame(sim, 2).ev.length && !arena.frame(sim, -1).ev.length, 'what a hidden Wizard does is told to nobody else');
   r.stun = 0.3;
-  assert(arena.sees(sim, 1, r), 'a Fogwalker who is down is seen');
+  assert(arena.sees(sim, 1, r), 'a Wizard who is down is seen');
   r.stun = 0;
   r.carry = 'fish';
   assert(arena.sees(sim, 1, r) && arena.frame(sim, 1).f[0][3] === 4, 'and so is one who carries a card');
@@ -1383,14 +1393,14 @@ function arenaScenario() {
   r.grab = 0.2;
   assert(arena.sees(sim, 2, r), 'or takes one');
   r.grab = 0;
-  sim = three({ heroes: { 0: 'fogwalker', 1: 'runner', 2: 'runner' } });
+  sim = three({ heroes: { 0: 'wizard', 1: 'ranger', 2: 'ranger' } });
   [r, g, c] = sim.figures;
   park(sim, c);
   const hut2 = sim.w.huts[0];
   place(r, hut2.x - 1.8, hut2.y); face(r, 1, 0);
   act(sim, 0, { small: true });
   assert(r.x > hut2.x && clearOfHuts(r), 'a step through the fog goes through a hut, and never ends in one');
-  sim = three({ heroes: { 0: 'fogwalker', 1: 'runner', 2: 'fogwalker' } });
+  sim = three({ heroes: { 0: 'wizard', 1: 'ranger', 2: 'wizard' } });
   [r, g, c] = sim.figures;
   place(r, Q.x, Q.y); place(g, Q.x + arena.BANK.r - 0.3, Q.y); place(c, Q.x - arena.BANK.r - 0.5, Q.y);
   act(sim, 0, { big: true });
@@ -1403,23 +1413,23 @@ function arenaScenario() {
   run(sim, arena.BANK.time + 0.5);
   assert(!sim.clouds.length && g.slow === 0 && g.blind === 0, 'a fog bank lifts again');
 
-  // Smuggler: quick hands, a snatch, and sand
-  sim = duel('smuggler', 'runner');
+  // Thief: quick hands, a snatch, and sand
+  sim = duel('thief', 'ranger');
   [r, g] = sim.figures;
   w = sim.w;
   park(sim, g);
   place(r, w.stores[3].x, w.stores[3].y);
   run(sim, arena.GRAB / 2 + 0.1);
-  assert(r.carry === 'fish', 'a Smuggler empties a store twice as fast');
-  sim = duel('smuggler', 'runner', { cap: 2 });
+  assert(r.carry === 'fish', 'a Thief empties a store twice as fast');
+  sim = duel('thief', 'ranger', { cap: 2 });
   [r, g] = sim.figures;
   park(sim, g);
   sim.cards.push({ x: P.x, y: P.y, res: 'fish', t: 1 });
   sim.pool.fish--;
   place(r, P.x + arena.PICK * 2 - 0.1, P.y);
   arena.step(sim, TICK, rng);
-  assert(r.carry === 'fish' && happened(sim, 'pick', 0), 'a Smuggler picks a card up from farther away');
-  sim = three({ heroes: { 0: 'smuggler', 1: 'smuggler', 2: 'runner' }, cap: 2 });
+  assert(r.carry === 'fish' && happened(sim, 'pick', 0), 'a Thief picks a card up from farther away');
+  sim = three({ heroes: { 0: 'thief', 1: 'thief', 2: 'ranger' }, cap: 2 });
   [r, g, c] = sim.figures;
   w = sim.w;
   park(sim, g);
@@ -1428,19 +1438,19 @@ function arenaScenario() {
   assert(!sim.events.length && r.a1 === 0, 'a snatch with nothing to take is not spent');
   give(sim, c, 'fish');
   act(sim, 0, { small: true });
-  assert(r.carry === 'fish' && c.carry === null && c.stun === 0 && happened(sim, 'snatch', 0, 2) && near(r.a1, arena.WAIT.smuggler.small), 'a Smuggler snatches the card out of an opponent\'s hands');
+  assert(r.carry === 'fish' && c.carry === null && c.stun === 0 && happened(sim, 'snatch', 0, 2) && near(r.a1, arena.WAIT.thief.small), 'a Thief snatches the card out of an opponent\'s hands');
   give(sim, c, 'fish');
   r.a1 = 0;
   act(sim, 0, { small: true });
   assert(c.carry === 'fish' && r.a1 === 0, 'but not a second one');
   place(g, c.x + 0.5, c.y);
   act(sim, 1, { small: true });
-  assert(c.carry === null && g.carry === null && sim.pool.fish === 1 && happened(sim, 'snatch', 1, 2), 'a defending Smuggler snatches it back into the store');
-  sim = three({ heroes: { 0: 'smuggler', 1: 'reaver', 2: 'reaver' } });
+  assert(c.carry === null && g.carry === null && sim.pool.fish === 1 && happened(sim, 'snatch', 1, 2), 'a defending Thief snatches it back into the store');
+  sim = three({ heroes: { 0: 'thief', 1: 'barbarian', 2: 'barbarian' } });
   [r, g, c] = sim.figures;
   place(r, Q.x, Q.y); place(g, Q.x + 1, Q.y); place(c, Q.x - arena.SAND.range - 0.5, Q.y);
   act(sim, 0, { big: true });
-  assert(happened(sim, 'sand', 0) && near(g.blind, arena.SAND.time) && near(g.mute, arena.SAND.time) && c.blind === 0 && flag(sim, 0, 1, 'mute') && flag(sim, 0, 1, 'blind'), 'sand is not thrown at the opponents around the Smuggler');
+  assert(happened(sim, 'sand', 0) && near(g.blind, arena.SAND.time) && near(g.mute, arena.SAND.time) && c.blind === 0 && flag(sim, 0, 1, 'mute') && flag(sim, 0, 1, 'blind'), 'sand is not thrown at the opponents around the Thief');
   arena.input(sim, 1, { strike: true, small: true, big: true });
   arena.step(sim, TICK, rng);
   assert(r.stun === 0 && g.cd === 0 && g.a1 === 0 && g.a2 === 0 && !g.dash && !sim.events.length, 'with sand in their eyes nobody strikes or uses an ability');
@@ -1458,7 +1468,7 @@ function arenaScenario() {
   assert(fr.f[0][3] === 4 && fg.f[0][3] === 4 && fw.f[0][3] === 9 && fw.f[1][3] === 0, 'which card is carried is for those in the fight to see');
   check.deepEqual(fg.pool, [1, 0, 0, 1, 0]);
   assert(!('pool' in JSON.parse(JSON.stringify(fr))) && !('pool' in JSON.parse(JSON.stringify(fw))), 'what is left in the stores is for the defenders alone');
-  check.deepEqual([fr.id, fr.cap, fr.got, fr.ph, fr.lead, fr.guard, fr.n, fr.who, fr.f[0].slice(0, 2)], [9, 2, 0, 1, 0, 1, arena.TIME * 1000, [[0, 0, 4], [1, 1, 1]], [n2(P.x), n2(P.y)]]);
+  check.deepEqual([fr.id, fr.cap, fr.got, fr.ph, fr.lead, fr.guard, fr.n, fr.who, fr.f[0].slice(0, 2)], [9, 2, 0, 1, 0, 1, arena.TIME * 1000, [[0, 0, arena.HERO_IDS.indexOf('wizard')], [1, 1, arena.HERO_IDS.indexOf('ranger')]], [n2(P.x), n2(P.y)]]);
   assert(fr.t === Math.round(sim.t * 1000) && JSON.stringify(fr).length < 300, 'a picture of the island is small: ' + JSON.stringify(fr).length);
   const crowd = arena.create({ id: 1, sides: [[0], [1], [2], [3], [4], [5]], lead: 0, guard: 1, cap: 2, hand: { fish: 2 }, resources: R, ready: 0, auto: [0, 1, 2, 3, 4, 5] }, rng);
   let most = 0;

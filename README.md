@@ -88,12 +88,15 @@ steering a character on their own screen.
 - The raid ends when the cards it may take are home, or when time is up. A
   card that is not home by then stays with its owner.
 
-Touch the island, or keep a finger on it, to walk. Three buttons strike and use
-your two abilities. On a computer: the arrow keys or WASD to walk, Space to
-strike, Q and E for the abilities. The view follows your own figure, a small
-map shows the whole island, and an arrow at the edge of the screen points to
-where you want to be. A figure whose player does not touch it is steered by
-the game, as the bots' figures are.
+On a phone the left thumb walks and the right thumb fights: a stick appears
+wherever the left thumb is put down, and three round buttons on the right
+strike and use your two abilities. A button that is not ready fills up like a
+clock, with the seconds left in the middle. On a computer: the arrow keys or
+WASD to walk (or click where to go), Space to strike, Q and E for the
+abilities. The view follows your own figure, a small map shows the whole
+island, and an arrow at the edge of the screen points to where you want to
+be. A figure whose player does not touch it is steered by the game, as the
+bots' figures are.
 
 Everybody fights as one of six **characters**, picked in the lobby (the host
 picks for the bots) and kept for the whole game. Each has a trait that is
@@ -101,15 +104,15 @@ always on, a small ability, and a big one that takes longer to come back.
 
 | Character | Trait | Small ability | Big ability |
 | --- | --- | --- | --- |
-| Reaver | Sea legs: knocked down for half as long | Charge: dash at an opponent ahead and knock them down | Whirl: knock down every opponent around you |
-| Runner | Light feet: a card hardly slows you down | Sprint: run much faster for a moment | Slip away: for a moment nothing can touch you |
-| Netcaster | Long gaff: your strike reaches farther | Net: an opponent nearby cannot move or take a card | Riptide: drag every opponent nearby to you, and slow them |
-| Warden | Shield: stops one hit every 6 seconds | Shove: throw back every opponent next to you | Barricade: a wall rises where you stand |
-| Fogwalker | Veil: opponents see you only from close by, or when you carry a card | Fog step: jump a few paces ahead, through anything | Fog bank: opponents in it are slow and cannot strike |
-| Smuggler | Quick hands: empty a store twice as fast, pick up loose cards from farther away | Snatch: take the card out of an opponent's hands | Sand: the opponents around you cannot strike or use abilities |
+| Knight | Shield: stops one hit every 6 seconds | Bash: throw back every opponent next to you | Wall: a stone wall rises where you stand |
+| Wizard | Cloak: opponents see you only from close by, or when you carry a card | Blink: jump a few paces ahead, through anything | Mist: opponents in the cloud are slow and cannot strike |
+| Druid | Long staff: your strike reaches farther | Roots: an opponent nearby cannot move or take a card | Vines: drag every opponent nearby to you, and slow them |
+| Thief | Quick hands: empty a store twice as fast, pick up loose cards from farther away | Snatch: take the card out of an opponent's hands | Smoke: the opponents around you cannot strike or use abilities |
+| Barbarian | Tough: knocked down for half as long | Charge: dash at an opponent ahead and knock them down | Whirl: knock down every opponent around you |
+| Ranger | Light feet: a card hardly slows you down | Sprint: run much faster for a moment | Dodge: for a moment nothing can touch you |
 
-When the game steers every figure, a raid on a hut comes away with a card a
-little under nine times in ten, and at a table of three about two thirds of
+When the game steers every figure, a raid on a hut comes away with a card
+about nine times in ten, and at a table of three about three quarters of
 those cards go to whoever moved the fog. How people fare against each other
 will differ. Every number of the fight (speeds, reach, how long an ability
 takes to come back) is at the top of `public/arena.js`.

@@ -121,7 +121,7 @@ function revive(data, fallbackCode) {
   for (const s of data.seats.slice(0, MAX_SEATS)) {
     if (!s || typeof s.id !== 'string' || typeof s.name !== 'string') return null;
     const token = !s.bot && typeof s.token === 'string' && TOKEN_RE.test(s.token) ? s.token : null;
-    seats.push({ id: s.id, token, name: s.name, color: COLORS.includes(s.color) ? s.color : COLORS[0], bot: !!s.bot, hero: arena.isHero(s.hero) ? s.hero : null });
+    seats.push({ id: s.id, token, name: s.name, color: COLORS.includes(s.color) ? s.color : COLORS[0], bot: !!s.bot, hero: arena.heroId(s.hero) });
   }
   for (const s of seats) if (!s.hero) s.hero = freeHero(seats); // a table from before there were characters
   const game = data.game && typeof data.game === 'object' && Array.isArray(data.game.players) && data.game.board ? data.game : null;

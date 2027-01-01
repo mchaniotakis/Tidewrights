@@ -3003,7 +3003,7 @@ function arenaGoal(f, sf) {
   if (f.ph === 0) return ar.guard ? 'They are coming for your stores. Get ready!' : 'Get ready: take a card, and carry it to your beach.';
   if ((sf[2] & F.auto) && !ar.mine) return 'The game is steering your figure. Walk to take over.';
   if (sf[2] & F.down) return 'Knocked down!';
-  if (sf[2] & F.root) return 'Caught in a net!';
+  if (sf[2] & F.root) return 'Held fast by roots!';
   const carriers = f.f.map((x, i) => (x && x[3] ? i : -1)).filter((i) => i >= 0);
   const foe = carriers.find((i) => f.who[i][1] !== ar.side), mate = carriers.find((i) => f.who[i][1] === ar.side && i !== ar.me);
   if (ar.guard) {
@@ -3236,20 +3236,20 @@ function arenaEvents(f) {
       case 'charge': arenaFx('word', x, y, 'Charge!', 500); if (e[1] === me) tone([220, 330], 0.05, 0.1); break;
       case 'whirl': arenaFx('ring burst', x, y, null, 420, A.WHIRL.range); tone([196, 262, 196], 0.05, 0.1); break;
       case 'sprint': arenaFx('word', x, y, 'Sprint!', 500); if (e[1] === me) tone([523, 659, 784], 0.04, 0.08); break;
-      case 'slip': arenaFx('word', x, y, 'Slip!', 500); if (e[1] === me) tone([784, 1047], 0.05, 0.08); break;
+      case 'slip': arenaFx('word', x, y, 'Dodge!', 500); if (e[1] === me) tone([784, 1047], 0.05, 0.08); break;
       case 'net':
-        if (other) arenaFx('word', other[0], other[1], 'Netted!', 700);
+        if (other) arenaFx('word', other[0], other[1], 'Rooted!', 700);
         if (e[2] === me) { tone([233, 175], 0.08, 0.13); buzz(90); } else tone([311], 0.05, 0.06);
         break;
       case 'rip': arenaFx('ring pull', x, y, null, 480, A.RIP.range); tone([147, 131, 117], 0.07, 0.1); break;
       case 'shove': arenaFx('ring burst', x, y, null, 380, A.SHOVE.range); tone([175, 233], 0.05, 0.1); break;
-      case 'wall': arenaFx('word', x, y, 'Barricade!', 600); tone([131, 131], 0.06, 0.1); break;
+      case 'wall': arenaFx('word', x, y, 'Wall!', 600); tone([131, 131], 0.06, 0.1); break;
       case 'step':
         arenaFx('puff', e[2], e[3], null, 500);
         arenaFx('puff', x, y, null, 500);
         if (e[1] === me) tone([622, 932], 0.05, 0.08);
         break;
-      case 'bank': arenaFx('word', x, y, 'Fog!', 600); tone([156, 185], 0.1, 0.08); break;
+      case 'bank': arenaFx('word', x, y, 'Mist!', 600); tone([156, 185], 0.1, 0.08); break;
       case 'snatch':
         if (other) arenaFx('pow', other[0], other[1], 'Snatched!', 700);
         if (e[2] === me) { tone([196, 147], 0.09, 0.13); buzz(120); } else tone([740, 988], 0.05, 0.09);

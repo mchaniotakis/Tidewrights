@@ -103,7 +103,8 @@ const A = 'tokenAAAAAAAAAAAA', B = 'tokenBBBBBBBBBBBB', C = 'tokenCCCCCCCCCCCC',
 // fog is hers to move, and the other player has a hut where the two `tiles`
 // meet. Ann also holds a scout, so she can move the fog a second time.
 function raidSave(code, bot, raids = 'duel') {
-  const game = E.createGame([{ id: 's1', name: 'Ann', color: 'red' }, { id: 's2', name: bot || 'Ben', color: 'blue', bot: !!bot }], { raids });
+  // Neither of these characters changes what the other side is shown of a fight.
+  const game = E.createGame([{ id: 's1', name: 'Ann', color: 'red', hero: 'barbarian' }, { id: 's2', name: bot || 'Ben', color: 'blue', bot: !!bot, hero: 'ranger' }], { raids });
   const ann = game.players.findIndex((p) => p.id === 's1'), other = 1 - ann;
   const corner = game.board.vertices.find((v) => v.hexes.length >= 2 && !v.hexes.includes(game.fog));
   game.phase = 'play';
@@ -205,17 +206,17 @@ async function main() {
   await a.wait((s) => s.state.seats.length === 3, 'three are seated');
   const heroOf = (s, id) => s.state.seats.find((x) => x.id === id).hero;
   const pick = (token, hero, id) => api({ type: 'hero', token, t: code, hero, id });
-  ok(heroOf(a, 's1') === 'reaver' && heroOf(a, 's2') === 'runner' && heroOf(a, 's3') === 'netcaster', 'whoever sits down is given a character nobody else has');
-  ok((await pick(B, 'warden')).ok, 'Ben picks another');
-  await a.wait((s) => heroOf(s, 's2') === 'warden', 'and everyone sees it');
-  ok((await pick(A, 'warden')).ok, 'two players may fight as the same character');
-  for (const bad of ['toString', 'constructor', 'Warden', '', 7, null, ['reaver'], { a: 1 }]) ok(!(await pick(B, bad)).ok, 'a character that does not exist is refused');
-  ok(!(await pick(B, 'smuggler', 's3')).ok && !(await pick(B, 'smuggler', 's1')).ok, 'nobody chooses for somebody else');
-  ok((await pick(A, 'fogwalker', 's3')).ok, 'but the host chooses for a bot');
-  ok(!(await pick(A, 'smuggler', 's2')).ok, 'not for a person');
-  ok(!(await pick(D, 'smuggler')).ok, 'and whoever has no seat has no character');
-  await a.wait((s) => heroOf(s, 's1') === 'warden' && heroOf(s, 's3') === 'fogwalker', 'the table shows who fights as what');
-  ok(heroOf(a, 's2') === 'warden', 'and what was refused changed nothing');
+  ok(heroOf(a, 's1') === 'knight' && heroOf(a, 's2') === 'wizard' && heroOf(a, 's3') === 'druid', 'whoever sits down is given a character nobody else has');
+  ok((await pick(B, 'thief')).ok, 'Ben picks another');
+  await a.wait((s) => heroOf(s, 's2') === 'thief', 'and everyone sees it');
+  ok((await pick(A, 'thief')).ok, 'two players may fight as the same character');
+  for (const bad of ['toString', 'constructor', 'Knight', 'warden', '', 7, null, ['barbarian'], { a: 1 }]) ok(!(await pick(B, bad)).ok, 'a character that does not exist is refused');
+  ok(!(await pick(B, 'ranger', 's3')).ok && !(await pick(B, 'ranger', 's1')).ok, 'nobody chooses for somebody else');
+  ok((await pick(A, 'wizard', 's3')).ok, 'but the host chooses for a bot');
+  ok(!(await pick(A, 'ranger', 's2')).ok, 'not for a person');
+  ok(!(await pick(D, 'ranger')).ok, 'and whoever has no seat has no character');
+  await a.wait((s) => heroOf(s, 's1') === 'thief' && heroOf(s, 's3') === 'wizard', 'the table shows who fights as what');
+  ok(heroOf(a, 's2') === 'thief', 'and what was refused changed nothing');
 
   // ---- lobby: a dropped player takes their seat back by name
   b.close();
@@ -224,7 +225,7 @@ async function main() {
   ok((await api({ type: 'join', token: NEW, t: code, name: 'ben' })).ok, 'Ben rejoins from another device by name');
   const b2 = stream(code, NEW);
   await b2.wait((s) => s.state && s.state.you === 's2', 'and gets the same seat');
-  ok(a.state.seats.filter((x) => !x.bot).length === 2 && a.state.seats.find((x) => x.id === 's2').hero === 'warden', 'no duplicate seat was made, and his character is still his');
+  ok(a.state.seats.filter((x) => !x.bot).length === 2 && a.state.seats.find((x) => x.id === 's2').hero === 'thief', 'no duplicate seat was made, and his character is still his');
 
   // ---- team games: a seat's colour is its team
   const T = (body) => api({ t: other, ...body });
@@ -281,8 +282,8 @@ async function main() {
   ok(a.state.game.options.style === 'classic' && a.state.game.costs.keep.ore === 3, 'the game uses Classic costs');
   ok(a.state.game.teams === null && a.state.game.goal === 10, 'a free-for-all has no teams');
   const as = (name) => a.state.game.players.find((p) => p.name === name).hero;
-  ok(as('Ann') === 'warden' && as('Ben') === 'warden' && a.state.game.players.find((p) => p.bot).hero === 'fogwalker', 'everybody plays the character they had in the lobby');
-  ok(!(await api({ type: 'hero', token: A, t: code, hero: 'reaver' })).ok && as('Ann') === 'warden', 'which is locked once the game has started');
+  ok(as('Ann') === 'thief' && as('Ben') === 'thief' && a.state.game.players.find((p) => p.bot).hero === 'wizard', 'everybody plays the character they had in the lobby');
+  ok(!(await api({ type: 'hero', token: A, t: code, hero: 'barbarian' })).ok && as('Ann') === 'thief', 'which is locked once the game has started');
   ok(!(await api({ type: 'options', t: code, token: A, options: { style: 'tidewrights' } })).ok, 'style is locked during play');
   ok(!(await api({ type: 'options', t: code, token: A, options: { mode: '2v2' } })).ok, 'and so is the mode');
   const copy = await a.wait((s) => { const k = s.last('backup'); return k && k.rev >= s.state.rev - 1 ? k : null; }, 'players are sent a sealed copy');
@@ -493,7 +494,7 @@ async function main() {
   })();
   // And a table of three people, where Ann is about to raid Ben: Cy is in that fight too.
   const trio = (() => {
-    const game = E.createGame([{ id: 's1', name: 'Ann', color: 'red' }, { id: 's2', name: 'Ben', color: 'blue' }, { id: 's3', name: 'Cy', color: 'orange' }], { raids: 'live' });
+    const game = E.createGame([{ id: 's1', name: 'Ann', color: 'red', hero: 'barbarian' }, { id: 's2', name: 'Ben', color: 'blue', hero: 'ranger' }, { id: 's3', name: 'Cy', color: 'orange', hero: 'druid' }], { raids: 'live' });
     const [ann, ben, cy] = ['s1', 's2', 's3'].map((id) => game.players.findIndex((p) => p.id === id));
     const corner = game.board.vertices.find((v) => v.hexes.length >= 2 && !v.hexes.includes(game.fog));
     game.phase = 'play';

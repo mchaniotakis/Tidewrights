@@ -5,7 +5,7 @@
 
 const { generateBoard, shuffle } = require('./board');
 const styles = require('../public/styles');
-const { HERO_IDS, isHero } = require('../public/arena');
+const { HERO_IDS, heroId } = require('../public/arena');
 // Saves from before teams existed kept the style under "mode".
 const rulesFor = (state) => styles.get(state.options.style || state.options.mode);
 
@@ -114,7 +114,7 @@ function createGame(defs, options, rng = Math.random) {
     color: defs[i].color,
     bot: !!defs[i].bot,
     team: teamAt(i),
-    hero: isHero(defs[i].hero) ? defs[i].hero : null, // the character they fight live raids as
+    hero: heroId(defs[i].hero), // the character they fight live raids as
     hand: emptyHand(styles.get(opts.style)),
     lore: [],
     scouts: 0,
@@ -547,7 +547,7 @@ function settleDuel(state, rng = Math.random) {
 
 // The character a player fights as. In a game from before there were
 // characters everybody has one by their seat.
-const heroOf = (state, pi) => (isHero(state.players[pi].hero) ? state.players[pi].hero : HERO_IDS[pi % HERO_IDS.length]);
+const heroOf = (state, pi) => heroId(state.players[pi].hero) || HERO_IDS[pi % HERO_IDS.length];
 
 // Who fights together: the teams, or everybody for themselves.
 function fightSides(state) {

@@ -26,7 +26,7 @@
 const TideArena = (() => {
   const BODY = 0.45;               // a figure is a circle this big, in paces
   const SPEED = 3.3, LOADED = 2.5; // paces a second, empty-handed and with a card
-  const LIGHT = 2.9;               // the Runner with a card
+  const LIGHT = 2.9;               // the Ranger with a card
   const REACH = 1.3, SHORT = 1.0;  // how far a strike reaches, centre to centre: with free hands, and with a card under one arm
   const COOLDOWN = 1.4;            // seconds between two strikes
   const STUN = 1.3;                // seconds on the ground after being hit
@@ -51,68 +51,72 @@ const TideArena = (() => {
   const WHIRL = { range: 2.4, knock: 1.6 };
   const SPRINT = { time: 1.8, speed: 1.6 };
   const SLIP = 1.2;
-  const GAFF = 0.5;                // how much farther the Netcaster's strike reaches
+  const GAFF = 0.5;                // how much farther the Druid's strike reaches
   const NET = { range: 5, time: 1.8 };
   const RIP = { range: 5, pull: 3, slow: 2 };
   const SLOW = 0.5;                // a slowed figure walks at this share of its speed
-  const BLOCK = 6;                 // seconds before the Warden's shield is back
+  const BLOCK = 6;                 // seconds before the Knight's shield is back
   const SHOVE = { range: 2, push: 3 };
   const WALL = { r: 1.1, time: 6 };
   const STEP = 3;
   const BANK = { r: 3, time: 3 };
-  const VEIL = 4.5;                // from farther than this the Fogwalker is not seen
+  const VEIL = 4.5;                // from farther than this the Wizard is not seen
   const SNATCH = 2;
   const SAND = { range: 3, time: 2.5 };
 
   // Seconds before an ability can be used again: the small one and the big one.
   const WAIT = {
-    reaver: { small: 6, big: 16 }, runner: { small: 7, big: 20 }, netcaster: { small: 6, big: 16 },
-    warden: { small: 5, big: 22 }, fogwalker: { small: 7, big: 22 }, smuggler: { small: 7, big: 16 },
+    knight: { small: 5, big: 22 }, wizard: { small: 7, big: 22 }, druid: { small: 6, big: 16 },
+    thief: { small: 7, big: 16 }, barbarian: { small: 6, big: 16 }, ranger: { small: 7, big: 20 },
   };
 
   // The characters. Each has a trait that is always on, a small ability and a
   // big one: [name, what it does].
   const HEROES = {
-    reaver: {
-      name: 'Reaver', line: 'Hits hard and is soon back up',
-      passive: ['Sea legs', 'You are knocked down for half as long.'],
-      small: ['Charge', 'Dash at an opponent ahead of you and knock them down.'],
-      big: ['Whirl', 'Knock down every opponent around you.'],
-    },
-    runner: {
-      name: 'Runner', line: 'The fastest feet on the island',
-      passive: ['Light feet', 'A card hardly slows you down.'],
-      small: ['Sprint', 'Run much faster for a moment.'],
-      big: ['Slip away', 'For a moment nothing can touch you.'],
-    },
-    netcaster: {
-      name: 'Netcaster', line: 'Holds opponents where they stand',
-      passive: ['Long gaff', 'Your strike reaches farther.'],
-      small: ['Net', 'An opponent nearby cannot move or take a card for a moment.'],
-      big: ['Riptide', 'Drag every opponent nearby to you, and slow them.'],
-    },
-    warden: {
-      name: 'Warden', line: 'Hard to move, and in the way',
+    knight: {
+      name: 'Knight', line: 'Hard to move, and in the way',
       passive: ['Shield', 'Your shield stops one hit every ' + BLOCK + ' seconds.'],
-      small: ['Shove', 'Throw back every opponent next to you.'],
-      big: ['Barricade', 'A wall rises where you stand. Nobody can pass it.'],
+      small: ['Bash', 'Throw back every opponent next to you with your shield.'],
+      big: ['Wall', 'A stone wall rises where you stand. Nobody can pass it.'],
     },
-    fogwalker: {
-      name: 'Fogwalker', line: 'Never where you expect',
-      passive: ['Veil', 'Opponents see you only from close by, or when you carry a card.'],
-      small: ['Fog step', 'Jump a few paces ahead, through anything.'],
-      big: ['Fog bank', 'Fog settles where you stand. Opponents in it are slow and cannot strike.'],
+    wizard: {
+      name: 'Wizard', line: 'Never where you expect',
+      passive: ['Cloak', 'Opponents see you only from close by, or when you carry a card.'],
+      small: ['Blink', 'Jump a few paces ahead, through anything.'],
+      big: ['Mist', 'A cloud of mist settles where you stand. Opponents in it are slow and cannot strike.'],
     },
-    smuggler: {
-      name: 'Smuggler', line: 'The best thief there is',
+    druid: {
+      name: 'Druid', line: 'Holds opponents where they stand',
+      passive: ['Long staff', 'Your strike reaches farther.'],
+      small: ['Roots', 'An opponent nearby cannot move or take a card for a moment.'],
+      big: ['Vines', 'Drag every opponent nearby to you, and slow them.'],
+    },
+    thief: {
+      name: 'Thief', line: 'The quickest hands on the island',
       passive: ['Quick hands', 'You empty a store twice as fast, and pick up loose cards from farther away.'],
       small: ['Snatch', 'Take the card out of the hands of an opponent next to you.'],
-      big: ['Sand', 'For a moment the opponents around you cannot strike or use abilities.'],
+      big: ['Smoke', 'A smoke bomb: for a moment the opponents around you cannot strike or use abilities.'],
+    },
+    barbarian: {
+      name: 'Barbarian', line: 'Hits hard and is soon back up',
+      passive: ['Tough', 'You are knocked down for half as long.'],
+      small: ['Charge', 'Dash at an opponent ahead of you and knock them down.'],
+      big: ['Whirl', 'Swing your axe all around: every opponent next to you is knocked down.'],
+    },
+    ranger: {
+      name: 'Ranger', line: 'The fastest feet on the island',
+      passive: ['Light feet', 'A card hardly slows you down.'],
+      small: ['Sprint', 'Run much faster for a moment.'],
+      big: ['Dodge', 'For a moment nothing can touch you.'],
     },
   };
   const HERO_IDS = Object.keys(HEROES);
   // Whether this names a character. (Anything may come in from a screen or an old save.)
   const isHero = (id) => typeof id === 'string' && HERO_IDS.includes(id);
+  // The characters had other names once, and a table saved then still means the
+  // same ones. The character a name stands for, or null.
+  const OLD_NAMES = { warden: 'knight', fogwalker: 'wizard', netcaster: 'druid', smuggler: 'thief', reaver: 'barbarian', runner: 'ranger' };
+  const heroId = (id) => (isHero(id) ? id : typeof id === 'string' && Object.prototype.hasOwnProperty.call(OLD_NAMES, id) ? OLD_NAMES[id] : null);
 
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -235,7 +239,7 @@ const TideArena = (() => {
   // How fast a figure walks right now.
   function pace(f) {
     if (f.root > 0) return 0;
-    let v = !f.carry ? SPEED : f.hero === 'runner' ? LIGHT : LOADED;
+    let v = !f.carry ? SPEED : f.hero === 'ranger' ? LIGHT : LOADED;
     if (f.haste > 0) v *= SPRINT.speed;
     if (f.slow > 0) v *= SLOW;
     return v;
@@ -328,7 +332,7 @@ const TideArena = (() => {
         const x = home.x - fy * off, y = home.y + fx * off;
         sim.figures.push({
           i: sim.figures.length, pi, side: s, guard, w,
-          hero: isHero(heroes[pi]) ? heroes[pi] : HERO_IDS[pi % HERO_IDS.length],
+          hero: heroId(heroes[pi]) || HERO_IDS[pi % HERO_IDS.length],
           x, y, tx: x, ty: y, dx: fx, dy: fy,
           stun: 0, shield: 0, cd: 0, a1: 0, a2: 0,
           haste: 0, slip: 0, root: 0, slow: 0, blind: 0, mute: 0, block: 0, dash: null,
@@ -368,7 +372,7 @@ const TideArena = (() => {
     if (f) f.auto = true;
   }
 
-  const reach = (f) => (f.carry ? SHORT : REACH) + (f.hero === 'netcaster' ? GAFF : 0);
+  const reach = (f) => (f.carry ? SHORT : REACH) + (f.hero === 'druid' ? GAFF : 0);
   const canStrike = (f) => f.stun <= 0 && f.cd <= 0 && f.blind <= 0 && !atHome(f);
   const canBeHit = (f) => f.stun <= 0 && f.shield <= 0 && f.slip <= 0 && !atHome(f);
   const open = (f) => f.slip <= 0 && !atHome(f); // whom an ability can reach
@@ -379,10 +383,10 @@ const TideArena = (() => {
   // How much o lies ahead of f: 1 straight ahead, 0 to the side, -1 behind.
   const ahead = (f, o) => { const d = dist(o, f) || 1; return ((o.x - f.x) / d) * f.dx + ((o.y - f.y) / d) * f.dy; };
 
-  // Whether a side can see a figure: the Fogwalker is hidden from afar.
+  // Whether a side can see a figure: the Wizard is hidden from afar.
   // Somebody who only watches (side -1) sees them when any opponent does.
   function sees(sim, side, o) {
-    if (o.side === side || o.hero !== 'fogwalker' || o.carry || o.grab > 0 || o.stun > 0) return true;
+    if (o.side === side || o.hero !== 'wizard' || o.carry || o.grab > 0 || o.stun > 0) return true;
     return sim.figures.some((v) => (side < 0 ? v.side !== o.side : v.side === side) && dist(v, o) <= VEIL);
   }
 
@@ -395,12 +399,12 @@ const TideArena = (() => {
 
   // f hits o: with a strike, a charge or a whirl. (ux, uy) is the way o is thrown.
   function hit(sim, f, o, knock, ux, uy) {
-    if (o.hero === 'warden' && o.block <= 0) {
+    if (o.hero === 'knight' && o.block <= 0) {
       o.block = BLOCK;
       sim.events.push(['block', f.i, o.i]);
       return;
     }
-    o.stun = STUN * (o.hero === 'reaver' ? 0.5 : 1);
+    o.stun = STUN * (o.hero === 'barbarian' ? 0.5 : 1);
     o.store = -1;
     o.grab = 0;
     o.dash = null;
@@ -435,7 +439,7 @@ const TideArena = (() => {
   const netAt = (sim, f) => pick(foesOf(sim, f).filter((q) => open(q) && q.stun <= 0 && q.root <= 0 && sees(sim, f.side, q) && dist(q, f) <= NET.range), f);
 
   const ABILITY = {
-    // Reaver
+    // Barbarian
     charge(sim, f) {
       if (f.root > 0) return false;
       // At the nearest opponent ahead, or straight on when there is none.
@@ -451,7 +455,7 @@ const TideArena = (() => {
       for (const o of foesOf(sim, f)) if (canBeHit(o) && dist(o, f) <= WHIRL.range) hit(sim, f, o, WHIRL.knock);
       return true;
     },
-    // Runner
+    // Ranger
     sprint(sim, f) {
       f.haste = SPRINT.time;
       sim.events.push(['sprint', f.i]);
@@ -464,7 +468,7 @@ const TideArena = (() => {
       sim.events.push(['slip', f.i]);
       return true;
     },
-    // Netcaster
+    // Druid
     net(sim, f) {
       const o = netAt(sim, f);
       if (!o) return false;
@@ -488,7 +492,7 @@ const TideArena = (() => {
       sim.events.push(['rip', f.i]);
       return true;
     },
-    // Warden
+    // Knight
     shove(sim, f) {
       const close = foesOf(sim, f).filter((o) => open(o) && dist(o, f) <= SHOVE.range);
       if (!close.length) return false;
@@ -503,7 +507,7 @@ const TideArena = (() => {
     },
     barricade(sim, f) {
       const wall = { x: f.x, y: f.y, r: WALL.r, t: WALL.time };
-      // The Warden steps out of it the way they were facing; everybody else is pushed out of it.
+      // The Knight steps out of it the way they were facing; everybody else is pushed out of it.
       f.x += f.dx * (WALL.r + BODY);
       f.y += f.dy * (WALL.r + BODY);
       sim.w.walls.push(wall);
@@ -512,7 +516,7 @@ const TideArena = (() => {
       sim.events.push(['wall', f.i]);
       return true;
     },
-    // Fogwalker
+    // Wizard
     step(sim, f) {
       if (f.root > 0) return false;
       const fx = f.x, fy = f.y;
@@ -531,7 +535,7 @@ const TideArena = (() => {
       sim.events.push(['bank', f.i]);
       return true;
     },
-    // Smuggler
+    // Thief
     snatch(sim, f) {
       if (!f.guard && f.carry) return false;
       const o = nearest(foesOf(sim, f).filter((x) => x.carry && open(x) && dist(x, f) <= SNATCH), f);
@@ -552,11 +556,11 @@ const TideArena = (() => {
     },
   };
   const KIT = {
-    reaver: ['charge', 'whirl'], runner: ['sprint', 'slip'], netcaster: ['net', 'riptide'],
-    warden: ['shove', 'barricade'], fogwalker: ['step', 'bank'], smuggler: ['snatch', 'sand'],
+    knight: ['shove', 'barricade'], wizard: ['step', 'bank'], druid: ['net', 'riptide'],
+    thief: ['snatch', 'sand'], barbarian: ['charge', 'whirl'], ranger: ['sprint', 'slip'],
   };
 
-  // A charging Reaver: straight on until somebody is in the way.
+  // A charging Barbarian: straight on until somebody is in the way.
   function charging(sim, f, dt) {
     const go = (CHARGE.dist / CHARGE.time) * Math.min(dt, f.dash.t);
     for (let rest = go; rest > 1e-6 && f.dash; rest -= 0.25) {
@@ -600,7 +604,7 @@ const TideArena = (() => {
     const count = (r) => up.filter((o) => dist(o, f) <= r).length;
     const free = f.root <= 0;
     switch (f.hero) {
-      case 'reaver': {
+      case 'barbarian': {
         const mark = busy ? null : chargeAt(sim, f);
         const md = mark ? dist(mark, f) : Infinity;
         if (s && free && mark && md > 1.6 && (mark.carry || mark.grab > 0 || (f.carry && md <= 2.6) || (f.guard && md <= 3))) return 1;
@@ -609,11 +613,11 @@ const TideArena = (() => {
         if (b && around.length && (around.length >= 2 || hot || around.some((o) => o.carry || (f.guard && o.grab > 0)))) return 2;
         return 0;
       }
-      case 'runner':
+      case 'ranger':
         if (b && hot && danger) return 2;
         if (s && free && ((f.carry && nd <= 4.5) || (!f.carry && carrier && cdist > 2 && cdist <= 8) || (f.guard && thief && tdist > 2.5))) return 1;
         return 0;
-      case 'netcaster': {
+      case 'druid': {
         const o = s ? netAt(sim, f) : null;
         const od = o ? dist(o, f) : Infinity;
         // Hold a carrier, a thief we cannot reach in time, or whoever is coming for what we hold.
@@ -621,7 +625,7 @@ const TideArena = (() => {
         if (b && !hot && ((carrier && cdist > 1.6 && cdist <= RIP.range * 0.95) || (f.guard && thief && tdist > reach(f) && tdist <= RIP.range * 0.95))) return 2;
         return 0;
       }
-      case 'warden': {
+      case 'knight': {
         if (s && ((hot && nd <= SHOVE.range * 0.9) || (f.guard && thief && tdist <= SHOVE.range * 0.9 && (f.cd > 0.2 || tdist > reach(f))))) return 1;
         if (b && f.guard && thief && tdist <= 1.3 && f.cd > 0.2 && f.a1 > 0.2) return 2;
         if (b && f.carry && near && nd >= 1.6 && nd <= 3.6) {
@@ -632,7 +636,7 @@ const TideArena = (() => {
         }
         return 0;
       }
-      case 'fogwalker': {
+      case 'wizard': {
         if (s && free && f.carry && nd <= 2.3) return 1;
         if (s && free && !hot && carrier && cdist > 2.2 && cdist <= STEP + 1.2 && ahead(f, carrier) > 0.85) return 1;
         // Past whoever stands in the way of the store we are going for.
@@ -641,7 +645,7 @@ const TideArena = (() => {
         if (b && ((hot && nd <= 2.4) || (f.guard && thief && tdist <= 2.4))) return 2;
         return 0;
       }
-      case 'smuggler':
+      case 'thief':
         if (s && carrier && cdist <= SNATCH * 0.93 && (f.guard || !f.carry)) return 1;
         if (b && ((hot && nd <= 2.6) || (f.guard && thief && tdist <= SAND.range * 0.9 && count(SAND.range * 0.9) >= 2))) return 2;
         return 0;
@@ -652,7 +656,7 @@ const TideArena = (() => {
 
   function think(sim, f, dt, rng) {
     const b = f.brain, w = sim.w;
-    // Whoever is on their own beach is out of the fight, and a veiled Fogwalker is not seen.
+    // Whoever is on their own beach is out of the fight, and a veiled Wizard is not seen.
     const foes = sim.figures.filter((o) => o.side !== f.side && !atHome(o) && sees(sim, f.side, o));
     const up = foes.filter((o) => o.stun <= 0);
     const mates = sim.figures.filter((o) => o.side === f.side && o !== f);
@@ -844,7 +848,7 @@ const TideArena = (() => {
       for (const f of sim.figures) {
         if (f.stun > 0 || f.root > 0 || f.dash || (!f.guard && f.carry)) continue;
         const d = dist(f, c);
-        if (d <= PICK * (f.hero === 'smuggler' ? 2 : 1) && d < best) { best = d; who = f; }
+        if (d <= PICK * (f.hero === 'thief' ? 2 : 1) && d < best) { best = d; who = f; }
       }
       if (!who) continue;
       sim.cards.splice(k, 1);
@@ -875,7 +879,7 @@ const TideArena = (() => {
       if (f.store !== k) { f.store = k; f.grab = 0; }
       if (left(sim) <= 0 || out(sim) >= sim.cap) { f.grab = 0; continue; }
       f.grab += dt;
-      if (f.grab < GRAB * (f.hero === 'smuggler' ? 0.5 : 1)) continue;
+      if (f.grab < GRAB * (f.hero === 'thief' ? 0.5 : 1)) continue;
       // The card of this store, or any card when the store is empty.
       let got = sim.resources[k];
       if (sim.pool[got] <= 0) {
@@ -902,12 +906,12 @@ const TideArena = (() => {
   const flagsOf = (f) => (f.stun > 0 ? FLAG.down : 0) | (f.shield > 0 ? FLAG.safe : 0) | (f.auto ? FLAG.auto : 0)
     | (f.haste > 0 ? FLAG.fast : 0) | (f.slip > 0 ? FLAG.slip : 0) | (f.root > 0 ? FLAG.root : 0) | (f.slow > 0 ? FLAG.slow : 0)
     | (f.blind > 0 ? FLAG.blind : 0) | (f.mute > 0 ? FLAG.mute : 0) | (f.dash ? FLAG.dash : 0)
-    | (f.hero === 'warden' && f.block <= 0 ? FLAG.block : 0);
+    | (f.hero === 'knight' && f.block <= 0 ? FLAG.block : 0);
 
   // What one screen is sent after a step. `view` is the side the screen is
   // on, or -1 for somebody watching. Everybody in the fight sees which card is
   // carried; what is left in each store is for the defenders alone, as it is
-  // their hand. A Fogwalker the screen cannot see is left out (0).
+  // their hand. A Wizard the screen cannot see is left out (0).
   function frame(sim, view) {
     const n = (v) => Math.round(v * 100) / 100;
     const card = (res) => (view < 0 ? 9 : 1 + sim.resources.indexOf(res));
@@ -923,7 +927,7 @@ const TideArena = (() => {
       who: sim.figures.map((f) => [f.pi, f.side, HERO_IDS.indexOf(f.hero)]),
       f: sim.figures.map((f) => (!sees(sim, view, f) ? 0 : [
         n(f.x), n(f.y), flagsOf(f), f.carry ? card(f.carry) : 0, f.store,
-        Math.round(clamp(f.grab / (GRAB * (f.hero === 'smuggler' ? 0.5 : 1)), 0, 1) * 100),
+        Math.round(clamp(f.grab / (GRAB * (f.hero === 'thief' ? 0.5 : 1)), 0, 1) * 100),
         Math.round(f.cd * 100), Math.round(f.a1 * 10), Math.round(f.a2 * 10), f.took,
       ])),
       c: sim.cards.map((c) => [n(c.x), n(c.y), card(c.res)]),
@@ -952,7 +956,7 @@ const TideArena = (() => {
   return {
     BODY, SPEED, LOADED, LIGHT, REACH, SHORT, COOLDOWN, STUN, SHIELD, KNOCK, GRAB, STORE, PICK, LOOSE, RIM, ISLAND, BEACH, SPREAD, LEAD, READY, TIME, IDLE, VIEW,
     CHARGE, WHIRL, SPRINT, SLIP, GAFF, NET, RIP, SLOW, BLOCK, SHOVE, WALL, STEP, BANK, VEIL, SNATCH, SAND,
-    HEROES, HERO_IDS, isHero, KIT, WAIT, FLAG,
+    HEROES, HERO_IDS, isHero, heroId, KIT, WAIT, FLAG,
     plan, planOf, beachAt, atHome, homePoint, create, input, away, step, frame, outcome, move, settle, aim, landed, pace, reach, sees, play,
   };
 })();
