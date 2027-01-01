@@ -2525,20 +2525,21 @@ function renderReveal() {
 //
 // A raid fought in real time, by everybody at the table. The fight itself is
 // in arena.js and runs on the server, which sends a picture of the island
-// many times a second; this draws it and sends back what the player steers.
-// The island is bigger than the screen: the view follows the player's own
-// figure, and a small map in the corner shows all of it. Everybody else's
-// figure is shown a moment in the past, gliding between the last two
-// pictures. The player's own figure cannot wait that long: it walks the moment
-// the finger says so, by the same rule the server walks it, and is pulled back
-// only when the server disagrees.
+// many times a second; this works out where everybody is right now and sends
+// back what the player steers. How it looks is in raidview.js, which draws it
+// as pixel art on one canvas. The island is bigger than the screen: the view
+// follows the player's own figure, and a small map in the corner shows all of
+// it. Everybody else's figure is shown a moment in the past, gliding between
+// the last two pictures. The player's own figure cannot wait that long: it
+// walks the moment the thumb says so, by the same rule the server walks it,
+// and is pulled back only when the server disagrees.
 
 const A = TideArena;
 const AR_DELAY = 100; // ms the others are shown behind, so there are two pictures to glide between
-const AR_FLAGS = Object.entries(A.FLAG); // what a figure is going through, as [class, bit]
 let ar = null;        // the raid on screen
 let arSeen = 0;       // the raid that was last put away: its late pictures must not bring it back
 let steerN = 0;       // numbers the "go there" calls, so the server can tell which is the newest
+let stickPics = null; // the thumb stick's two pictures, made when first needed
 
 // A picture of the island has arrived (see frame() in arena.js).
 function onArena(f, at) {
@@ -2577,7 +2578,7 @@ function onArena(f, at) {
 }
 
 const heroIcon = (id, color) => ic('h-' + id, null, color);
-const inkOn = (p) => (p.color === 'white' ? '#2a2f38' : '#f6f2e6');
+const inkOn = (p) => (p.color === 'white' || p.color === 'orange' ? '#2a2f38' : '#f6f2e6');
 
 function openArena(g, f) {
   const box = $('#arena');
@@ -2591,105 +2592,54 @@ function openArena(g, f) {
   const sk = g.skirmish && g.skirmish.id === f.id ? g.skirmish : null;
   const first = (s) => (f.who.find((x) => x[1] === s) || f.who[0])[0];
   const leader = g.players[sk ? sk.leader : first(f.lead)], victim = g.players[sk ? sk.victim : first(f.guard)];
-  const title = leader === g.players[g.you] ? 'Your raid on ' + victim.name
-    : leader.name + ' raids ' + (victim === g.players[g.you] ? 'you!' : victim.name);
-  const at = (o) => 'left:calc(var(--u) * ' + o.x.toFixed(2) + ');top:calc(var(--u) * ' + o.y.toFixed(2) + ')';
-  const sideColor = (s) => colorOf(g.players[first(s)]);
-  const names = (s) => f.who.filter((x) => x[1] === s).map((x) => (x[0] === g.you ? 'You' : g.players[x[0]].name)).join(' & ');
+  const you = g.players[g.you];
+  const title = leader === you ? 'Your raid on ' + victim.name : leader.name + ' raids ' + (victim === you ? 'you!' : victim.name);
+  const short = leader === you ? 'Your raid' : victim === you ? 'Raid on you!' : 'Raid on ' + victim.name;
+  const nameOf = (x) => (x[0] === g.you ? 'You' : g.players[x[0]].name);
+  const touch = !(window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches); // thumbs, not keys
 
-  // ---- the island: what never changes is drawn once
-  const pt = (r, a) => (w.c.x + r * Math.cos(a)).toFixed(2) + ' ' + (w.c.y + r * Math.sin(a)).toFixed(2);
-  const sector = (l, r0, r1) => 'M' + pt(r1, l.a - l.half) + ' A' + r1 + ' ' + r1 + ' 0 0 1 ' + pt(r1, l.a + l.half)
-    + ' L' + pt(r0, l.a + l.half) + ' A' + r0 + ' ' + r0 + ' 0 0 0 ' + pt(r0, l.a - l.half) + ' Z';
-  const beaches = (cls) => w.lands.map((l, s) => l && sv('path', { d: sector(l, w.R - A.BEACH, w.R), class: cls + (s === side ? ' mine' : ''), style: 'color:' + sideColor(s) }));
-  const ground = sv('svg', { class: 'ar-ground', viewBox: '0 0 ' + w.size + ' ' + w.size },
-    sv('defs', null, sv('pattern', { id: 'ar-grass', width: 2.6, height: 2.6, patternUnits: 'userSpaceOnUse' },
-      sv('path', { d: 'M.5 1 l.13 -.34 l.13 .34 M1.8 2.2 l.13 -.34 l.13 .34 M1.5 .7 l.1 -.26 l.1 .26', fill: 'none', stroke: 'rgba(255,255,255,.16)', 'stroke-width': 0.07, 'stroke-linecap': 'round' }),
-      sv('circle', { cx: 0.6, cy: 2, r: 0.07, fill: 'rgba(0,0,0,.16)' }))),
-    sv('circle', { cx: w.c.x, cy: w.c.y, r: w.R + 0.4, class: 'surf' }),
-    sv('circle', { cx: w.c.x, cy: w.c.y, r: w.R, class: 'shore' }),
-    sv('circle', { cx: w.c.x, cy: w.c.y, r: w.R - 0.5, class: 'grass' }),
-    sv('circle', { cx: w.c.x, cy: w.c.y, r: w.R - 0.5, fill: 'url(#ar-grass)' }),
-    sv('circle', { cx: w.village.x, cy: w.village.y, r: 3.75, class: 'square' }),
-    beaches('beach'), beaches('tint'),
-    // a boat waits off every beach
-    w.lands.map((l, s) => l && sv('g', { transform: 'translate(' + pt(w.R + 0.75, l.a).replace(' ', ',') + ') rotate(' + ((l.a * 180) / Math.PI - 90).toFixed(1) + ')' },
-      sv('path', { d: 'M-1.1 -.15 H1.1 Q.8 .6 0 .6 Q-.8 .6 -1.1 -.15 Z', class: 'hull' }),
-      sv('path', { d: 'M0 -.25 V-1.5 L.85 -.35 Z', fill: sideColor(s), stroke: '#0a1a21', 'stroke-width': 0.08, 'stroke-linejoin': 'round' }))));
-  const figs = f.who.map((x, i) => {
-    const p = g.players[x[0]];
-    const el = h('div', { class: 'ar-fig', style: '--c:' + colorOf(p) },
-      h('i', { class: 'grab' }),
-      h('i', { class: 'aura' }),
-      h('span', { class: 'body' }, heroIcon(heroOf(i), inkOn(p))),
-      h('span', { class: 'haul' }),
-      h('small', { text: i === me ? 'You' : p.name }));
-    return { el, base: 'ar-fig ' + (x[1] === f.guard ? 'g' : 'r') + (i === me ? ' me' : side >= 0 && x[1] === side ? ' ally' : ''),
-      key: null, grab: -1, carried: 0, gone: false, name: i === me ? 'You' : p.name,
-      dot: sv('circle', { r: 1, fill: colorOf(p), class: i === me ? 'me' : null }) };
-  });
-  const world = h('div', { class: 'ar-world', style: '--size:' + w.size.toFixed(2) },
-    ground,
-    w.lands.map((l, s) => l && h('div', { class: 'ar-land' + (s === side ? ' mine' : ''), style: at({ x: w.c.x + (w.R + 1.85) * Math.cos(l.a), y: w.c.y + (w.R + 1.85) * Math.sin(l.a) }),
-      text: s === side ? 'Your beach' : names(s) })),
-    w.stores.map((s, k) => h('div', { class: 'ar-store', style: at(s), title: capitalize(rules.resources[k]) + ' store' }, ic(rules.resources[k]), h('b'))),
-    w.huts.map((o) => h('div', { class: 'ar-hut', style: at(o) + ';--r:' + o.r }, ic('hut', null, '#d8b98a'))),
-    h('div', { class: 'ar-reach' }),
-    figs.map((x) => x.el));
-  const map = sv('svg', { class: 'ar-map', viewBox: '0 0 ' + w.size + ' ' + w.size, 'aria-hidden': 'true' },
-    sv('circle', { cx: w.c.x, cy: w.c.y, r: w.R, class: 'land' }),
-    beaches('beach'),
-    sv('circle', { cx: w.village.x, cy: w.village.y, r: 2.9, class: 'village' }),
-    figs.map((x) => x.dot));
-  const keys = window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches; // a computer: say which keys
-  const view = h('div', { class: 'ar-view' }, world,
-    h('div', { class: 'ar-point', hidden: true }, h('i'), h('b')),
-    h('div', { class: 'ar-count' }));
-  // Along the top: whose raid it is, the clock, what has been carried off and the small map.
-  const top = h('div', { class: 'ar-top' },
-    h('div', { class: 'ar-title' }, ic('fog'), h('span', { text: title })),
-    h('div', { class: 'duel-clock ar-clock' }, h('b'), h('div', { class: 'track' }, h('i'))),
-    h('div', { class: 'ar-side' },
-      h('div', { class: 'ar-loot', title: 'Cards carried off, of the ' + f.cap + ' this raid can take' }, Array.from({ length: f.cap }, () => h('i', null, ic('cards')))),
-      me >= 0 && map,
-      me < 0 && h('button', { class: 'x-btn', 'aria-label': 'Back to the map', text: '\u00D7', onclick: closeArena })));
-  // How to steer, shown until the player has done it.
-  const how = me >= 0 && h('div', { class: 'ar-how', text: keys
-    ? 'Arrow keys or WASD walk \u00B7 Space strikes \u00B7 Q and E are your abilities'
-    : 'Left thumb walks \u00B7 right thumb strikes' });
-  // The left thumb has a stick to walk with, the right thumb the strike and the two abilities.
-  const button = (cls, icon, label, key) => h('button', { class: 'ar-btn ' + cls + ' wait', 'aria-label': label },
-    h('i'), icon, h('span', { text: label }), h('small', { text: key }), h('b'));
-  const btn = me < 0 ? null : {
-    small: button('small', heroIcon(hero, '#2a1c00'), kit.small[0], 'Q'),
-    big: button('big', heroIcon(hero, '#2a1c00'), kit.big[0], 'E'),
-    strike: button('strike', ic('strike', null, '#2a1c00'), 'Get ready', 'Space'),
-  };
+  // The island is one picture. Over it are only the things a thumb presses: a stick to walk with
+  // on the left, the strike and the two abilities on the right.
+  const view = h('canvas', { class: 'ar-view' });
+  const button = (cls, label) => h('button', { class: 'ar-btn ' + cls, 'aria-label': label }, h('canvas'));
+  const btn = me < 0 ? null : { small: button('small', kit.small[0]), big: button('big', kit.big[0]), strike: button('strike', 'Strike') };
   const stick = me < 0 ? null : h('div', { class: 'ar-stick' }, h('i'));
   const pad = me < 0 ? null : h('div', { class: 'ar-pad' }, btn.small, btn.big, btn.strike);
-  const who = me < 0 ? null : h('div', { class: 'ar-me' },
-    h('span', { class: 'dot', style: 'background:' + colorOf(g.players[g.you]) }, heroIcon(hero, inkOn(g.players[g.you]))),
-    h('b', { text: kit.name }), h('span', { text: kit.passive[0] + ': ' + kit.passive[1] }));
+  const probe = h('i', { class: 'ar-probe' });
+  if (stick) {
+    stickPics = stickPics || TideRaidView.stickArt();
+    stick.style.backgroundImage = 'url(' + stickPics.bed + ')';
+    stick.firstChild.style.backgroundImage = 'url(' + stickPics.knob + ')';
+  }
   box.textContent = '';
   box.className = me < 0 ? 'watching' : guard ? 'guarding' : 'raiding';
-  append(box, [view, top, h('div', { class: 'ar-goal' }), how, stick, pad, who]);
+  append(box, [view, probe, stick, pad,
+    me < 0 && h('button', { class: 'x-btn ar-close', 'aria-label': 'Back to the map', text: '\u00D7', onclick: closeArena })]);
   box.hidden = false;
   box.oncontextmenu = (e) => e.preventDefault();
   box.onpointerdown = null;
+  const pix = TideRaidView.open(view, {
+    plan: w, seed: f.id, guard: f.guard, mySide: side, me, watching: me < 0,
+    sides: w.lands.map((l, s) => colorOf(g.players[first(s)])),
+    sideNames: w.lands.map((l, s) => f.who.filter((x) => x[1] === s).map(nameOf).join(' & ')),
+    figs: f.who.map((x, i) => {
+      const p = g.players[x[0]];
+      return { hero: heroOf(i), color: colorOf(p), ink: inkOn(p), name: p.name, side: x[1], ally: side >= 0 && x[1] === side && i !== me };
+    }),
+    resources: rules.resources, storeColors: rules.resources.map((r) => rules.terrain[rules.terrainByResource[r]].a),
+    title, short, hero: hero && { id: hero, name: kit.name, passive: kit.passive[0], text: kit.passive[1] },
+  });
   const mine = me < 0 ? null : f.f[me] || [w.c.x, w.c.y];
   ar = {
-    id: f.id, box, view, world, w, figs, me, side, guard, hero, who: f.who, first, players: g.players,
-    stores: [...world.querySelectorAll('.ar-store')], reach: $('.ar-reach', world), count: $('.ar-count', view), how,
-    goal: $('.ar-goal', box), point: $('.ar-point', view), map, clock: $('.ar-clock', top), loot: $('.ar-loot', top), btn,
+    id: f.id, box, view, probe, pix, w, me, side, guard, hero, kit, who: f.who, first, players: g.players, names: f.who.map(nameOf), touch, btn, px: 3,
     stick: { el: stick, id: null, ox: 0, oy: 0, dx: 0, dy: 0, rest: null }, // the thumb stick: which finger holds it, where it was put down, which way it leans
-    cards: [], walls: [], clouds: [], dots: [],
-    u: 30, fit: 1, z: 1, vw: 0, vh: 0, left: 0, top: 0, cam: { x: w.c.x, y: w.c.y }, cx: w.c.x, cy: w.c.y, frames: [], lags: [], shown: {}, tick: 0,
+    vw: 0, vh: 0, left: 0, top: 0, cam: { x: w.c.x, y: w.c.y }, zoomed: true, frames: [], lags: [],
     fig: me < 0 ? null : { x: mine[0], y: mine[1], tx: mine[0], ty: mine[1], dx: 0, dy: 1, carry: null, side, hero, w, haste: 0, slow: 0, root: 0 },
     mine: false,    // I have steered my figure (until then, and when I am away, the server's word is shown as it is)
     hist: [],       // where my figure was shown in the last moments
     dash: null,     // where my figure was when its charge began, while it lasts
     keys: new Set(), ptr: null, ptrAt: null, ptrSince: 0, busy: false, dirty: false, sentAt: 0, timer: null, lastInput: 0,
-    cdEnds: 0, struckAt: 0, wait: [0, 0], usedAt: [0, 0], asked: [0, 0], over: null, closeTimer: null, raf: 0, last: performance.now(),
+    cdEnds: 0, struckAt: 0, wait: [0, 0], usedAt: [0, 0], asked: [0, 0], over: null, result: null, closeTimer: null, raf: 0, last: performance.now(),
   };
   if (me >= 0) {
     ar.cam.x = mine[0];
@@ -2726,25 +2676,27 @@ function openArena(g, f) {
     btn.strike.addEventListener('pointerdown', (e) => { e.preventDefault(); arenaStrike(); });
     btn.small.addEventListener('pointerdown', (e) => { e.preventDefault(); arenaCast(0); });
     btn.big.addEventListener('pointerdown', (e) => { e.preventDefault(); arenaCast(1); });
+    pix.ready.then(() => { if (ar && ar.pix === pix) arenaRepaint(); }); // the weapon on the strike button comes with the pictures
   }
   arenaFit();
   ar.raf = requestAnimationFrame(arenaDraw);
 }
 
-// How big the island is drawn: --u is one pace of it in pixels. A player sees
-// their own surroundings; somebody watching sees the whole island.
+// The picture is as big as the screen, in the screen's own pixels.
 function arenaFit() {
   const r = ar.view.getBoundingClientRect();
   ar.vw = r.width;
   ar.vh = r.height;
   ar.left = r.left;
   ar.top = r.top;
-  const short = Math.max(120, Math.min(r.width, r.height));
-  const whole = short / ar.w.size; // with all of it in view
-  ar.u = ar.me < 0 ? whole : clamp(short / A.VIEW, 20, 46);
-  ar.fit = ar.me < 0 ? 1 : Math.min(1, whole / ar.u);
-  ar.box.style.setProperty('--u', ar.u.toFixed(2) + 'px');
+  const dpr = window.devicePixelRatio || 1;
+  const cs = getComputedStyle(ar.probe), px = (v) => parseFloat(v) || 0;
+  // what is written along the edges keeps clear of a notch, and of the button that puts the raid away
+  ar.pix.resize(r.width, r.height, dpr, { l: px(cs.paddingLeft), t: px(cs.paddingTop), r: px(cs.paddingRight) + (ar.me < 0 ? 44 : 0), b: px(cs.paddingBottom) });
+  ar.px = Math.max(2, Math.round(3 * dpr)) / dpr; // a pixel of a button's picture, in pixels of the page
+  arenaRepaint();
 }
+const arenaRepaint = () => { if (ar.btn) for (const el of Object.values(ar.btn)) el.dataset.k = ''; };
 
 function closeArena() {
   if (!ar) return;
@@ -2771,12 +2723,11 @@ function arenaAim(x, y) {
   ar.dirty = true;
   arenaSend();
 }
-// Where the finger is, on the island. A finger that stays down leads the
+// Where the pointer is, on the island. A pointer that stays down leads the
 // figure on: it keeps walking that way.
 function arenaPoint(exact) {
   if (!arenaLive() || !ar.ptrAt) return;
-  const k = ar.u * ar.z;
-  let x = ar.cx + (ar.ptrAt.x - ar.left - ar.vw / 2) / k, y = ar.cy + (ar.ptrAt.y - ar.top - ar.vh / 2) / k;
+  let { x, y } = ar.pix.at(ar.ptrAt.x - ar.left, ar.ptrAt.y - ar.top);
   if (!exact) {
     const dx = x - ar.fig.x, dy = y - ar.fig.y, d = Math.hypot(dx, dy);
     if (d < 0.4) return; // on the figure itself
@@ -2797,8 +2748,8 @@ const STICK_REACH = 46; // how far the knob travels, in pixels
 function stickDown(e) {
   const st = ar.stick;
   st.id = e.pointerId;
-  st.ox = clamp(e.clientX, ar.left + 66, ar.left + ar.vw - 66);
-  st.oy = clamp(e.clientY, ar.top + 66, ar.top + ar.vh - 66);
+  st.ox = clamp(e.clientX, ar.left + 70, ar.left + ar.vw - 70);
+  st.oy = clamp(e.clientY, ar.top + 70, ar.top + ar.vh - 70);
   st.el.classList.add('on');
   stickLean(e);
 }
@@ -2811,8 +2762,10 @@ function stickLean(e) {
   st.dy = lean ? dy / d : 0;
   if (d > STICK_REACH) { dx *= STICK_REACH / d; dy *= STICK_REACH / d; }
   if (!st.rest) { const r = st.el.getBoundingClientRect(); st.rest = { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
-  st.el.style.transform = 'translate(' + (st.ox - st.rest.x).toFixed(1) + 'px,' + (st.oy - st.rest.y).toFixed(1) + 'px)';
-  st.el.firstChild.style.transform = 'translate(' + dx.toFixed(1) + 'px,' + dy.toFixed(1) + 'px)';
+  // on whole pixels of its picture, like everything else here
+  const snap = (v) => Math.round(v / ar.px) * ar.px;
+  st.el.style.transform = 'translate(' + snap(st.ox - st.rest.x).toFixed(2) + 'px,' + snap(st.oy - st.rest.y).toFixed(2) + 'px)';
+  st.el.firstChild.style.transform = 'translate(' + snap(dx).toFixed(2) + 'px,' + snap(dy).toFixed(2) + 'px)';
 }
 function stickUp() {
   const st = ar.stick;
@@ -2843,9 +2796,9 @@ function arenaSend() {
   mine.sentAt = performance.now();
   call.then(() => { mine.busy = false; if (ar === mine) arenaSend(); });
 }
-// An ability of my own has carried my figure somewhere: a charge, a step
-// through the fog, or the step out of my own barricade. It stays there, as
-// the server has it do, unless I was on my way to somewhere farther on.
+// An ability of my own has carried my figure somewhere: a charge, a blink, or
+// the step out of my own wall. It stays there, as the server has it do, unless
+// I was on my way to somewhere farther on.
 function arenaCarried(f, sf, before) {
   if (!ar.mine || ar.over) return;
   const me = ar.fig;
@@ -2895,12 +2848,12 @@ function arenaStrike() {
   ar.cdEnds = now + A.COOLDOWN * 1000;
   ar.struckAt = now;
   ar.lastInput = now;
-  arenaRing(me.x, me.y, A.reach(me), 'own');
+  ar.pix.swing(ar.me); // my own swing is seen at once; whether it hit is the server's to say
   tone([294], 0.05, 0.06);
   arenaPost('&s=1'); // a strike never waits behind a "go there"
 }
 // An ability: the small one (0) or the big one (1). Whether it took is the
-// server's to say (a net needs somebody to catch), so the button only starts
+// server's to say (roots need somebody to hold), so the button only starts
 // counting when its word arrives.
 function arenaCast(slot) {
   if (!arenaLive()) return;
@@ -2934,7 +2887,7 @@ function arenaKey(e, down) {
   return true;
 }
 
-// ---- drawing
+// ---- where everybody is, many times a second
 
 // My own figure, one screen frame on.
 function arenaMine(now, dt, f) {
@@ -2973,7 +2926,7 @@ function arenaMine(now, dt, f) {
     const d = Math.hypot(p.x - sf[0], p.y - sf[1]);
     if (d < off) { off = d; ex = sf[0] - p.x; ey = sf[1] - p.y; }
   }
-  if (off > 2.2) { me.x = sf[0]; me.y = sf[1]; ar.hist.length = 0; return; } // thrown, dragged, or through the fog
+  if (off > 2.2) { me.x = sf[0]; me.y = sf[1]; ar.hist.length = 0; return; } // thrown, dragged, or blinked away
   if (off < 0.3) return;
   const k = 1 - Math.exp(-dt * 5);
   me.x += ex * k;
@@ -2981,25 +2934,12 @@ function arenaMine(now, dt, f) {
   for (const p of ar.hist) { p.x += ex * k; p.y += ey * k; }
 }
 
-// Things that come and go on the island (cards on the ground, walls, fog):
-// one element for each, made when first needed.
-function arenaThings(list, pool, make, place) {
-  for (let i = 0; i < Math.max(list.length, pool.length); i++) {
-    if (i >= list.length) { pool[i].hidden = true; continue; }
-    if (!pool[i]) { pool[i] = make(); ar.world.append(pool[i]); }
-    pool[i].hidden = false;
-    pool[i].style.transform = 'translate(' + (list[i][0] * ar.u).toFixed(1) + 'px,' + (list[i][1] * ar.u).toFixed(1) + 'px)';
-    if (place) place(pool[i], list[i]);
-  }
-}
-const cardIcon = (code) => (code === 9 || !rules.resources[code - 1] ? ic('cards') : ic(rules.resources[code - 1]));
-
 // What I should be doing right now, in a line.
 function arenaGoal(f, sf) {
   if (ar.me < 0) return 'You are watching this raid.';
   if (!sf) return '';
   const F = A.FLAG;
-  const name = (i) => ar.figs[i].name;
+  const name = (i) => ar.names[i];
   if (f.ph === 0) return ar.guard ? 'They are coming for your stores. Get ready!' : 'Get ready: take a card, and carry it to your beach.';
   if ((sf[2] & F.auto) && !ar.mine) return 'The game is steering your figure. Walk to take over.';
   if (sf[2] & F.down) return 'Knocked down!';
@@ -3015,7 +2955,7 @@ function arenaGoal(f, sf) {
   if (f.c.length) return 'A card is on the ground: grab it!';
   if (foe !== undefined) return name(foe) + ' has a card: knock it out of their hands.';
   if (mate !== undefined) return name(mate) + ' has a card: keep the others away.';
-  return f.got >= f.cap ? '' : 'Stand in a store to take a card.';
+  return f.got >= f.cap ? '' : 'Stand at a chest to take a card.';
 }
 // Where the arrow at the edge of the screen should point: the thing I am after, when it is out of sight.
 function arenaTarget(f, sf) {
@@ -3028,7 +2968,17 @@ function arenaTarget(f, sf) {
   const carrier = near(f.f.map((x, i) => (x && x[3] && f.who[i][1] !== ar.side ? { x: x[0], y: x[1] } : null)).filter(Boolean));
   if (carrier) return { ...carrier, text: 'Card' };
   if (f.f.some((x, i) => x && x[3] && i !== ar.me)) return null; // my teammate has it
-  return { x: ar.w.village.x, y: ar.w.village.y, text: 'Stores' };
+  return { x: ar.w.village.x, y: ar.w.village.y, text: 'Chests' };
+}
+
+// Paints one of the three buttons anew, when what it shows has changed.
+function arenaPaint(el, o) {
+  const key = JSON.stringify(o) + ar.px;
+  if (el.dataset.k === key) return;
+  el.dataset.k = key;
+  const c = el.firstChild, size = TideRaidView.button(c, o);
+  c.style.width = (size.w * ar.px).toFixed(2) + 'px';
+  c.style.height = (size.h * ar.px).toFixed(2) + 'px';
 }
 
 function arenaDraw() {
@@ -3040,7 +2990,6 @@ function arenaDraw() {
   const fr = ar.frames;
   if (!fr.length) return;
   const f = fr[fr.length - 1].f; // the newest picture
-  const u = ar.u, sh = ar.shown, F = A.FLAG;
   const clock = ar.over ? f.t : now - Math.min(...ar.lags); // the fight's own clock, as well as this page can tell
   const st = ar.over ? f.t : clock - AR_DELAY;               // the moment of it that is shown
   let a = fr[0].f, b = fr[0].f;
@@ -3053,208 +3002,118 @@ function arenaDraw() {
     if (ar.ptr !== null && now - ar.ptrSince > 140) arenaPoint(false);
   }
 
+  // Where everybody is right now: my own figure where I steered it, the others between two pictures.
+  const figs = f.who.map((x, i) => {
+    const p = a.f[i], q = b.f[i];
+    const own = i === ar.me;
+    const cur = own || ar.over ? f.f[i] : (k >= 0.5 ? q : p) || q || p;
+    if (!cur) return null; // out of sight
+    return {
+      x: own ? ar.fig.x : p && q ? p[0] + (q[0] - p[0]) * k : cur[0],
+      y: own ? ar.fig.y : p && q ? p[1] + (q[1] - p[1]) * k : cur[1],
+      flags: cur[2], carry: cur[3], store: cur[4], grab: cur[5],
+    };
+  });
+
   // The view: all of the island while the countdown runs, then in on my own figure.
+  const cam = { x: ar.w.c.x, y: ar.w.c.y, z: 1 };
   if (ar.me >= 0) {
     const t = clamp((clock + 900) / 700, 0, 1);
     const e = t * t * (3 - 2 * t);
     const kc = 1 - Math.exp(-dt * 12);
     ar.cam.x += (ar.fig.x - ar.cam.x) * kc;
     ar.cam.y += (ar.fig.y - ar.cam.y) * kc;
-    ar.z = ar.fit + (1 - ar.fit) * e;
-    ar.cx = ar.w.c.x + (ar.cam.x - ar.w.c.x) * e;
-    ar.cy = ar.w.c.y + (ar.cam.y - ar.w.c.y) * e;
+    cam.z = e;
+    cam.x += (ar.cam.x - cam.x) * e;
+    cam.y += (ar.cam.y - cam.y) * e;
+  } else { // somebody watching is shown the middle of wherever the fight is
+    const seen = figs.filter(Boolean);
+    const mx = seen.length ? seen.reduce((s, o) => s + o.x, 0) / seen.length : cam.x, my = seen.length ? seen.reduce((s, o) => s + o.y, 0) / seen.length : cam.y;
+    const kc = 1 - Math.exp(-dt * 2.5);
+    ar.cam.x += ((mx + cam.x) / 2 - ar.cam.x) * kc;
+    ar.cam.y += ((my + cam.y) / 2 - ar.cam.y) * kc;
+    cam.x = ar.cam.x;
+    cam.y = ar.cam.y;
   }
-  ar.world.style.transform = 'translate(' + (ar.vw / 2 - ar.cx * u * ar.z).toFixed(1) + 'px,' + (ar.vh / 2 - ar.cy * u * ar.z).toFixed(1) + 'px) scale(' + ar.z.toFixed(4) + ')';
-  const zoomed = ar.z < 0.8;
-  if (zoomed !== sh.zoomed) { sh.zoomed = zoomed; ar.box.classList.toggle('far', zoomed); }
+  ar.zoomed = cam.z < 0.8;
 
-  let busy = 0;
-  const dots = ar.tick++ % 3 === 0;
-  ar.figs.forEach((fig, i) => {
-    const p = a.f[i], q = b.f[i];
-    const own = i === ar.me;
-    const cur = own || ar.over ? f.f[i] : (k >= 0.5 ? q : p) || q || p;
-    if (!cur) { // out of sight in the fog
-      if (!fig.gone) { fig.gone = true; fig.el.hidden = true; fig.dot.style.display = 'none'; }
-      return;
-    }
-    if (fig.gone) { fig.gone = false; fig.el.hidden = false; fig.dot.style.display = ''; }
-    const x = own ? ar.fig.x : p && q ? p[0] + (q[0] - p[0]) * k : cur[0];
-    const y = own ? ar.fig.y : p && q ? p[1] + (q[1] - p[1]) * k : cur[1];
-    fig.x = x;
-    fig.y = y;
-    fig.el.style.transform = 'translate(' + (x * u).toFixed(1) + 'px,' + (y * u).toFixed(1) + 'px)';
-    if (dots) { fig.dot.setAttribute('cx', x.toFixed(1)); fig.dot.setAttribute('cy', y.toFixed(1)); }
-    if (cur[4] >= 0) busy |= 1 << cur[4];
-    const key = cur[2] + ':' + cur[3] + (cur[5] > 0 ? 'g' : '');
-    if (key !== fig.key) {
-      fig.key = key;
-      let cls = fig.base + (cur[3] ? ' loaded' : '') + (cur[5] > 0 ? ' grabbing' : '');
-      for (const [name, bit] of AR_FLAGS) if (cur[2] & bit) cls += ' ' + name;
-      fig.el.className = cls;
-      fig.dot.classList.toggle('loaded', !!cur[3]);
-      if (fig.carried !== cur[3]) {
-        fig.carried = cur[3];
-        const haul = fig.el.children[3];
-        haul.textContent = '';
-        if (cur[3]) haul.append(cardIcon(cur[3]));
-      }
-    }
-    if (cur[5] !== fig.grab) { fig.grab = cur[5]; fig.el.style.setProperty('--p', cur[5]); }
-  });
-
-  // What lies and stands about: cards on the ground, walls, fog.
-  const things = JSON.stringify([f.c, f.w, f.k]) + u;
-  if (things !== sh.things) {
-    sh.things = things;
-    arenaThings(f.c, ar.cards, () => h('div', { class: 'ar-card' }), (el, c) => { if (el.dataset.c !== String(c[2])) { el.dataset.c = c[2]; el.textContent = ''; el.append(cardIcon(c[2])); } });
-    arenaThings(f.w, ar.walls, () => h('div', { class: 'ar-wall' }));
-    arenaThings(f.k, ar.clouds, () => h('div', { class: 'ar-cloud' }), (el, c) => el.classList.toggle('foe', ar.side >= 0 && c[2] !== ar.side));
-    // and on the small map, the cards
-    while (ar.dots.length < f.c.length) { const d = sv('rect', { width: 1.5, height: 1.5, class: 'card' }); ar.dots.push(d); ar.map.append(d); }
-    ar.dots.forEach((d, i) => {
-      d.style.display = i < f.c.length ? '' : 'none';
-      if (i < f.c.length) { d.setAttribute('x', (f.c[i][0] - 0.75).toFixed(1)); d.setAttribute('y', (f.c[i][1] - 0.75).toFixed(1)); }
-    });
-  }
-  if (busy !== sh.busy) { sh.busy = busy; ar.stores.forEach((el, i) => el.classList.toggle('busy', !!(busy & (1 << i)))); }
-  if (f.pool && f.pool.join() !== sh.pool) {
-    sh.pool = f.pool.join();
-    ar.stores.forEach((el, i) => { el.lastChild.textContent = f.pool[i]; el.classList.toggle('empty', !f.pool[i]); });
-  }
-  if (f.got !== sh.got) { sh.got = f.got; [...ar.loot.children].forEach((el, i) => el.classList.toggle('on', i < f.got)); }
-  const left = clamp(f.n - Math.max(0, clock), 0, f.n);
-  ar.clock.lastChild.firstChild.style.transform = 'scaleX(' + (f.n ? left / f.n : 0).toFixed(3) + ')';
-  const secs = Math.ceil(left / 1000);
-  if (secs !== sh.secs) { sh.secs = secs; ar.clock.firstChild.textContent = secs; ar.clock.classList.toggle('low', left <= 8000); }
-  if (!ar.over) {
-    const count = clock < 0 ? String(Math.ceil(-clock / 1000)) : clock < 700 ? 'Go!' : '';
-    if (count !== sh.count) {
-      sh.count = count;
-      ar.count.className = 'ar-count';
-      ar.count.textContent = count;
-      if (count) { void ar.count.offsetWidth; ar.count.className = 'ar-count on'; }
-    }
-  }
   const sf = ar.me >= 0 ? f.f[ar.me] : null;
-  const goal = ar.over ? '' : arenaGoal(f, sf);
-  if (goal !== sh.goal) { sh.goal = goal; ar.goal.textContent = goal; ar.goal.classList.toggle('off', !goal); }
-  if (ar.me < 0 || !sf) return;
+  const held = sf ? arenaHeld(f, false) : 'wait', mute = sf ? arenaHeld(f, true) : 'wait';
+  ar.pix.frame({
+    now, dt, calm: calm(), figs, cards: f.c, walls: f.w || [], clouds: f.k || [], pool: f.pool || null,
+    got: f.got, cap: f.cap, left: clamp(f.n - Math.max(0, clock), 0, f.n), total: f.n, cam,
+    me: sf ? { reach: A.reach(ar.fig), ready: !held && now >= ar.cdEnds } : null,
+    goal: ar.over ? '' : arenaGoal(f, sf),
+    how: sf && !ar.over && !ar.mine && clock > -2200 && clock < 6000
+      ? (ar.touch ? 'Left thumb walks \u00B7 right thumb strikes' : 'Arrow keys or WASD walk \u00B7 Space strikes \u00B7 Q and E are your abilities') : '',
+    count: ar.over ? '' : clock < 0 ? String(Math.ceil(-clock / 1000)) : clock < 700 ? 'GO!' : '',
+    target: ar.over || ar.zoomed || !sf ? null : arenaTarget(f, sf),
+    over: ar.result,
+  });
+  if (!sf) return;
 
   // The three buttons.
-  const held = arenaHeld(f, false), mute = arenaHeld(f, true);
+  const X = TidePixels;
   const state = held || (now < ar.cdEnds ? 'cool' : 'ready');
-  if (state !== sh.state) {
-    sh.state = state;
-    ar.btn.strike.className = 'ar-btn strike ' + state;
-    $('span', ar.btn.strike).textContent = { wait: f.ph === 2 ? 'Over' : 'Get ready', down: 'Down!', beach: 'Safe', blind: 'Blinded', cool: 'Strike', ready: 'Strike' }[state];
-    ar.reach.classList.toggle('ready', state === 'ready');
-  }
-  ar.btn.strike.style.setProperty('--p', (state === 'cool' ? clamp((ar.cdEnds - now) / (A.COOLDOWN * 1000), 0, 1) * 100 : 0).toFixed(0));
+  arenaPaint(ar.btn.strike, {
+    tone: 'strike', size: 30, icon: { tile: X.TILES[X.GEAR[ar.hero].weapon] }, key: ar.touch ? '' : 'Space', got: TideRaidView.loaded(),
+    label: { wait: f.ph === 2 ? 'Over' : 'Ready?', down: 'Down!', beach: 'Safe', blind: 'Blind', cool: 'Strike', ready: 'Strike' }[state],
+    state: state === 'ready' || state === 'cool' ? state : 'off',
+    p: state === 'cool' ? Math.ceil(clamp((ar.cdEnds - now) / (A.COOLDOWN * 1000), 0, 1) * 16) / 16 : 0,
+  });
   [ar.btn.small, ar.btn.big].forEach((el, slot) => {
     const total = A.WAIT[ar.hero][slot ? 'big' : 'small'] * 1000;
     const wait = Math.max(0, ar.wait[slot] - now);
-    const s = mute && mute !== 'wait' ? (wait > 0 ? 'cool off' : 'off') : mute === 'wait' ? 'wait' : wait > 0 ? 'cool' : 'ready';
-    const label = wait > 0 ? String(Math.ceil(wait / 1000)) : '';
-    const key = s + label;
-    if (key !== sh['ab' + slot]) {
-      sh['ab' + slot] = key;
-      el.className = 'ar-btn ' + (slot ? 'big ' : 'small ') + s + (el.classList.contains('hit') ? ' hit' : '');
-      el.lastChild.textContent = label;
-    }
-    el.style.setProperty('--p', (wait > 0 ? clamp(wait / total, 0, 1) * 100 : 0).toFixed(0));
+    arenaPaint(el, {
+      tone: slot ? 'big' : 'small', size: 22, width: 28, icon: { art: X.ABILITY_ICON[A.KIT[ar.hero][slot]] }, key: ar.touch ? '' : slot ? 'E' : 'Q',
+      label: ar.kit[slot ? 'big' : 'small'][0], state: mute ? 'off' : wait > 0 ? 'cool' : 'ready',
+      p: wait > 0 ? Math.ceil(clamp(wait / total, 0, 1) * 24) / 24 : 0, secs: wait > 0 ? String(Math.ceil(wait / 1000)) : '',
+    });
     // Asked for, and the server did not start it: there was nobody to use it on.
     if (ar.asked[slot] && now - ar.asked[slot] > 450) { ar.asked[slot] = 0; if (!wait) arenaNo(el); }
   });
-  ar.reach.style.transform = 'translate(' + (ar.fig.x * u).toFixed(1) + 'px,' + (ar.fig.y * u).toFixed(1) + 'px) scale(' + A.reach(ar.fig) + ')';
-  const how = !ar.over && !ar.mine && clock < 6000;
-  if (how !== sh.how) { sh.how = how; ar.how.classList.toggle('off', !how); }
-
-  // An arrow at the edge of the screen, to what I am after.
-  const goalAt = ar.over || zoomed ? null : arenaTarget(f, sf);
-  let shown = false;
-  if (goalAt) {
-    const dx = (goalAt.x - ar.cx) * u * ar.z, dy = (goalAt.y - ar.cy) * u * ar.z;
-    const hw = ar.vw / 2 - 34, hh = ar.vh / 2 - 34;
-    if (Math.abs(dx) > hw + 10 || Math.abs(dy) > hh + 10) {
-      const s = Math.min(hw / Math.max(1, Math.abs(dx)), hh / Math.max(1, Math.abs(dy)));
-      shown = true;
-      ar.point.style.transform = 'translate(' + (ar.vw / 2 + dx * s).toFixed(1) + 'px,' + (ar.vh / 2 + dy * s).toFixed(1) + 'px)';
-      ar.point.firstChild.style.transform = 'rotate(' + Math.atan2(dy, dx).toFixed(2) + 'rad)';
-      if (goalAt.text !== sh.pointText) { sh.pointText = goalAt.text; ar.point.lastChild.textContent = goalAt.text; }
-    }
-  }
-  if (shown !== sh.point) { sh.point = shown; ar.point.hidden = !shown; }
 }
 
-// ---- what happens in the fight: sounds and sparks
+// ---- what happens in the fight: it is shown, and heard
 
-function arenaFx(cls, x, y, text, ms, scale) {
-  if (!ar) return;
-  const el = h('div', { class: 'ar-fx ' + cls, text: text || null,
-    style: 'transform:translate(' + (x * ar.u).toFixed(1) + 'px,' + (y * ar.u).toFixed(1) + 'px)' + (scale ? ';--s:' + scale : '') });
-  ar.world.append(el);
-  setTimeout(() => el.remove(), ms || 450);
-}
-const arenaRing = (x, y, reach, cls) => arenaFx('ring ' + cls, x, y, null, 320, reach);
 function buzz(ms) { if (navigator.vibrate) { try { navigator.vibrate(ms); } catch (e) { /* ignore */ } } }
 
 function arenaEvents(f) {
   const me = ar.me;
   const mine = (i) => ar.side >= 0 && f.who[i] && f.who[i][1] === ar.side;
-  const reachOf = (i) => A.reach({ carry: f.f[i][3], hero: A.HERO_IDS[f.who[i][2]] });
   for (const e of f.ev) {
+    ar.pix.event(e, f);
     const who = Number.isInteger(e[1]) ? f.f[e[1]] : null;
     const other = Number.isInteger(e[2]) && e[0] !== 'grab' ? f.f[e[2]] : null;
     if (e[0] === 'go') { tone([523, 784], 0.1); continue; }
     if (!who) continue;
-    const x = who[0], y = who[1];
     switch (e[0]) {
-      case 'miss': if (e[1] !== me) arenaRing(x, y, reachOf(e[1]), 'miss'); break;
       case 'hit':
         if (!other) break;
-        if (e[1] !== me) arenaRing(x, y, reachOf(e[1]), 'hit');
-        arenaFx('pow', other[0], other[1], e[3] ? 'Dropped!' : '\u2726', 600);
         if (e[2] === me) { tone([196, 147], 0.09, 0.15); buzz(160); }
         else if (e[1] === me) tone([880, 1175], 0.06, 0.11);
         else tone([247], 0.05, 0.05);
         break;
-      case 'block':
-        if (other) arenaFx('pow calm', other[0], other[1], 'Blocked', 600);
-        tone([330, 330], 0.04, 0.06);
-        break;
+      case 'block': tone([330, 330], 0.04, 0.06); break;
       case 'grab':
         if (ar.side >= 0) tone(mine(e[1]) ? [660, 880] : [440, 370], 0.06, 0.07);
         if (ar.guard) buzz(40);
         break;
-      case 'pick': arenaFx('pow calm', x, y, 'Got it!', 600); if (e[1] === me) tone([660, 880], 0.06, 0.09); break;
-      case 'back': arenaFx('pow calm', x, y, 'Put back', 700); tone(ar.guard ? [523, 659] : [392, 330], 0.07, 0.08); break;
-      case 'home':
-        arenaFx('plus', x, y, '+1', 900);
-        tone(mine(e[1]) ? [784, 988, 1175] : [392, 330], 0.07);
-        break;
-      case 'charge': arenaFx('word', x, y, 'Charge!', 500); if (e[1] === me) tone([220, 330], 0.05, 0.1); break;
-      case 'whirl': arenaFx('ring burst', x, y, null, 420, A.WHIRL.range); tone([196, 262, 196], 0.05, 0.1); break;
-      case 'sprint': arenaFx('word', x, y, 'Sprint!', 500); if (e[1] === me) tone([523, 659, 784], 0.04, 0.08); break;
-      case 'slip': arenaFx('word', x, y, 'Dodge!', 500); if (e[1] === me) tone([784, 1047], 0.05, 0.08); break;
-      case 'net':
-        if (other) arenaFx('word', other[0], other[1], 'Rooted!', 700);
-        if (e[2] === me) { tone([233, 175], 0.08, 0.13); buzz(90); } else tone([311], 0.05, 0.06);
-        break;
-      case 'rip': arenaFx('ring pull', x, y, null, 480, A.RIP.range); tone([147, 131, 117], 0.07, 0.1); break;
-      case 'shove': arenaFx('ring burst', x, y, null, 380, A.SHOVE.range); tone([175, 233], 0.05, 0.1); break;
-      case 'wall': arenaFx('word', x, y, 'Wall!', 600); tone([131, 131], 0.06, 0.1); break;
-      case 'step':
-        arenaFx('puff', e[2], e[3], null, 500);
-        arenaFx('puff', x, y, null, 500);
-        if (e[1] === me) tone([622, 932], 0.05, 0.08);
-        break;
-      case 'bank': arenaFx('word', x, y, 'Mist!', 600); tone([156, 185], 0.1, 0.08); break;
-      case 'snatch':
-        if (other) arenaFx('pow', other[0], other[1], 'Snatched!', 700);
-        if (e[2] === me) { tone([196, 147], 0.09, 0.13); buzz(120); } else tone([740, 988], 0.05, 0.09);
-        break;
-      case 'sand': arenaFx('ring sand', x, y, null, 420, A.SAND.range); tone([415, 311], 0.05, 0.08); break;
+      case 'pick': if (e[1] === me) tone([660, 880], 0.06, 0.09); break;
+      case 'back': tone(ar.guard ? [523, 659] : [392, 330], 0.07, 0.08); break;
+      case 'home': tone(mine(e[1]) ? [784, 988, 1175] : [392, 330], 0.07); break;
+      case 'charge': if (e[1] === me) tone([220, 330], 0.05, 0.1); break;
+      case 'whirl': tone([196, 262, 196], 0.05, 0.1); break;
+      case 'sprint': if (e[1] === me) tone([523, 659, 784], 0.04, 0.08); break;
+      case 'slip': if (e[1] === me) tone([784, 1047], 0.05, 0.08); break;
+      case 'net': if (e[2] === me) { tone([233, 175], 0.08, 0.13); buzz(90); } else tone([311], 0.05, 0.06); break;
+      case 'rip': tone([147, 131, 117], 0.07, 0.1); break;
+      case 'shove': tone([175, 233], 0.05, 0.1); break;
+      case 'wall': tone([131, 131], 0.06, 0.1); break;
+      case 'step': if (e[1] === me) tone([622, 932], 0.05, 0.08); break;
+      case 'bank': tone([156, 185], 0.1, 0.08); break;
+      case 'snatch': if (e[2] === me) { tone([196, 147], 0.09, 0.13); buzz(120); } else tone([740, 988], 0.05, 0.09); break;
+      case 'sand': tone([415, 311], 0.05, 0.08); break;
       default:
     }
   }
@@ -3272,8 +3131,9 @@ function arenaOver(f) {
   if (won === true) tone([523, 659, 784], 0.1);
   else if (won === false) { tone([392, 311], 0.16); if (ar.guard) buzz(200); }
   else tone([440, 523], 0.1, 0.06);
+  ar.box.classList.add('over');
   arenaBanner();
-  ar.closeTimer = setTimeout(closeArena, 3600);
+  ar.closeTimer = setTimeout(closeArena, 3800);
   // A tap puts it away, but not one that was still meant for the fight.
   const since = performance.now();
   ar.box.onpointerdown = () => { if (ar && ar.over && performance.now() - since > 700) closeArena(); };
@@ -3295,12 +3155,13 @@ function arenaBanner() {
   else if (ar.guard) { won = n === 0; text = n ? 'They get away with ' + cards(n) + '.' : 'Raid beaten back!'; }
   else if (mine > 0) { won = true; text = mineOnly ? 'You get away with ' + cards(mineOnly) + '!' : 'Your team gets away with ' + cards(mine) + '!'; }
   else { won = false; text = n ? 'The loot goes to somebody else.' : 'Nobody gets away with a card.'; }
-  const rows = took.map((x) => h('div', { class: 'ar-took' },
-    h('span', { class: 'dot', style: 'background:' + colorOf(g.players[x.pi]) }), h('span', { text: name(x.pi) }),
-    h('span', { class: 'bundle' }, last && last.loot ? last.loot.filter((l) => l.pi === x.pi).map((l) => (l.res ? ic(l.res) : ic('cards'))) : Array.from({ length: x.n }, () => ic('cards')))));
-  ar.count.textContent = '';
-  ar.count.className = 'ar-count on result' + (won === true ? ' won' : won === false ? ' lost' : '');
-  append(ar.count, [h('span', { text }), rows]);
+  ar.result = {
+    text, won,
+    rows: took.map((x) => ({
+      name: name(x.pi), color: colorOf(g.players[x.pi]),
+      cards: last && last.loot ? last.loot.filter((l) => l.pi === x.pi).map((l) => l.res || '') : Array.from({ length: x.n }, () => ''),
+    })),
+  };
 }
 
 function modalBoon() {

@@ -747,292 +747,49 @@ html.calm .rotate-art i { transform: rotate(-90deg); }
 #meter button.off { color: #f99; text-decoration: line-through; }
 html.noblur * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
 
-/* ---------------------------------------------------------- live raids: the island, the figures and the three buttons */
-/* --u is one pace of the island in pixels (set by the page to fit the screen) */
+/* ---------------------------------------------------------- live raids: one picture of the island, and what the thumbs press */
+/* The island, the figures and everything written over them are drawn on the canvas (raidview.js), as pixel art:
+   nothing here is ever smoothed. */
 #arena {
-  position: fixed; inset: 0; z-index: 60; overflow: hidden; --u: 30px;
-  --pl: calc(12px + var(--safe-l)); --pr: calc(12px + var(--safe-r)); --pt: calc(8px + var(--safe-t)); --pb: calc(12px + var(--safe-b));
-  background: #0a2230; touch-action: none; animation: fade .18s ease-out;
+  position: fixed; inset: 0; z-index: 60; overflow: hidden;
+  --pl: calc(12px + var(--safe-l)); --pr: calc(12px + var(--safe-r)); --pt: calc(8px + var(--safe-t)); --pb: calc(10px + var(--safe-b));
+  background: #1f8fd0; touch-action: none; animation: fade .18s ease-out;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
 }
-/* the island fills the screen: the sea shows wherever the island is not */
-.ar-view {
-  position: absolute; inset: 0; overflow: hidden; cursor: crosshair;
-  background: radial-gradient(120% 90% at 50% 40%, #1f6a86, #15506a 70%, #0f3f55);
-}
-/* along the top: whose raid it is, the clock, what has been carried off and the small map */
-.ar-top {
-  position: absolute; z-index: 7; left: var(--pl); right: var(--pr); top: var(--pt); pointer-events: none;
-  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: start; gap: 8px;
-}
-.ar-title {
-  justify-self: start; max-width: 100%; display: flex; align-items: center; gap: 6px; padding: 4px 11px 4px 6px; border-radius: 99px;
-  background: rgba(8,22,29,.8); border: 1px solid rgba(243,234,210,.22); font-weight: 800; font-size: .86rem;
-}
-.ar-title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ar-title > .ic { width: 20px; height: 20px; flex: none; }
-.ar-clock {
-  flex-direction: column; align-items: stretch; gap: 3px; min-width: 96px; padding: 3px 10px 6px; border-radius: 12px;
-  background: rgba(8,22,29,.8); border: 1px solid rgba(243,234,210,.22);
-}
-.ar-clock b { min-width: 0; text-align: center; font-size: 1.4rem; line-height: 1.05; }
-.ar-clock .track { flex: none; height: 6px; }
-.ar-clock .track i { transition: none; }
-.ar-side { justify-self: end; display: flex; align-items: flex-start; gap: 8px; }
-.ar-side .x-btn { pointer-events: auto; }
-.ar-loot { display: flex; gap: 4px; flex: none; padding: 4px; border-radius: 12px; background: rgba(8,22,29,.8); border: 1px solid rgba(243,234,210,.22); }
-.ar-loot i { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; border: 2px dashed var(--line); opacity: .6; }
-.ar-loot i .ic { width: 16px; height: 16px; }
-.ar-loot i.on { border: 2px solid var(--accent); background: rgba(255,200,87,.2); color: var(--accent); opacity: 1; animation: pop .3s cubic-bezier(.2,1.5,.4,1); }
-#arena.watching .ar-view { cursor: default; }
-.ar-world { position: absolute; left: 0; top: 0; width: calc(var(--u) * var(--size)); height: calc(var(--u) * var(--size)); transform-origin: 0 0; will-change: transform; }
-.ar-ground { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.ar-ground .surf { fill: rgba(255,255,255,.16); }
-.ar-ground .shore { fill: #d9c48d; }
-.ar-ground .grass { fill: #2c6e50; }
-.ar-ground .square { fill: rgba(233,214,160,.2); stroke: rgba(233,214,160,.3); stroke-width: .08; stroke-dasharray: .4 .3; }
-.ar-ground .beach { fill: #ecdcae; }
-.ar-ground .tint { fill: currentColor; fill-opacity: .2; stroke: currentColor; stroke-width: .12; stroke-dasharray: .5 .34; }
-.ar-ground .tint.mine { fill-opacity: .34; stroke-width: .18; stroke-dasharray: none; }
-.ar-ground .hull { fill: #6b4a2b; stroke: #0a1a21; stroke-width: .08; stroke-linejoin: round; }
-.ar-land, .ar-store, .ar-hut { position: absolute; }
-.ar-land {
-  transform: translate(-50%, -50%); white-space: nowrap; pointer-events: none; padding: 1px 7px; border-radius: 99px;
-  background: rgba(8,22,29,.62); font-size: .64rem; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: #f3ead2;
-}
-.ar-land.mine { background: var(--accent); color: var(--accent-ink); }
-.ar-store {
-  width: calc(var(--u) * 1.8); height: calc(var(--u) * 1.8); margin: calc(var(--u) * -.9) 0 0 calc(var(--u) * -.9);
-  border-radius: 50%; display: grid; place-items: center; background: rgba(8,26,33,.5); border: 2px dashed rgba(243,234,210,.42);
-}
-.ar-store .ic { width: 50%; height: 50%; }
-.ar-store b { position: absolute; right: 0; bottom: 0; min-width: 1.55em; padding: 0 4px; border-radius: 99px; background: #0a1e27; border: 1px solid var(--line); font-size: .7rem; text-align: center; }
-.ar-store b:empty { display: none; }
-.ar-store.empty .ic { opacity: .35; }
-.ar-store.busy { border-color: var(--accent); border-style: solid; background: rgba(255,200,87,.14); }
-.ar-hut {
-  --d: calc(var(--u) * var(--r) * 2); width: var(--d); height: var(--d); margin: calc(var(--d) / -2) 0 0 calc(var(--d) / -2);
-  border-radius: 50%; display: grid; place-items: center; background: radial-gradient(#6b4e2f, #3e2c1a); border: 2px solid #1c130b; box-shadow: 0 3px 0 rgba(0,0,0,.3);
-}
-.ar-hut .ic { width: 62%; height: 62%; }
-.ar-fig, .ar-fx, .ar-reach, .ar-card, .ar-wall, .ar-cloud { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
-.ar-fig { z-index: 3; will-change: transform; }
-.ar-fig.me { z-index: 4; }
-/* raiders are round, defenders square */
-.ar-fig .body {
-  position: absolute; left: calc(var(--u) * -.45); top: calc(var(--u) * -.45); width: calc(var(--u) * .9); height: calc(var(--u) * .9);
-  border-radius: 50%; background: var(--c); border: 2px solid #0a1a21; box-shadow: 0 2px 0 rgba(0,0,0,.4);
-  display: grid; place-items: center; transition: transform .15s, filter .15s, opacity .15s;
-}
-.ar-fig.g .body { border-radius: 28%; }
-.ar-fig .body .ic { width: 70%; height: 70%; }
-.ar-fig.me .body { box-shadow: 0 0 0 2.5px var(--accent), 0 2px 0 rgba(0,0,0,.4); }
-.ar-fig.ally .body { box-shadow: 0 0 0 2.5px var(--ok), 0 2px 0 rgba(0,0,0,.4); }
-.ar-fig small {
-  position: absolute; top: calc(var(--u) * .52); left: 0; transform: translateX(-50%); white-space: nowrap; padding: 0 5px;
-  border-radius: 99px; background: rgba(4,14,19,.78); font-size: .62rem; font-weight: 750; line-height: 1.4;
-}
-.ar-fig.me small { background: var(--accent); color: var(--accent-ink); }
-.ar-fig.ally small { background: var(--ok); color: #06210f; }
-.ar-fig.auto small::after { content: " \00B7 auto"; opacity: .75; }
-/* the card somebody is carrying */
-.ar-fig .haul { position: absolute; left: calc(var(--u) * .08); top: calc(var(--u) * -1.04); width: calc(var(--u) * .68); height: calc(var(--u) * .68); }
-.ar-fig .haul .ic, .ar-card .ic { width: 100%; height: 100%; box-shadow: 0 2px 4px rgba(0,0,0,.5); animation: pop .25s cubic-bezier(.2,1.5,.4,1); }
-.ar-fig .haul .ic:not(.chip), .ar-card .ic:not(.chip) { background: #efe6cf; color: #2a1c00; border-radius: 22%; padding: 12%; }
-/* taking a card: a ring fills around the raider */
-.ar-fig .grab {
-  position: absolute; left: calc(var(--u) * -.64); top: calc(var(--u) * -.64); width: calc(var(--u) * 1.28); height: calc(var(--u) * 1.28); border-radius: 50%; display: none;
-  background: conic-gradient(var(--accent) calc(var(--p, 0) * 1%), rgba(255,255,255,.18) 0);
-  -webkit-mask: radial-gradient(farthest-side, transparent 76%, #000 78%); mask: radial-gradient(farthest-side, transparent 76%, #000 78%);
-}
-.ar-fig.grabbing .grab { display: block; }
-.ar-fig.down .body { transform: rotate(80deg) scale(.86); filter: grayscale(.85) brightness(.72); }
-.ar-fig.down::after, .ar-fig.root::after, .ar-fig.blind::after {
-  content: "\2726  \2726"; position: absolute; top: calc(var(--u) * -.98); left: 0; transform: translateX(-50%); white-space: pre;
-  color: var(--accent); font-size: calc(var(--u) * .36); font-weight: 800; animation: pulse .45s linear infinite;
-}
-.ar-fig.safe .body { animation: pulse .26s linear infinite; }
-/* what an ability has done to a figure: a ring around it says which */
-.ar-fig .aura {
-  position: absolute; left: calc(var(--u) * -.66); top: calc(var(--u) * -.66); width: calc(var(--u) * 1.32); height: calc(var(--u) * 1.32); border-radius: 50%; display: none;
-}
-.ar-fig.block .aura { display: block; border: 2px solid rgba(214,232,255,.85); box-shadow: inset 0 0 0 2px rgba(120,170,230,.35); }
-.ar-fig.fast .aura { display: block; border: 2px dashed #fff; animation: ar-spin .5s linear infinite; }
-.ar-fig.slip .aura { display: block; border: 2px solid #fff; background: rgba(255,255,255,.28); }
-.ar-fig.slip .body { opacity: .5; }
-.ar-fig.slow .body { filter: saturate(.55) brightness(.8); }
-.ar-fig.slow .aura { display: block; border: 2px solid rgba(92,180,230,.9); background: rgba(92,180,230,.2); }
-.ar-fig.root .aura {
-  display: block; border: 2px solid #f3ead2;
-  background: repeating-linear-gradient(45deg, rgba(243,234,210,.75) 0 2px, transparent 2px 7px), repeating-linear-gradient(-45deg, rgba(243,234,210,.75) 0 2px, transparent 2px 7px);
-}
-.ar-fig.root::after { content: "Netted"; font-size: .6rem; color: #f3ead2; animation: none; }
-.ar-fig.blind::after { content: "Blinded"; font-size: .6rem; color: #e8cf8f; animation: none; }
-.ar-fig.down::after { content: "\2726  \2726"; font-size: calc(var(--u) * .36); color: var(--accent); animation: pulse .45s linear infinite; }
-.ar-fig.dash .body { transform: scale(1.18); box-shadow: 0 0 0 3px #fff, 0 0 14px 4px rgba(255,255,255,.7); }
-/* a card lying on the ground, a barricade, a bank of fog */
-.ar-card { z-index: 2; }
-.ar-card .ic { position: absolute; left: calc(var(--u) * -.36); top: calc(var(--u) * -.36); width: calc(var(--u) * .72); height: calc(var(--u) * .72); }
-.ar-card::before {
-  content: ""; position: absolute; left: calc(var(--u) * -.6); top: calc(var(--u) * -.6); width: calc(var(--u) * 1.2); height: calc(var(--u) * 1.2);
-  border-radius: 50%; border: 2px solid var(--accent); animation: pulse .7s linear infinite;
-}
-.ar-wall { z-index: 2; }
-.ar-wall::before {
-  content: ""; position: absolute; left: calc(var(--u) * -1.1); top: calc(var(--u) * -1.1); width: calc(var(--u) * 2.2); height: calc(var(--u) * 2.2); border-radius: 50%;
-  background: repeating-linear-gradient(90deg, #7a5a36 0 18%, #5b4126 18% 20%); border: 3px solid #1c130b; box-shadow: 0 3px 0 rgba(0,0,0,.35); animation: pop .25s cubic-bezier(.2,1.5,.4,1);
-}
-.ar-cloud { z-index: 4; }
-.ar-cloud::before {
-  content: ""; position: absolute; left: calc(var(--u) * -3); top: calc(var(--u) * -3); width: calc(var(--u) * 6); height: calc(var(--u) * 6); border-radius: 50%;
-  background: radial-gradient(rgba(238,243,245,.5), rgba(238,243,245,.34) 60%, rgba(238,243,245,.12) 88%, transparent); border: 2px dashed rgba(238,243,245,.5);
-}
-.ar-cloud.foe::before { background: radial-gradient(rgba(190,200,210,.62), rgba(170,182,194,.46) 60%, rgba(170,182,194,.16) 88%, transparent); border-color: rgba(255,122,112,.75); }
-/* how far my strike reaches */
-.ar-reach { z-index: 2; }
-.ar-reach::after {
-  content: ""; position: absolute; left: calc(var(--u) * -1); top: calc(var(--u) * -1); width: calc(var(--u) * 2); height: calc(var(--u) * 2);
-  border-radius: 50%; border: 1.5px dashed rgba(255,255,255,.22);
-}
-.ar-reach.ready::after { border-color: rgba(255,200,87,.8); background: rgba(255,200,87,.08); }
-#arena.watching .ar-reach, #arena.far .ar-reach { display: none; }
-#arena.far .ar-fig small, #arena.far .ar-land { font-size: 1.5rem; }
-.ar-fx { z-index: 5; }
-.ar-fx.ring::after {
-  content: ""; position: absolute; left: calc(var(--u) * var(--s) * -1); top: calc(var(--u) * var(--s) * -1);
-  width: calc(var(--u) * var(--s) * 2); height: calc(var(--u) * var(--s) * 2); border-radius: 50%; border: 3px solid #fff; animation: ar-swing .32s ease-out forwards;
-}
-.ar-fx.ring.own::after { border-color: var(--accent); }
-.ar-fx.ring.hit::after { border-color: var(--danger); }
-.ar-fx.ring.miss::after { border-color: rgba(255,255,255,.5); border-width: 2px; }
-.ar-fx.ring.burst::after { border-color: var(--danger); border-width: 5px; background: rgba(255,122,112,.16); animation-duration: .4s; }
-.ar-fx.ring.pull::after { border-color: #5cb4e6; border-width: 4px; background: rgba(92,180,230,.14); animation: ar-pull .48s ease-in forwards; }
-.ar-fx.ring.sand::after { border-color: #e8cf8f; border-width: 4px; background: rgba(232,207,143,.3); animation-duration: .42s; }
-.ar-fx.puff::after {
-  content: ""; position: absolute; left: calc(var(--u) * -.8); top: calc(var(--u) * -.8); width: calc(var(--u) * 1.6); height: calc(var(--u) * 1.6);
-  border-radius: 50%; background: radial-gradient(rgba(238,243,245,.9), rgba(238,243,245,0) 70%); animation: ar-swing .5s ease-out forwards;
-}
-.ar-fx.pow, .ar-fx.plus, .ar-fx.word { display: flex; align-items: center; justify-content: center; white-space: nowrap; font-weight: 900; text-shadow: 0 2px 0 #0a1a21, 0 0 8px rgba(0,0,0,.7); }
-.ar-fx.pow { color: var(--danger); font-size: calc(var(--u) * .5); animation: ar-rise .6s ease-out forwards; }
-.ar-fx.pow.calm { color: #f3ead2; }
-.ar-fx.word { color: #fff; font-size: calc(var(--u) * .46); animation: ar-rise .6s ease-out forwards; }
-.ar-fx.plus { color: var(--accent); font-size: calc(var(--u) * .8); animation: ar-rise .9s ease-out forwards; }
-/* with animations off, a swing and its words are shown still for their moment instead of not at all */
-html.calm .ar-fx.ring::after, html.calm .ar-fx.puff::after { animation: none !important; opacity: .6; }
-html.calm .ar-fx.pow, html.calm .ar-fx.plus, html.calm .ar-fx.word { animation: none !important; margin-top: calc(var(--u) * -.9); }
-@keyframes ar-swing { from { transform: scale(.25); opacity: 1; } 70% { opacity: .9; } to { transform: scale(1); opacity: 0; } }
-@keyframes ar-pull { from { transform: scale(1); opacity: .2; } 30% { opacity: 1; } to { transform: scale(.2); opacity: 0; } }
-@keyframes ar-rise { from { opacity: 0; margin-top: 0; } 15% { opacity: 1; } to { opacity: 0; margin-top: calc(var(--u) * -1.5); } }
-@keyframes ar-spin { to { transform: rotate(360deg); } }
-/* over the island: the small map, what to do, the way to it */
-.ar-map {
-  flex: none; width: 84px; height: 84px; pointer-events: none; border-radius: 50%;
-  background: rgba(8,22,29,.7); border: 1.5px solid rgba(243,234,210,.35); box-shadow: 0 3px 10px rgba(0,0,0,.4);
-}
-.ar-map .land { fill: #2f6f53; stroke: #d9c48d; stroke-width: .7; }
-.ar-map .beach { fill: currentColor; fill-opacity: .9; stroke: #0a1a21; stroke-width: .2; }
-.ar-map .village { fill: rgba(8,26,33,.55); stroke: rgba(243,234,210,.6); stroke-width: .3; stroke-dasharray: .9 .6; }
-.ar-map circle[r="1"] { stroke: #0a1a21; stroke-width: .35; }
-.ar-map circle.me { stroke: #fff; stroke-width: .7; r: 1.25px; }
-.ar-map circle.loaded { stroke: var(--accent); stroke-width: .8; }
-.ar-map .card { fill: var(--accent); stroke: #0a1a21; stroke-width: .25; }
-#arena.far .ar-map { opacity: 0; }
-.ar-goal {
-  position: absolute; z-index: 6; left: 50%; top: calc(var(--pt) + 58px); transform: translateX(-50%); width: max-content; max-width: min(430px, calc(100% - 220px)); pointer-events: none;
-  padding: 4px 11px; border-radius: 12px; background: rgba(8,22,29,.8); border: 1px solid rgba(243,234,210,.22); font-size: .84rem; font-weight: 700; line-height: 1.25; text-align: center;
-}
-.ar-goal.off { display: none; }
-.ar-point { position: absolute; z-index: 6; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
-.ar-point i {
-  position: absolute; left: -15px; top: -15px; width: 30px; height: 30px; border-radius: 50%; background: var(--accent); box-shadow: 0 2px 6px rgba(0,0,0,.45);
-  -webkit-clip-path: polygon(100% 50%, 28% 8%, 44% 50%, 28% 92%); clip-path: polygon(100% 50%, 28% 8%, 44% 50%, 28% 92%);
-}
-.ar-point b {
-  position: absolute; left: 0; top: 18px; transform: translateX(-50%); white-space: nowrap; padding: 0 6px; border-radius: 99px;
-  background: rgba(8,22,29,.85); color: var(--accent); font-size: .62rem; font-weight: 800; letter-spacing: .05em; text-transform: uppercase;
-}
-/* the countdown, and at the end how the raid went */
-.ar-count {
-  position: absolute; left: 50%; top: 42%; z-index: 8; transform: translate(-50%, -50%); pointer-events: none; opacity: 0; text-align: center;
-  font-weight: 900; font-size: 6rem; line-height: 1; color: #fff; text-shadow: 0 4px 0 #0a1a21, 0 0 24px rgba(0,0,0,.6);
-}
-.ar-count.on { opacity: 1; animation: ar-count .45s cubic-bezier(.2,1.4,.4,1); }
-.ar-count.result {
-  display: flex; flex-direction: column; align-items: center; gap: 10px; width: min(88%, 420px); padding: 18px 14px; border-radius: 16px;
-  background: rgba(8,22,29,.94); border: 2px solid var(--line); font-size: 1.3rem; line-height: 1.25; text-shadow: none;
-}
-.ar-count.result.won { border-color: var(--ok); color: var(--ok); }
-.ar-count.result.lost { border-color: var(--danger); color: var(--danger); }
-.ar-took { display: flex; align-items: center; gap: 8px; font-size: 1rem; font-weight: 700; color: var(--text); }
-.ar-took .bundle { gap: 4px; }
-.ar-took .bundle .ic { width: 30px; height: 30px; }
-@keyframes ar-count { from { transform: translate(-50%, -50%) scale(1.7); opacity: 0; } }
-.ar-how {
-  position: absolute; z-index: 6; left: 50%; bottom: calc(var(--pb) + 40px); transform: translateX(-50%); width: max-content; max-width: calc(100% - 420px); text-align: center; pointer-events: none; font-size: .86rem; font-weight: 750; line-height: 1.3;
-  color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.85), 0 0 10px rgba(0,0,0,.5); transition: opacity .35s;
-}
-.ar-how.off { opacity: 0; }
+#arena canvas, .ar-stick, .ar-stick i { image-rendering: pixelated; image-rendering: crisp-edges; image-rendering: pixelated; }
+.ar-view { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; cursor: crosshair; touch-action: none; }
+#arena.watching .ar-view, #arena.over .ar-view { cursor: default; }
+/* measures how far a notch reaches into the screen */
+.ar-probe { position: absolute; left: 0; top: 0; width: 0; height: 0; visibility: hidden; pointer-events: none; padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l); }
+.ar-close { position: absolute; z-index: 7; right: var(--pr); top: var(--pt); }
 /* the left thumb: a stick to walk with. It rests in the corner and jumps to wherever the thumb is put down. */
 .ar-stick {
-  position: absolute; z-index: 7; left: calc(var(--pl) + 22px); bottom: calc(var(--pb) + 16px); width: 124px; height: 124px; border-radius: 50%; pointer-events: none;
-  background: radial-gradient(rgba(8,22,29,.16), rgba(8,22,29,.42)); border: 2px solid rgba(243,234,210,.3); opacity: .6; transition: opacity .15s;
+  position: absolute; z-index: 7; left: calc(var(--pl) + 18px); bottom: calc(var(--pb) + 14px); width: 132px; height: 132px; pointer-events: none;
+  background: center / 100% 100% no-repeat; opacity: .72; transition: opacity .15s;
 }
-.ar-stick i {
-  position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #fff6dd, #d9cba6); border: 2px solid #0a1a21; box-shadow: 0 3px 0 rgba(0,0,0,.35);
-}
+.ar-stick i { position: absolute; left: 50%; top: 50%; width: 66px; height: 72px; margin: -33px 0 0 -33px; background: center / 100% 100% no-repeat; }
 .ar-stick.on { opacity: 1; }
 @media (hover: hover) and (pointer: fine) { .ar-stick { display: none; } }
 /* the right thumb: the strike in the corner, the two abilities in an arc around it */
-.ar-pad { position: absolute; z-index: 7; right: var(--pr); bottom: var(--pb); width: 196px; height: 178px; pointer-events: none; }
+.ar-pad { position: absolute; z-index: 7; right: var(--pr); bottom: var(--pb); width: 190px; height: 206px; pointer-events: none; }
 .ar-btn {
-  position: absolute; pointer-events: auto; overflow: hidden; touch-action: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0;
-  width: 68px; height: 68px; border-radius: 50%; padding: 0 4px; background: #e9dfc6; color: #2a1c00; border: 2px solid #0a1a21; box-shadow: 0 4px 0 rgba(0,0,0,.45);
-  font-weight: 850; font-size: .6rem; line-height: 1.05; letter-spacing: .02em; text-align: center; text-transform: uppercase;
+  position: absolute; pointer-events: auto; touch-action: none; padding: 0; margin: 0; border: 0; background: none; border-radius: 0; line-height: 0;
+  -webkit-tap-highlight-color: transparent;
 }
-.ar-btn:active { transform: translateY(2px); box-shadow: 0 2px 0 rgba(0,0,0,.45); }
-.ar-btn > * { position: relative; }
-.ar-btn .ic { width: 24px; height: 24px; margin-bottom: 1px; }
-.ar-btn span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ar-btn small { position: absolute; top: 5px; left: 50%; transform: translateX(-50%); font-size: .55rem; font-weight: 800; opacity: .55; letter-spacing: .06em; text-transform: none; }
-/* waiting to be ready again: the button fills up like a clock, with the seconds left in the middle */
-.ar-btn > i { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(transparent calc(100% - var(--p, 0) * 1%), rgba(10,16,22,.72) 0); }
-.ar-btn > b { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; font-size: 1.5rem; font-weight: 900; text-shadow: 0 2px 0 #0a1a21; letter-spacing: 0; }
-.ar-btn > b:empty { display: none; }
-.ar-btn.strike { right: 0; bottom: 0; width: 92px; height: 92px; background: var(--accent); color: var(--accent-ink); font-size: .74rem; }
-.ar-btn.strike .ic { width: 34px; height: 34px; }
-.ar-btn.small { right: 104px; bottom: 4px; }
-.ar-btn.big { right: 62px; bottom: 100px; background: #ffb36b; }
-.ar-btn.wait, .ar-btn.down, .ar-btn.beach, .ar-btn.blind, .ar-btn.off { background: var(--panel2); color: var(--muted); }
-.ar-btn.wait .ic, .ar-btn.down .ic, .ar-btn.beach .ic, .ar-btn.blind .ic, .ar-btn.off .ic { opacity: .4; }
-.ar-btn.cool { filter: saturate(.55); }
-.ar-btn.hit { animation: ar-hit .25s ease-out; }
-.ar-btn.no { animation: ar-no .22s; }
-@keyframes ar-hit { from { transform: scale(.9); filter: brightness(1.5); } }
-@keyframes ar-no { 25%, 75% { transform: translateX(-5px); } 50% { transform: translateX(5px); } }
-@media (hover: none) { .ar-btn small { display: none; } }
-/* between the two thumbs: which character I am, and what is always true of it */
-.ar-me {
-  position: absolute; z-index: 6; left: 50%; bottom: var(--pb); transform: translateX(-50%); max-width: calc(100% - 440px); pointer-events: none;
-  display: flex; align-items: center; gap: 7px; padding: 3px 11px 3px 4px; border-radius: 99px; background: rgba(8,22,29,.8); border: 1px solid rgba(243,234,210,.22); font-size: .76rem; color: var(--muted);
-}
-.ar-me .dot { flex: none; width: 22px; height: 22px; display: grid; place-items: center; }
-.ar-me .dot .ic { width: 15px; height: 15px; }
-.ar-me b { color: var(--text); flex: none; }
-.ar-me span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* a phone held upright: the title goes above the clock, and only the thumbs are at the bottom */
+.ar-btn canvas { display: block; pointer-events: none; }
+.ar-btn:active canvas { transform: translateY(3px); }
+.ar-btn.strike { right: 0; bottom: 0; }
+.ar-btn.small { right: 98px; bottom: 0; }
+.ar-btn.big { right: 34px; bottom: 116px; }
+.ar-btn.hit canvas { animation: ar-hit .25s steps(3); }
+.ar-btn.no canvas { animation: ar-no .22s steps(4); }
+@keyframes ar-hit { from { transform: scale(.9); filter: brightness(1.6); } }
+@keyframes ar-no { 25%, 75% { transform: translateX(-6px); } 50% { transform: translateX(6px); } }
+#arena.over .ar-stick, #arena.over .ar-pad { opacity: 0; transition: opacity .3s; pointer-events: none; }
+#arena.over .ar-btn { pointer-events: none; }
+/* a phone held upright: the thumbs a little closer to the corners */
 @media (max-width: 620px) {
-  .ar-top { grid-template-columns: auto minmax(0, 1fr); }
-  .ar-title { grid-column: 1 / -1; }
-  .ar-goal { top: auto; bottom: calc(var(--pb) + 196px); max-width: calc(100% - 24px); }
-  .ar-me, .ar-how { bottom: auto; top: calc(var(--pt) + 132px); max-width: calc(100% - 24px); }
-  .ar-me span:last-child { display: none; }
-  .ar-how { top: calc(var(--pt) + 166px); }
-}
-/* a low screen: everything a little smaller */
-@media (max-height: 350px) {
-  .ar-stick { width: 108px; height: 108px; bottom: calc(var(--pb) + 6px); }
-  .ar-pad { transform: scale(.88); transform-origin: 100% 100%; }
-  .ar-map { width: 70px; height: 70px; }
+  .ar-stick { left: calc(var(--pl) + 4px); bottom: calc(var(--pb) + 8px); }
 }
 /* the lobby: choosing a character */
 .tag.hero { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--text); }

@@ -1,0 +1,1117 @@
+'use strict';
+// Draws a live raid, as pixel art, on one canvas.
+//
+// client.js knows the fight: it takes the pictures the server sends, works
+// out where everybody is right now, and hands that to frame() many times a
+// second. This file knows how it looks. It keeps what only the eye cares
+// about: which way a figure faces, where it is in its stride, the swing of a
+// weapon, dust, sparks and words that float up.
+//
+// The art is in pixels.js (our own) and in tiny-dungeon.png (Kenney's "Tiny
+// Dungeon", CC0). Every pixel of the art is drawn as a square of whole screen
+// pixels, and nothing is ever smoothed.
+const TideRaidView = (() => {
+  const X = TidePixels, A = TideArena;
+  const U = X.UNIT, F = A.FLAG, P = X.PAL;
+  const TAU = Math.PI * 2;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const hexOf = (c) => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
+
+  // ---- pictures
+
+  function canvasOf(buf) {
+    const c = document.createElement('canvas');
+    c.width = buf.w;
+    c.height = buf.h;
+    c.getContext('2d').putImageData(new ImageData(buf.data, buf.w, buf.h), 0, 0);
+    return c;
+  }
+  const pics = new Map();
+  const keep = (key, make) => { let c = pics.get(key); if (!c) { c = make(); pics.set(key, c); } return c; };
+  const pic = (name, team) => keep('a:' + name + '|' + (team || ''), () => canvasOf(X.art(name, team)));
+  const cardPic = (res) => keep('c:' + res, () => canvasOf(X.cardOf(res)));
+  const signPic = (res) => keep('s:' + res, () => canvasOf(X.signOf(res)));
+  // A line of writing in the small font, or null where the font has no such letters (then the page's own font is used).
+  const textPic = (s, ink, line) => (X.canWrite(s) ? keep('t:' + s + '|' + ink + '|' + (line || ''), () => canvasOf(X.label(s, X.rgb(ink), line ? X.rgb(line) : null))) : null);
+
+  // The same picture with everything white, for the flash of a blow.
+  function whiteOf(c) {
+    const d = document.createElement('canvas');
+    d.width = c.width;
+    d.height = c.height;
+    const g = d.getContext('2d');
+    g.drawImage(c, 0, 0);
+    g.globalCompositeOperation = 'source-in';
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, d.width, d.height);
+    return d;
+  }
+  const flashPic = (name, team) => keep('w:' + name + '|' + (team || ''), () => whiteOf(pic(name, team)));
+
+  // The tiles of the pack: the picture itself, the same with everything white
+  // (for the flash of a blow), and its pixels (for the buttons).
+  let sheet = null, white = null, sheetData = null;
+  const ready = new Promise((resolve) => {
+    if (typeof Image === 'undefined') return resolve(false);
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      try { sheetData = g.getImageData(0, 0, c.width, c.height); } catch (e) { sheetData = null; }
+      g.globalCompositeOperation = 'source-in';
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, c.width, c.height);
+      sheet = img;
+      white = c;
+      resolve(true);
+    };
+    img.onerror = () => resolve(false);
+    img.src = 'tiny-dungeon.png';
+  });
+  // One tile as a buffer.
+  function tileBuf(n) {
+    const b = X.make(16, 16);
+    if (!sheetData) return b;
+    const tx = (n % 12) * 16, ty = Math.floor(n / 12) * 16;
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+      const o = ((ty + y) * sheetData.width + tx + x) * 4;
+      if (sheetData.data[o + 3]) X.put(b, x, y, [sheetData.data[o], sheetData.data[o + 1], sheetData.data[o + 2]], sheetData.data[o + 3]);
+    }
+    return b;
+  }
+
+  // The ring a figure stands in, in its player's colour.
+  function ringBuf(color) {
+    const b = X.make(20, 10);
+    const c = X.rgb(color), dark = X.shade(c, -0.45);
+    for (let y = 0; y < 10; y++) for (let x = 0; x < 20; x++) {
+      const u = (x + 0.5 - 10) / 10, v = (y + 0.5 - 5) / 5, d = u * u + v * v;
+      if (d > 1) continue;
+      if (d > 0.6) X.put(b, x, y, v > 0.3 ? dark : c);
+      else X.put(b, x, y, [20, 12, 24], 80);
+    }
+    return b;
+  }
+
+  // ---- a raid on screen
+
+  // o: { plan, seed, sides: [colour of each side], guard, mySide, me, watching,
+  //      figs: [{ hero, color, name, side }], resources: [...], storeColors: [...],
+  //      title, short, hero: { id, name, passive } }
+  function open(canvas, o) {
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const w = o.plan;
+    const isl = X.island(w, { seed: o.seed, sides: o.sides, stores: o.storeColors, beach: A.BEACH });
+    const ground = canvasOf(isl.ground), foam = isl.foam.map(canvasOf);
+    const seaTiles = [0, 1, 2, 3].map((i) => canvasOf(X.seaTile(i)));
+    const seaPats = new Map();
+    const N = isl.size;
+    let W = 1, H = 1, dpr = 1, K = 6, hk = 4, k = 6, camX = 0, camY = 0, camPX = 0, camPY = 0, shx = 0, shy = 0;
+    let safe = { l: 0, t: 0, r: 0, b: 0 };
+    let shake = 0, lastT = 0, calm = false;
+
+    // what only the eye cares about, for every figure
+    const anim = o.figs.map((f, i) => ({
+      ...f, i, x: null, y: null, face: f.side === o.guard ? 1 : -1, walk: i * 1.7, move: 0,
+      swingAt: -9, hurtAt: -9, upAt: -9, castAt: -9, blockAt: -9, bornAt: -9, down: false, trail: [], trailAt: 0, dustAt: 0, carry: 0, gotAt: -9,
+      ring: canvasOf(ringBuf(f.color)), tag: null,
+    }));
+    const parts = [];   // dust, sparks, leaves: { x, y, z, vx, vy, vz, t, life, ... }
+    const pops = [];    // words that float up
+    const waves = [];   // rings that spread over the ground
+    const slashes = []; // the sweep of a weapon
+    const beams = [];   // something that flies from one figure to another
+    const things = { walls: new Map(), clouds: new Map(), cards: new Map() }; // when each was first seen, and the ones that just went
+    const stores = w.stores.map(() => ({ shake: -9, open: -9 }));
+    let countShown = '', countAt = 0, overAt = 0, cheered = false, gotShown = 0, gotAt = -9, mapPic = null, mapKey = '';
+
+    // ---- the size of things
+
+    function resize(cssW, cssH, ratio, insets, closer = 1) {
+      dpr = clamp(ratio || 1, 1, 3);
+      if (cssW * cssH * dpr * dpr > 3.4e6) dpr = Math.max(1, Math.min(dpr, 2)); // a very big screen: fewer pixels to fill
+      W = Math.max(2, Math.round(cssW * dpr));
+      H = Math.max(2, Math.round(cssH * dpr));
+      if (canvas.width !== W) canvas.width = W;
+      if (canvas.height !== H) canvas.height = H;
+      const short = Math.min(W, H);
+      K = clamp(Math.round((short / (A.VIEW * U)) * closer), 2, 40);       // screen pixels to a pixel of the art, close up
+      hk = Math.max(2, Math.round(dpr * (Math.min(cssW, cssH) >= 620 ? 3 : 2.4))); // and for what is written over it
+      safe = insets ? { l: insets.l * dpr / hk, t: insets.t * dpr / hk, r: insets.r * dpr / hk, b: insets.b * dpr / hk } : { l: 0, t: 0, r: 0, b: 0 };
+      ctx.imageSmoothingEnabled = false;
+      mapPic = null;
+    }
+    // Where a point of the island is on the screen. The view's own place is rounded once, so that
+    // everything that stands still keeps its place against the ground while the view moves.
+    const sx = (ax) => Math.round(ax * k) - camPX + (W >> 1) + shx;
+    const sy = (ay) => Math.round(ay * k) - camPY + (H >> 1) + shy;
+    // And the other way: a point of the screen (in the page's own pixels), in paces of the island.
+    const at = (px, py) => ({ x: (px * dpr - (W >> 1) + camPX) / k / U, y: (py * dpr - (H >> 1) + camPY) / k / U });
+    const seen = (ax, ay, m) => { const x = sx(ax), y = sy(ay), r = m * k; return x > -r && y > -r && x < W + r && y < H + r; };
+    // A whole picture, its middle bottom at (ax, ay).
+    function stand(c, ax, ay, alpha) {
+      if (alpha !== undefined) ctx.globalAlpha = alpha;
+      ctx.drawImage(c, sx(ax) - Math.round((c.width * k) / 2), sy(ay) - c.height * k, c.width * k, c.height * k);
+      if (alpha !== undefined) ctx.globalAlpha = 1;
+    }
+    // A whole picture with its middle at (ax, ay), at `m` times its size, turned and faded.
+    function centre(c, ax, ay, m = 1, alpha = 1, rot = 0) {
+      const ww = c.width * k * m, hh = c.height * k * m;
+      if (alpha !== 1) ctx.globalAlpha = alpha;
+      if (rot) {
+        ctx.save();
+        ctx.translate(sx(ax), sy(ay));
+        ctx.rotate(rot);
+        ctx.drawImage(c, -Math.round(ww / 2), -Math.round(hh / 2), Math.round(ww), Math.round(hh));
+        ctx.restore();
+      } else ctx.drawImage(c, sx(ax) - Math.round(ww / 2), sy(ay) - Math.round(hh / 2), Math.round(ww), Math.round(hh));
+      if (alpha !== 1) ctx.globalAlpha = 1;
+    }
+    // A tile of the pack, turning about (px, py) of it, which is put at (ax, ay).
+    function tile(n, ax, ay, px, py, rot, flip, alpha, blank) {
+      if (!sheet) return;
+      const tx = (n % 12) * 16, ty = Math.floor(n / 12) * 16;
+      if (alpha !== undefined && alpha !== 1) ctx.globalAlpha = alpha;
+      if (rot || flip) {
+        ctx.save();
+        ctx.translate(sx(ax), sy(ay));
+        if (rot) ctx.rotate(rot);
+        if (flip) ctx.scale(-1, 1);
+        ctx.drawImage(blank ? white : sheet, tx, ty, 16, 16, -px * k, -py * k, 16 * k, 16 * k);
+        ctx.restore();
+      } else ctx.drawImage(blank ? white : sheet, tx, ty, 16, 16, sx(ax) - px * k, sy(ay) - py * k, 16 * k, 16 * k);
+      if (alpha !== undefined && alpha !== 1) ctx.globalAlpha = 1;
+    }
+    const dot = (ax, ay, size, color, alpha) => {
+      if (alpha !== undefined) ctx.globalAlpha = alpha;
+      ctx.fillStyle = color;
+      ctx.fillRect(sx(ax), sy(ay), Math.max(1, Math.round(size * k)), Math.max(1, Math.round(size * k)));
+      if (alpha !== undefined) ctx.globalAlpha = 1;
+    };
+    // A ring on the ground, r pixels of the art across its half.
+    function ringAt(ax, ay, r, color, alpha, gap, thick = 1) {
+      ctx.fillStyle = color;
+      ctx.globalAlpha = alpha;
+      const cx = sx(ax), cy = sy(ay), s = Math.max(1, Math.round(k * thick));
+      X.ring(r, (x, y) => ctx.fillRect(cx + x * k, cy + y * k, s, s), gap);
+      ctx.globalAlpha = 1;
+    }
+
+    // ---- things that come and go
+
+    const rnd = (a, b) => a + Math.random() * (b - a);
+    function puffs(x, y, n, spread, o2 = {}) { // dust, at (x, y) in pixels of the art
+      if (calm) n = Math.ceil(n / 2);
+      for (let i = 0; i < n; i++) {
+        const a = rnd(0, TAU), v = rnd(0.3, 1) * spread;
+        parts.push({ kind: 'dust', x: x + Math.cos(a) * 2, y: y + Math.sin(a) * 1.2, z: 0, vx: Math.cos(a) * v, vy: Math.sin(a) * v * 0.6, vz: rnd(4, 12), g: 0, t: 0, life: rnd(0.3, 0.55), ...o2 });
+      }
+    }
+    function sparks(x, y, n, colors, speed = 60, o2 = {}) { // bits that fly up and fall
+      if (calm) n = Math.ceil(n / 2);
+      for (let i = 0; i < n; i++) {
+        const a = rnd(0, TAU), v = rnd(0.35, 1) * speed;
+        parts.push({ kind: 'bit', x, y, z: rnd(4, 10), vx: Math.cos(a) * v, vy: Math.sin(a) * v * 0.6, vz: rnd(20, 70), g: 240, t: 0, life: rnd(0.35, 0.7), color: colors[i % colors.length], size: Math.random() < 0.3 ? 2 : 1, ...o2 });
+      }
+    }
+    const word = (s, x, y, ink = P.W, o2 = {}) => pops.push({ s, x, y, ink, t: 0, life: 0.9, rise: 14, big: false, ...o2 });
+    const wave = (x, y, r0, r1, color, life = 0.38, o2 = {}) => waves.push({ x, y, r0, r1, color, t: 0, life, ...o2 });
+
+    const spot = (f, i) => (f.f[i] ? { x: f.f[i][0] * U, y: f.f[i][1] * U } : null);
+
+    // What happened in the fight (see step() in arena.js), to be seen.
+    function event(e, f) {
+      const t = lastT;
+      const who = Number.isInteger(e[1]) ? anim[e[1]] : null, p = who ? spot(f, e[1]) : null;
+      const other = Number.isInteger(e[2]) && e[0] !== 'grab' ? anim[e[2]] : null, q = other ? spot(f, e[2]) : null;
+      const mine = (i) => i === o.me;
+      const faceTo = (a, from, to) => { if (from && to && Math.abs(to.x - from.x) > 1) a.face = to.x > from.x ? 1 : -1; };
+      switch (e[0]) {
+        case 'go': countShown = 'GO!'; countAt = t; break;
+        case 'miss':
+          if (who && p && t - who.swingAt > 0.35) { who.swingAt = t; slashes.push({ i: who.i, t: 0, miss: true }); }
+          break;
+        case 'hit':
+          if (!who || !other || !q) break;
+          if (p) faceTo(who, p, q);
+          if (t - who.swingAt > 0.35) { who.swingAt = t; slashes.push({ i: who.i, t: 0 }); }
+          other.hurtAt = t;
+          parts.push({ kind: 'pow', x: q.x, y: q.y - 6, z: 0, vx: 0, vy: 0, vz: 0, g: 0, t: 0, life: 0.22 });
+          sparks(q.x, q.y - 4, 9, [P.W, P.Y, other.color], 70);
+          puffs(q.x, q.y + 4, 4, 26);
+          if (e[3]) word('DROPPED!', q.x, q.y - 22, P.Y);
+          if (mine(e[2])) shake = Math.max(shake, 5); else if (mine(e[1])) shake = Math.max(shake, 2.5);
+          break;
+        case 'block':
+          if (!who || !other || !q) break;
+          if (p) faceTo(who, p, q);
+          if (t - who.swingAt > 0.35) { who.swingAt = t; slashes.push({ i: who.i, t: 0, miss: true }); }
+          other.blockAt = t;
+          sparks(q.x, q.y - 6, 7, [P.W, P.l, P.U], 80);
+          word('BLOCK!', q.x, q.y - 22, P.U);
+          if (mine(e[1]) || mine(e[2])) shake = Math.max(shake, 2);
+          break;
+        case 'grab':
+          if (!who || !p) break;
+          who.gotAt = t;
+          if (stores[e[2]]) stores[e[2]].open = t;
+          sparks(p.x, p.y - 14, 6, [P.Y, P.W], 40);
+          break;
+        case 'pick':
+          if (!who || !p) break;
+          who.gotAt = t;
+          sparks(p.x, p.y - 12, 6, [P.Y, P.W], 40);
+          word('GOT IT!', p.x, p.y - 24, P.Y);
+          break;
+        case 'back':
+          if (!p) break;
+          sparks(p.x, p.y - 8, 8, [P.M, P.W], 50);
+          word('SAVED!', p.x, p.y - 22, P.M);
+          break;
+        case 'home':
+          if (!who || !p) break;
+          sparks(p.x, p.y - 10, 26, [who.color, P.W, P.Y, X.PAL.y], 110, { life: 1 });
+          word('+1', p.x, p.y - 24, P.Y, { big: true, life: 1.3, rise: 20 });
+          wave(p.x, p.y, 4, 34, who.color, 0.5);
+          break;
+        case 'charge':
+          if (!who || !p) break;
+          who.castAt = t;
+          puffs(p.x, p.y + 5, 8, 44);
+          word('CHARGE!', p.x, p.y - 22, P.R);
+          break;
+        case 'whirl':
+          if (!who || !p) break;
+          who.castAt = t; who.spinAt = t;
+          wave(p.x, p.y, 6, A.WHIRL.range * U, P.Y, 0.3, { thick: 2 });
+          wave(p.x, p.y, 2, A.WHIRL.range * U * 0.8, P.W, 0.34);
+          for (let i = 0; i < 4; i++) slashes.push({ i: who.i, t: -i * 0.04, spin: i * (TAU / 4) });
+          puffs(p.x, p.y + 4, 10, 60);
+          if (mine(e[1])) shake = Math.max(shake, 2.5);
+          break;
+        case 'sprint':
+          if (!who || !p) break;
+          who.castAt = t;
+          puffs(p.x, p.y + 5, 7, 40);
+          word('SPRINT!', p.x, p.y - 22, P.M);
+          break;
+        case 'slip':
+          if (!who || !p) break;
+          who.castAt = t;
+          sparks(p.x, p.y - 6, 8, [P.U, P.W], 50);
+          word('DODGE!', p.x, p.y - 22, P.U);
+          break;
+        case 'net':
+          if (!who || !p || !q) break;
+          faceTo(who, p, q);
+          who.castAt = t;
+          beams.push({ x0: p.x, y0: p.y - 10, x1: q.x, y1: q.y, t: 0, life: 0.16, kind: 'leaf' });
+          setTimeout(() => { sparks(q.x, q.y + 2, 8, [P.b, P.G, P.m], 46); puffs(q.x, q.y + 5, 5, 30); }, 150);
+          word('ROOTED!', q.x, q.y - 22, P.M);
+          break;
+        case 'rip':
+          if (!who || !p) break;
+          who.castAt = t;
+          wave(p.x, p.y, A.RIP.range * U, 10, P.G, 0.42, { thick: 2, gap: 5 });
+          wave(p.x, p.y, A.RIP.range * U * 0.7, 6, P.M, 0.46, { gap: 3 });
+          for (let i = 0; i < (calm ? 8 : 18); i++) {
+            const a = rnd(0, TAU), r = rnd(0.5, 1) * A.RIP.range * U;
+            parts.push({ kind: 'leaf', x: p.x + Math.cos(a) * r, y: p.y + Math.sin(a) * r, z: rnd(2, 8), vx: -Math.cos(a) * r * 2.2, vy: -Math.sin(a) * r * 2.2, vz: 0, g: 0, t: 0, life: 0.42, spin: rnd(0, TAU) });
+          }
+          word('VINES!', p.x, p.y - 24, P.M);
+          break;
+        case 'shove':
+          if (!who || !p) break;
+          who.castAt = t; who.blockAt = t;
+          wave(p.x, p.y, 5, A.SHOVE.range * U + 6, P.W, 0.26, { thick: 2 });
+          wave(p.x, p.y, 2, A.SHOVE.range * U, P.l, 0.3);
+          puffs(p.x, p.y + 4, 9, 70);
+          word('BASH!', p.x, p.y - 22, P.w);
+          if (mine(e[1])) shake = Math.max(shake, 2.5);
+          break;
+        case 'wall':
+          if (!who || !p) break;
+          who.castAt = t;
+          word('WALL!', p.x, p.y - 26, P.l);
+          break;
+        case 'step': {
+          if (!who || !p) break;
+          who.castAt = t;
+          const from = { x: e[2] * U, y: e[3] * U };
+          sparks(from.x, from.y - 6, 10, [P.P, P.p, P.W], 50);
+          sparks(p.x, p.y - 6, 10, [P.P, P.W, P.U], 60);
+          parts.push({ kind: 'blink', x: from.x, y: from.y - 6, z: 0, vx: 0, vy: 0, vz: 0, g: 0, t: 0, life: 0.3 });
+          parts.push({ kind: 'blink', x: p.x, y: p.y - 6, z: 0, vx: 0, vy: 0, vz: 0, g: 0, t: 0, life: 0.3 });
+          const n = Math.max(2, Math.round(Math.hypot(p.x - from.x, p.y - from.y) / 7));
+          for (let i = 1; i < n; i++) parts.push({ kind: 'bit', x: from.x + ((p.x - from.x) * i) / n, y: from.y + ((p.y - from.y) * i) / n, z: 7, vx: 0, vy: 0, vz: 8, g: 0, t: -i * 0.012, life: 0.3 + i * 0.02, color: i % 2 ? P.P : P.W, size: 1 });
+          break;
+        }
+        case 'bank':
+          if (!who || !p) break;
+          who.castAt = t;
+          word('MIST!', p.x, p.y - 24, P.w);
+          break;
+        case 'snatch':
+          if (!who || !p || !q) break;
+          faceTo(who, p, q);
+          who.castAt = t; who.gotAt = t;
+          beams.push({ x0: q.x, y0: q.y - 16, x1: p.x, y1: p.y - 16, t: 0, life: 0.18, kind: 'card' });
+          sparks(q.x, q.y - 10, 6, [P.Y, P.W], 50);
+          word('SNATCHED!', q.x, q.y - 24, P.Y);
+          break;
+        case 'sand':
+          if (!who || !p) break;
+          who.castAt = t;
+          wave(p.x, p.y, 4, A.SAND.range * U, P.g, 0.35, { thick: 2 });
+          for (let i = 0; i < (calm ? 7 : 16); i++) {
+            const a = rnd(0, TAU), r = Math.sqrt(Math.random()) * A.SAND.range * U;
+            parts.push({ kind: 'smoke', x: p.x, y: p.y, z: 4, vx: (Math.cos(a) * r) / 0.35, vy: (Math.sin(a) * r) / 0.35, vz: rnd(2, 10), g: 0, t: 0, life: rnd(0.9, 1.5), drag: 0.35, pick: i % 3 });
+          }
+          word('SMOKE!', p.x, p.y - 24, P.l);
+          break;
+        default:
+      }
+    }
+    // The player's own strike, shown the moment the button is pressed.
+    function swing(i) {
+      const a = anim[i];
+      if (!a) return;
+      a.swingAt = lastT;
+      slashes.push({ i, t: 0, miss: true });
+    }
+
+    // ---- one picture
+
+    let scene = null;
+
+    function sea(t) {
+      const size = 32 * k;
+      let pats = seaPats.get(k);
+      if (!pats) {
+        pats = seaTiles.map((src) => {
+          const c = document.createElement('canvas');
+          c.width = size; c.height = size;
+          const g = c.getContext('2d');
+          g.imageSmoothingEnabled = false;
+          g.drawImage(src, 0, 0, size, size);
+          return ctx.createPattern(c, 'repeat');
+        });
+        if (seaPats.size > 6) seaPats.clear();
+        seaPats.set(k, pats);
+      }
+      const ox = ((sx(0) % size) + size) % size, oy = ((sy(0) % size) + size) % size;
+      ctx.save();
+      ctx.translate(ox - size, oy - size);
+      ctx.fillStyle = pats[Math.floor(t / 0.42) % 4];
+      ctx.fillRect(0, 0, W + size * 2, H + size * 2);
+      ctx.restore();
+    }
+    function land(t) {
+      // only the part of the island that is on the screen
+      const x0 = clamp(Math.floor(camX - (W / 2 + Math.abs(shx)) / k) - 1, 0, N), y0 = clamp(Math.floor(camY - (H / 2 + Math.abs(shy)) / k) - 1, 0, N);
+      const x1 = clamp(Math.ceil(camX + (W / 2 + Math.abs(shx)) / k) + 1, 0, N), y1 = clamp(Math.ceil(camY + (H / 2 + Math.abs(shy)) / k) + 1, 0, N);
+      if (x1 <= x0 || y1 <= y0) return;
+      ctx.drawImage(ground, x0, y0, x1 - x0, y1 - y0, sx(x0), sy(y0), (x1 - x0) * k, (y1 - y0) * k);
+      ctx.drawImage(foam[Math.floor(t / 0.55) % 2], x0, y0, x1 - x0, y1 - y0, sx(x0), sy(y0), (x1 - x0) * k, (y1 - y0) * k);
+    }
+
+    // Keeps track of things the server lists (walls, mist, cards on the ground): when each came, and which have just gone.
+    function track(map, list, t, key) {
+      const now = new Set();
+      list.forEach((it) => { const id = key(it); now.add(id); if (!map.has(id)) map.set(id, { born: t, gone: 0, it }); else { const m = map.get(id); m.it = it; m.gone = 0; } });
+      for (const [id, m] of map) {
+        if (now.has(id)) continue;
+        if (!m.gone) m.gone = t;
+        else if (t - m.gone > 0.5) map.delete(id);
+      }
+    }
+
+    function figure(a, fig, t, list) {
+      const gx = fig.x * U, gy = fig.y * U;
+      if (!seen(gx, gy, 40)) return;
+      const gear = X.GEAR[a.hero], body = X.TILES[a.hero];
+      const down = !!(fig.flags & F.down), rooted = !!(fig.flags & F.root);
+      let alpha = 1;
+      if (fig.flags & F.slip) alpha = 0.5;
+      if ((fig.flags & F.safe) && !down && Math.floor(t * 13) % 2) alpha *= 0.4;
+      const since = t - a.hurtAt;
+      const hop = down ? 0 : a.move * Math.abs(Math.sin(a.walk)) * (fig.carry ? 1.7 : 2.6);
+      const tilt = down ? 0 : a.move * Math.sin(a.walk) * 0.11;
+      let lift = 0, lie = 0;
+      if (down) { const u = Math.min(1, since / 0.3); lift = Math.sin(u * Math.PI) * 8; lie = clamp(since / 0.16, 0, 1); }
+      else if (t - a.upAt < 0.2) lift = Math.sin(((t - a.upAt) / 0.2) * Math.PI) * 4;
+      const cast = t - a.castAt;
+      if (cast < 0.22 && !down) lift += Math.sin((cast / 0.22) * Math.PI) * 3;
+      const breathe = !down && a.move < 0.3 && Math.sin(t * 2.6 + a.i * 2) > 0.55 ? 1 : 0;
+      const jit = rooted && !down ? Math.round(Math.sin(t * 38 + a.i)) * 0.6 : 0;
+      const bx = gx + jit + (down ? -a.face * lie * 5 : 0), by = gy + 6 - hop - lift - (down ? lie * 2 : 0);
+      const rot = down ? -a.face * lie * (Math.PI / 2) : tilt + (a.spinAt && t - a.spinAt < 0.3 ? ((t - a.spinAt) / 0.3) * TAU : 0);
+      const flip = a.face < 0;
+      const flash = since < 0.1 || (t - a.blockAt < 0.08);
+
+      // where it has just been, when it is charging or sprinting
+      if (fig.flags & (F.dash | F.fast | F.slip)) {
+        if (t - a.trailAt > 0.035) { a.trailAt = t; a.trail.push({ x: bx, y: by, t }); }
+      }
+      while (a.trail.length && t - a.trail[0].t > 0.26) a.trail.shift();
+      for (const g of a.trail) tile(body, g.x, g.y, 8, 15, rot, flip, (1 - (t - g.t) / 0.26) * 0.38 * alpha, !!(fig.flags & F.dash));
+
+      // the ring it stands in
+      stand(a.ring, gx, gy + 11, down && lie >= 1 ? 0.55 : alpha);
+
+      list.push({ y: gy, z: 1, draw: () => {
+        const sw = t - a.swingAt;
+        if (!down) {
+          // what it holds: at rest it leans a little forward, in a strike it sweeps over the head and down
+          let ang = a.face * (gear.rest + a.move * Math.sin(a.walk + 1) * 0.1);
+          let lunge = 0;
+          if (sw < 0.3) {
+            const u = sw / 0.3;
+            ang = a.face * (u < 0.4 ? -1 + (u / 0.4) * 3.2 : 2.2 - ((u - 0.4) / 0.6) * (2.2 - gear.rest));
+            lunge = u < 0.5 ? Math.sin((u / 0.5) * Math.PI) * 2 : 0;
+          } else if (cast < 0.32) ang = a.face * (-0.7 + (cast / 0.32) * (0.7 + gear.rest)); // an ability: it is raised
+          const hx = bx + a.face * (gear.hand[0] + lunge), hy = by - 8 + gear.hand[1] - breathe;
+          tile(body, bx + a.face * lunge, by - breathe, 8, 15, rot, flip, alpha, flash);
+          if (gear.shield) { // on the other arm; it is bright while it can stop a blow
+            const up = !!(fig.flags & F.block), bump = t - a.blockAt < 0.14 ? 2 : 0;
+            const c = t - a.blockAt < 0.09 ? flashPic('shield', a.color) : pic('shield', a.color);
+            ctx.save();
+            ctx.translate(sx(bx - a.face * (5 + bump)), sy(by - 5 - breathe + (up ? 0 : 1)));
+            if (flip) ctx.scale(-1, 1);
+            ctx.globalAlpha = alpha * (up ? 1 : 0.4);
+            ctx.drawImage(c, -4 * k, -4 * k, c.width * k, c.height * k);
+            ctx.restore();
+          }
+          tile(X.TILES[gear.weapon], hx, hy, 8, gear.long ? 10 : 13, ang, gear.mirror ? !flip : flip, alpha, flash);
+        } else {
+          tile(body, bx, by, 8, 15, rot, flip, alpha, flash);
+        }
+        if (rooted) stand(pic('roots'), gx, gy + 9, 1);
+        // what it carries, held up over its head
+        if (fig.carry) {
+          const pop = t - a.gotAt < 0.25 ? Math.sin(((t - a.gotAt) / 0.25) * Math.PI) * 5 : 0;
+          const c = cardPic(fig.carry === 9 ? '' : o.resources[fig.carry - 1]);
+          stand(c, bx, by - 17 - pop + (down ? 6 : 0) - (a.move ? Math.round(Math.sin(a.walk * 2) * 0.6) : 0), alpha);
+          if (Math.floor(t * 3 + a.i) % 4 === 0) centre(pic('glint'), bx + 5, by - 27 - pop, 1, 0.9);
+        }
+        // stars go round the head of whoever is down
+        if (down) for (let s2 = 0; s2 < 3; s2++) {
+          const ph = t * 5 + (s2 * TAU) / 3;
+          centre(pic('star'), bx + a.face * 5 + Math.cos(ph) * 7, by - 12 + Math.sin(ph) * 2.5, 1, 1);
+        }
+        if ((fig.flags & (F.blind | F.mute)) && !down) centre(pic('smoke' + (Math.floor(t * 3) % 3)), bx, by - 18 + Math.sin(t * 4) * 1, 0.6, 0.92);
+        if ((fig.flags & F.slow) && !down && Math.floor(t * 6 + a.i) % 2) dot(bx - 6 + ((t * 20 + a.i * 3) % 12), by - 2 - ((t * 14) % 6), 1, P.U, 0.9);
+      } });
+    }
+
+    function frame(s) {
+      scene = s;
+      const t = s.now / 1000, dt = clamp(s.dt, 0, 0.1);
+      lastT = t;
+      calm = !!s.calm;
+      const me = o.me >= 0 ? s.figs[o.me] : null;
+      const kFar = Math.max(1, Math.floor(Math.min(W / (w.size * U), H / (w.size * U))));
+      k = o.watching ? Math.max(1, kFar) : Math.max(1, Math.round(kFar + (Math.max(K, kFar) - kFar) * clamp(s.cam.z, 0, 1)));
+      camX = s.cam.x * U;
+      camY = s.cam.y * U;
+      camPX = Math.round(camX * k);
+      camPY = Math.round(camY * k);
+      shake = Math.max(0, shake - dt * 22);
+      shx = shake > 0.1 ? Math.round(rnd(-1, 1) * shake * k * 0.5) : 0;
+      shy = shake > 0.1 ? Math.round(rnd(-1, 1) * shake * k * 0.5) : 0;
+      ctx.imageSmoothingEnabled = false;
+      ctx.globalAlpha = 1;
+
+      sea(t);
+      land(t);
+
+      // boats ride the swell off every beach
+      w.lands.forEach((l, side) => {
+        if (!l) return;
+        const bx = (w.c.x + Math.cos(l.a) * (w.R + 1.75)) * U, by = (w.c.y + Math.sin(l.a) * (w.R + 1.75)) * U;
+        if (seen(bx, by, 40)) stand(pic('boat', o.sides[side]), bx, by + 10 + Math.round(Math.sin(t * 1.7 + side * 2) * 1.2));
+      });
+
+      // ---- where everybody is, and how they move
+      anim.forEach((a, i) => {
+        const fig = s.figs[i];
+        if (!fig) { a.x = null; return; }
+        if (a.x === null) { a.x = fig.x; a.y = fig.y; a.bornAt = t; a.face = fig.x <= w.village.x ? 1 : -1; } // it looks to the village
+        const dx = fig.x - a.x, dy = fig.y - a.y, d = Math.hypot(dx, dy);
+        const speed = dt > 0 ? d / dt : 0;
+        const down = !!(fig.flags & F.down);
+        const walking = !down && speed > 0.5 && d < 1.2;
+        a.move += ((walking ? 1 : 0) - a.move) * (1 - Math.exp(-dt * 16));
+        if (walking) {
+          a.walk += d * (Math.PI / 0.62);
+          if (Math.abs(dx) > 0.004 && Math.abs(dx) / dt > 0.7) a.face = dx > 0 ? 1 : -1;
+          // dust from under the feet
+          if (t - a.dustAt > (fig.flags & (F.fast | F.dash) ? 0.07 : 0.24)) {
+            a.dustAt = t;
+            if (seen(fig.x * U, fig.y * U, 30)) puffs(fig.x * U - (dx / (d || 1)) * 3, fig.y * U + 8, 1, 10, { life: 0.32 });
+          }
+        }
+        if (down && !a.down) { if (t - a.hurtAt > 0.4) a.hurtAt = t; }
+        if (!down && a.down) a.upAt = t;
+        a.down = down;
+        a.x = fig.x; a.y = fig.y;
+      });
+
+      // ---- marks on the ground
+      track(things.walls, s.walls, t, (o2) => o2[0] + ',' + o2[1]);
+      track(things.clouds, s.clouds, t, (o2) => o2[0] + ',' + o2[1]);
+      track(things.cards, s.cards, t, (o2) => o2[0] + ',' + o2[1]);
+      // the mist lies on the ground as a ring, so that its edge is plain
+      for (const m of things.clouds.values()) {
+        if (m.gone) continue;
+        ringAt(m.it[0] * U, m.it[1] * U, A.BANK.r * U, o.mySide >= 0 && m.it[2] !== o.mySide ? P.P : P.w, 0.55, 4);
+      }
+      // a store that is being emptied
+      const busy = new Set();
+      s.figs.forEach((fig) => { if (fig && fig.store >= 0 && fig.grab > 0) busy.add(fig.store); });
+      w.stores.forEach((st, i) => {
+        if (busy.has(i)) ringAt(st.x * U, st.y * U, A.STORE * U + 1 + Math.round(Math.sin(t * 10)), P.Y, 0.9, 3, 1);
+      });
+      // what is in each store is painted on its mat; whoever defends them also sees how many cards are left
+      w.stores.forEach((st, i) => {
+        const ax = Math.round(st.x * U), ay = Math.round(st.y * U);
+        if (!seen(ax, ay, 40)) return;
+        const empty = s.pool && !s.pool[i];
+        const n = s.pool ? textPic(String(s.pool[i]), empty ? P.g : P.W, P.k) : null;
+        const c = signPic(o.resources[i]);
+        const x0 = ax - (n ? (c.width + 1 + n.width) / 2 : c.width / 2);
+        ctx.globalAlpha = empty ? 0.45 : 1;
+        ctx.drawImage(c, sx(x0), sy(ay + 3), c.width * k, c.height * k);
+        if (n) ctx.drawImage(n, sx(x0 + c.width + 1), sy(ay + 5), n.width * k, n.height * k);
+        ctx.globalAlpha = 1;
+      });
+      // how far my own strike reaches
+      if (me && s.me && !s.over && !(me.flags & F.down)) ringAt(me.x * U, me.y * U, s.me.reach * U, s.me.ready ? P.Y : P.w, s.me.ready ? 0.75 : 0.28, 3);
+      // waves that spread
+      for (let i = waves.length - 1; i >= 0; i--) {
+        const v = waves[i];
+        v.t += dt;
+        if (v.t >= v.life) { waves.splice(i, 1); continue; }
+        const u = v.t / v.life, e = 1 - (1 - u) * (1 - u);
+        ringAt(v.x, v.y, v.r0 + (v.r1 - v.r0) * e, v.color, 1 - u * u, v.gap || 0, v.thick || 1);
+      }
+      // the names of the beaches, written on the sand
+      w.lands.forEach((l, side) => {
+        if (!l) return;
+        const c = textPic(side === o.mySide ? 'YOUR BEACH' : o.sideNames[side], side === o.mySide ? P.Y : P.W, P.k);
+        if (c && seen(l.x * U, l.y * U, 60)) centre(c, l.x * U, l.y * U + 2, 1, side === o.mySide ? 1 : 0.8);
+        // and when I carry a card, arrows that say: here
+        if (side === o.mySide && me && me.carry && !s.over) {
+          const bob = Math.round(Math.abs(Math.sin(t * 6)) * 3);
+          centre(pic('mine'), l.x * U, l.y * U - 9 - bob, 2, 1);
+        }
+      });
+
+      // ---- everything that stands, from the back of the island to the front
+      const list = [];
+      for (const d of isl.decor) {
+        const ax = Math.round(d.x * U), ay = Math.round(d.y * U);
+        if (seen(ax, ay, 40)) list.push({ y: ay, z: 0, draw: () => stand(pic(d.kind), ax, ay + (d.kind === 'bush' || d.kind === 'rock' ? 4 : 2)) });
+      }
+      for (const hh of w.huts) {
+        const ax = Math.round(hh.x * U), ay = Math.round(hh.y * U);
+        if (seen(ax, ay, 50)) list.push({ y: ay + hh.r * U * 0.5, z: 0, draw: () => stand(pic('hut', o.sides[o.guard]), ax, ay + Math.round(hh.r * U * 0.62)) });
+      }
+      w.lands.forEach((l, side) => {
+        if (!l) return;
+        for (const e of [-1, 1]) {
+          const a = l.a + e * (l.half - 0.07), r = w.R - A.BEACH + 0.35;
+          const ax = Math.round((w.c.x + Math.cos(a) * r) * U), ay = Math.round((w.c.y + Math.sin(a) * r) * U);
+          if (seen(ax, ay, 30)) list.push({ y: ay, z: 0, draw: () => stand(pic('flag' + (Math.floor(t * 3.2 + side + e) % 2), o.sides[side]), ax + 4, ay + 1) });
+        }
+      });
+      w.stores.forEach((st, i) => {
+        const ax = Math.round(st.x * U), ay = Math.round(st.y * U);
+        if (!seen(ax, ay, 40)) return;
+        const empty = s.pool && !s.pool[i];
+        const open = busy.has(i) || t - stores[i].open < 0.7 || empty;
+        const shakeX = busy.has(i) ? Math.round(Math.sin(t * 40)) : 0;
+        list.push({ y: ay - 3, z: 0, draw: () => tile(open ? (empty || t - stores[i].open < 0.7 ? X.TILES.chestOpen : X.TILES.chestAjar) : X.TILES.chest, ax + shakeX, ay + 1, 8, 15) });
+      });
+      for (const m of things.walls.values()) {
+        const ax = Math.round(m.it[0] * U), ay = Math.round(m.it[1] * U);
+        if (!m.seen) { m.seen = true; if (t - m.born < 0.1) { puffs(ax, ay + 12, 12, 70); shake = Math.max(shake, 1.5); } }
+        if (m.gone) { if (!m.fell) { m.fell = true; sparks(ax, ay - 6, 14, [P.l, P.g, P.e], 70); puffs(ax, ay + 8, 8, 50); } continue; }
+        const rise = clamp((t - m.born) / 0.16, 0, 1), over = rise < 1 ? 0 : Math.max(0, 1 - (t - m.born - 0.16) / 0.1) * 2;
+        const c = pic('tower');
+        list.push({ y: ay + 12, z: 0, draw: () => {
+          const hh = Math.round(c.height * k * rise), ww = c.width * k;
+          ctx.drawImage(c, 0, 0, c.width, c.height * rise || 1, sx(ax) - Math.round(ww / 2), sy(ay + 16 - over) - hh, ww, hh);
+        } });
+      }
+      for (const m of things.cards.values()) {
+        if (m.gone) continue;
+        const ax = m.it[0] * U, ay = m.it[1] * U;
+        if (!seen(ax, ay, 30)) continue;
+        const age = t - m.born, fall = age < 0.3 ? Math.sin((age / 0.3) * Math.PI) * 9 : 0, bob = Math.round(Math.sin(t * 3.4 + ax) * 1.2);
+        const c = cardPic(m.it[2] === 9 ? '' : o.resources[m.it[2] - 1]);
+        ctx.fillStyle = 'rgba(20,12,24,.3)';
+        ctx.fillRect(sx(ax - 4), sy(ay + 5), 8 * k, 2 * k);
+        list.push({ y: ay, z: 0, draw: () => {
+          stand(c, ax, ay + 4 - 3 - fall - bob);
+          if (Math.floor(t * 2.5 + ax) % 3 === 0) centre(pic('spark'), ax + 4, ay - 10 - bob, 1, 0.9);
+        } });
+      }
+      anim.forEach((a, i) => { if (s.figs[i]) figure(a, s.figs[i], t, list); });
+      list.sort((p, q) => p.y - q.y || p.z - q.z);
+      for (const it of list) it.draw();
+
+      // ---- what hangs in the air
+      for (const m of things.clouds.values()) {
+        const ax = m.it[0] * U, ay = m.it[1] * U;
+        if (!m.seen) { m.seen = true; if (t - m.born < 0.1) puffs(ax, ay, 14, 90, { life: 0.5 }); }
+        const inn = clamp((t - m.born) / 0.3, 0, 1), out = m.gone ? clamp(1 - (t - m.gone) / 0.45, 0, 1) : 1;
+        const foe = o.mySide >= 0 && m.it[2] !== o.mySide;
+        const n = calm ? 9 : 15, R = A.BANK.r * U - 9;
+        for (let i = 0; i < n; i++) {
+          const a = i * 2.4 + 0.5, r = Math.sqrt((i + 0.5) / n) * R * (0.6 + 0.4 * inn);
+          const px = ax + Math.cos(a) * r + Math.sin(t * 0.8 + i * 1.7) * 3, py = ay + Math.sin(a) * r * 0.92 + Math.cos(t * 0.6 + i * 2.3) * 2;
+          centre(pic('mist' + (i % 3)), px, py, 1, (foe ? 0.74 : 0.5) * inn * out);
+        }
+      }
+      for (let i = slashes.length - 1; i >= 0; i--) {
+        const v = slashes[i];
+        v.t += dt;
+        if (v.t >= 0.2) { slashes.splice(i, 1); continue; }
+        if (v.t < 0) continue;
+        const a = anim[v.i], fig = s.figs[v.i];
+        if (!a || !fig) continue;
+        const fr = v.t < 0.07 ? 0 : v.t < 0.14 ? 1 : 2;
+        const c = pic('slash' + fr);
+        const ax = fig.x * U, ay = fig.y * U - 3;
+        ctx.save();
+        ctx.translate(sx(ax), sy(ay));
+        if (v.spin !== undefined) ctx.rotate(v.spin + v.t * 14);
+        else if (a.face < 0) ctx.scale(-1, 1);
+        ctx.globalAlpha = v.miss ? 0.75 : 1;
+        ctx.drawImage(c, Math.round((v.spin !== undefined ? 8 : 3) * k), Math.round(-13 * k), c.width * k, c.height * k);
+        ctx.restore();
+        ctx.globalAlpha = 1;
+      }
+      for (let i = beams.length - 1; i >= 0; i--) {
+        const v = beams[i];
+        v.t += dt;
+        if (v.t >= v.life) { beams.splice(i, 1); continue; }
+        const u = v.t / v.life, x = v.x0 + (v.x1 - v.x0) * u, y = v.y0 + (v.y1 - v.y0) * u - Math.sin(u * Math.PI) * 8;
+        if (v.kind === 'card') centre(pic('cardBack'), x, y, 1, 1, u * 6);
+        else { centre(pic('leaf'), x, y, 1, 1, u * 10); dot(x - (v.x1 - v.x0) * 0.08, y + 1, 1, P.M, 0.8); dot(x - (v.x1 - v.x0) * 0.16, y + 2, 1, P.G, 0.6); }
+      }
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const p = parts[i];
+        p.t += dt;
+        if (p.t >= p.life) { parts.splice(i, 1); continue; }
+        if (p.t < 0) continue;
+        if (p.drag) { const f = Math.exp(-dt / p.drag * 3); p.vx *= f; p.vy *= f; }
+        p.x += p.vx * dt; p.y += p.vy * dt; p.vz -= p.g * dt; p.z += p.vz * dt;
+        if (p.z < 0 && p.g) { p.z = 0; p.vz *= -0.45; p.vx *= 0.6; p.vy *= 0.6; }
+        const u = p.t / p.life;
+        if (p.kind === 'dust') centre(pic(u < 0.35 ? 'dust0' : u < 0.7 ? 'dust1' : 'dust2'), p.x, p.y - p.z, 1, 0.85 * (1 - u * 0.5));
+        else if (p.kind === 'bit') dot(p.x, p.y - p.z, p.size, p.color, u > 0.7 ? 1 - (u - 0.7) / 0.3 : 1);
+        else if (p.kind === 'pow') centre(pic('pow'), p.x, p.y, u < 0.4 ? 1 : 2, u > 0.75 ? 0.6 : 1);
+        else if (p.kind === 'blink') centre(pic('blink'), p.x, p.y, u < 0.5 ? 2 : 1, 1 - u * 0.7, u * 2);
+        else if (p.kind === 'leaf') centre(pic('leaf'), p.x, p.y - p.z, 1, 1 - u * u, p.spin + p.t * 9);
+        else if (p.kind === 'smoke') centre(pic('smoke' + p.pick), p.x, p.y - p.z, 1, 0.8 * (1 - u * u));
+      }
+      if (parts.length > 400) parts.splice(0, parts.length - 400);
+
+      // ---- what is written over the island
+      const lk = Math.max(k, hk); // names are never smaller than the rest of the writing
+      const plateAt = (c, ax, ay, fill, alpha = 1, edge = P.k) => { // a line of writing on a little plate, its middle top at (ax, ay)
+        const ww = (c.width + 2) * lk, hh = (c.height + 2) * lk, x = sx(ax) - Math.round(ww / 2), y = sy(ay);
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = edge;
+        ctx.fillRect(x - lk, y, ww + 2 * lk, hh);
+        ctx.fillRect(x, y - lk, ww, hh + 2 * lk);
+        ctx.fillStyle = fill;
+        ctx.fillRect(x, y, ww, hh);
+        ctx.drawImage(c, x + lk, y + lk, c.width * lk, c.height * lk);
+        ctx.globalAlpha = 1;
+      };
+      anim.forEach((a, i) => {
+        const fig = s.figs[i];
+        if (!fig) return;
+        const ax = fig.x * U, ay = fig.y * U;
+        if (!seen(ax, ay, 40)) return;
+        const isMe = i === o.me;
+        const name = isMe ? 'YOU' : a.name;
+        const ink = isMe ? P.k : a.ink;
+        const c = textPic(name, ink, null);
+        if (c) plateAt(c, ax, ay + 13, isMe ? P.Y : a.color, fig.flags & F.slip ? 0.5 : 1, a.ally ? P.M : P.k);
+        else {
+          ctx.font = '700 ' + Math.round(6.5 * lk) + 'px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.lineWidth = lk * 1.6;
+          ctx.strokeStyle = P.k;
+          ctx.strokeText(name, sx(ax), sy(ay + 13));
+          ctx.fillStyle = a.color;
+          ctx.fillText(name, sx(ax), sy(ay + 13));
+        }
+        // taking a card out of a store: how far along
+        if (fig.grab > 0 && !(fig.flags & F.down)) {
+          const x = sx(ax - 8), y = sy(ay - 16 - (fig.carry ? 14 : 0));
+          ctx.fillStyle = P.k; ctx.fillRect(x, y, 16 * k, 4 * k);
+          ctx.fillStyle = P.n; ctx.fillRect(x + k, y + k, 14 * k, 2 * k);
+          ctx.fillStyle = P.Y; ctx.fillRect(x + k, y + k, Math.round((14 * fig.grab) / 100) * k, 2 * k);
+        }
+        if (isMe && !s.over && !fig.carry) {
+          const bob = Math.round(Math.abs(Math.sin(t * 4.2)) * 2);
+          centre(pic('mine'), ax, ay - 14 - bob - (fig.grab > 0 ? 6 : 0), 1, 1);
+        }
+      });
+      for (let i = pops.length - 1; i >= 0; i--) {
+        const p = pops[i];
+        p.t += dt;
+        if (p.t >= p.life) { pops.splice(i, 1); continue; }
+        const c = textPic(p.s, p.ink, null), d = textPic(p.s, P.k, null);
+        if (!c) continue;
+        const u = p.t / p.life, e = 1 - (1 - u) * (1 - u);
+        const m = (p.big ? 2 : 1) * (p.t < 0.08 ? 2 : 1); // it pops, then rises
+        const ww = c.width * lk * m, hh = c.height * lk * m;
+        ctx.globalAlpha = u > 0.72 ? 1 - (u - 0.72) / 0.28 : 1;
+        edged(c, d, sx(p.x) - Math.round(ww / 2), sy(p.y - p.rise * e) - Math.round(hh / 2), ww, hh, lk);
+        ctx.globalAlpha = 1;
+      }
+
+      hud(s, t, dt);
+    }
+
+    // ---- over it all: the clock, the loot, the small map and what to do
+
+    const hx = (v) => Math.round(v * hk);
+    function panel(x, y, ww, hh, alpha = 0.86) {
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = P.n;
+      ctx.fillRect(hx(x), hx(y), hx(ww), hx(hh));
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = P.k;
+      ctx.fillRect(hx(x), hx(y) - hk, hx(ww), hk);
+      ctx.fillRect(hx(x), hx(y + hh), hx(ww), hk);
+      ctx.fillRect(hx(x) - hk, hx(y), hk, hx(hh));
+      ctx.fillRect(hx(x + ww), hx(y), hk, hx(hh));
+      ctx.fillStyle = P.e;
+      ctx.fillRect(hx(x), hx(y), hx(ww), hk);
+    }
+    // Writing at (x, y) in the units of the HUD, `m` times the size of the font. Returns how wide it is.
+    function write(str, x, y, ink, m = 1, line = P.k, alpha = 1) {
+      const c = textPic(str, ink, line);
+      if (!c) {
+        ctx.font = '700 ' + Math.round(6.5 * hk * m) + 'px system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = ink;
+        ctx.fillText(str, hx(x), hx(y));
+        ctx.globalAlpha = 1;
+        return ctx.measureText(str).width / hk;
+      }
+      const off = line ? 1 : 0;
+      if (alpha !== 1) ctx.globalAlpha = alpha;
+      ctx.drawImage(c, hx(x - off * m), hx(y - off * m), c.width * hk * m, c.height * hk * m);
+      if (alpha !== 1) ctx.globalAlpha = 1;
+      return (c.width - off * 2) * m;
+    }
+    // Big writing: the letters `m` times their size, but with an edge that stays thin, and a shadow under it.
+    const EDGE = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1], [-1, 2], [0, 2], [1, 2]];
+    function edged(c, d, px, py, ww, hh, unit) {
+      for (const [ox, oy] of EDGE) ctx.drawImage(d, px + ox * unit, py + oy * unit, ww, hh);
+      ctx.drawImage(c, px, py, ww, hh);
+    }
+    function big(str, x, y, ink, m, alpha = 1) {
+      const c = textPic(str, ink, null), d = textPic(str, P.k, null);
+      if (!c) return write(str, x, y, ink, m, P.k, alpha);
+      ctx.globalAlpha = alpha;
+      edged(c, d, hx(x), hx(y), c.width * hk * m, c.height * hk * m, hk);
+      ctx.globalAlpha = 1;
+      return c.width * m;
+    }
+    const widthOf = (str, m = 1) => {
+      if (X.canWrite(str)) return X.textWidth(str) * m;
+      ctx.font = '700 ' + Math.round(6.5 * hk * m) + 'px system-ui, sans-serif';
+      return ctx.measureText(str).width / hk;
+    };
+    // Breaks a sentence into lines no wider than `max`.
+    function wrap(str, max, m = 1) {
+      const lines = [];
+      let line = '';
+      for (const wd of String(str).split(' ')) {
+        const next = line ? line + ' ' + wd : wd;
+        if (line && widthOf(next, m) > max) { lines.push(line); line = wd; } else line = next;
+      }
+      if (line) lines.push(line);
+      return lines;
+    }
+
+    function hud(s, t, dt) {
+      const SW = W / hk, SH = H / hk;
+      const L = safe.l + 3, T = safe.t + 3, R = SW - safe.r - 3, B = SH - safe.b - 3;
+      const mid = Math.round(SW / 2);
+
+      // the clock
+      const secs = String(Math.ceil(s.left / 1000));
+      const low = s.left <= 8000 && !s.over, tick = low && Math.floor(t * 4) % 2 === 0;
+      const cw = 34;
+      panel(mid - cw / 2, T, cw, 19);
+      big(secs, mid - widthOf(secs, 2) / 2, T + 2, low ? (tick ? P.R : P.Y) : P.W, 2);
+      ctx.fillStyle = P.k; ctx.fillRect(hx(mid - 14), hx(T + 14), hx(28), hx(3));
+      ctx.fillStyle = low ? P.r : P.Y; ctx.fillRect(hx(mid - 13), hx(T + 15), hx(Math.round(26 * clamp(s.left / (s.total || 1), 0, 1))), hx(1));
+
+      // whose raid it is
+      const room = mid - cw / 2 - L - 8;
+      const title = widthOf(o.title) <= room ? o.title : widthOf(o.short) <= room ? o.short : '';
+      if (title) { const tw = widthOf(title); panel(L, T, tw + 6, 9); write(title, L + 3, T + 2, P.w); }
+
+      // what has been carried off, of what the raid may take
+      if (s.got !== gotShown) { if (s.got > gotShown) gotAt = t; gotShown = s.got; }
+      const showMap = !o.watching && s.cam.z > 0.8;
+      const mapSize = 38;
+      let lx = R - (showMap ? mapSize + 4 : 0) - s.cap * 12 - 2;
+      panel(lx - 2, T, s.cap * 12 + 4, 16);
+      for (let i = 0; i < s.cap; i++) {
+        const on = i < s.got, pop = on && i === s.got - 1 && t - gotAt < 0.25 ? 2 : 1;
+        const c = on ? pic('cardBack') : pic('cardSlot');
+        const ww = c.width * hk * pop, hh = c.height * hk * pop;
+        ctx.globalAlpha = on ? 1 : 0.55;
+        ctx.drawImage(c, hx(lx + i * 12 + 5) - Math.round(ww / 2), hx(T + 8) - Math.round(hh / 2), ww, hh);
+        ctx.globalAlpha = 1;
+      }
+
+      // the whole island, small
+      if (showMap) {
+        const mx = R - mapSize, my = T, px = hx(mapSize);
+        if (!mapPic || mapKey !== px + '') {
+          mapPic = document.createElement('canvas');
+          mapPic.width = px; mapPic.height = px;
+          const g = mapPic.getContext('2d');
+          g.fillStyle = X.SEA.deep;
+          g.fillRect(0, 0, px, px);
+          g.imageSmoothingEnabled = true;
+          g.drawImage(ground, 0, 0, N, N, 0, 0, px, px);
+          mapKey = px + '';
+        }
+        ctx.fillStyle = P.k;
+        ctx.fillRect(hx(mx) - hk, hx(my) - hk, px + 2 * hk, px + 2 * hk);
+        ctx.drawImage(mapPic, hx(mx), hx(my));
+        const m = (v) => (v / w.size) * mapSize;
+        for (const c of s.cards) { ctx.fillStyle = P.k; ctx.fillRect(hx(mx + m(c[0]) - 1.5), hx(my + m(c[1]) - 1.5), hx(3), hx(3)); ctx.fillStyle = P.Y; ctx.fillRect(hx(mx + m(c[0]) - 1), hx(my + m(c[1]) - 1), hx(2), hx(2)); }
+        anim.forEach((a, i) => {
+          const fig = s.figs[i];
+          if (!fig) return;
+          const isMe = i === o.me, x = mx + m(fig.x), y = my + m(fig.y);
+          ctx.fillStyle = isMe && Math.floor(t * 3) % 2 ? P.W : P.k;
+          ctx.fillRect(hx(x - 2), hx(y - 2), hx(4), hx(4));
+          ctx.fillStyle = a.color;
+          ctx.fillRect(hx(x - 1), hx(y - 1), hx(2), hx(2));
+          if (fig.carry) { ctx.fillStyle = P.Y; ctx.fillRect(hx(x - 1), hx(y - 4), hx(2), hx(2)); }
+        });
+        // the part of it that the screen shows
+        const vx = m(camX / U - W / 2 / k / U), vy = m(camY / U - H / 2 / k / U), vw = m(W / k / U), vh = m(H / k / U);
+        ctx.fillStyle = 'rgba(255,255,255,.75)';
+        const x0 = hx(mx + clamp(vx, 0, mapSize)), y0 = hx(my + clamp(vy, 0, mapSize)), x1 = hx(mx + clamp(vx + vw, 0, mapSize)), y1 = hx(my + clamp(vy + vh, 0, mapSize));
+        ctx.fillRect(x0, y0, x1 - x0, hk); ctx.fillRect(x0, y1 - hk, x1 - x0, hk); ctx.fillRect(x0, y0, hk, y1 - y0); ctx.fillRect(x1 - hk, y0, hk, y1 - y0);
+      }
+
+      // what to do right now
+      if (s.goal && !s.over) {
+        const max = Math.min(SW - safe.l - safe.r - 16, 210);
+        const lines = wrap(s.goal, max);
+        const gw = Math.max(...lines.map((l) => widthOf(l))) + 8, gy = T + 23;
+        panel(mid - gw / 2, gy, gw, lines.length * 7 + 3, 0.78);
+        lines.forEach((l, i) => write(l, mid - widthOf(l) / 2, gy + 2 + i * 7, P.w));
+      }
+
+      // the countdown
+      if (s.count !== undefined && s.count !== countShown && !s.over) { countShown = s.count; countAt = t; }
+      if (countShown && !s.over) {
+        const age = t - countAt, m = countShown === 'GO!' ? 6 : 8, pop = age < 0.1 ? 1.25 : 1;
+        if (countShown !== 'GO!' || age < 0.8) {
+          const cwd = widthOf(countShown, m * pop), a = countShown === 'GO!' ? clamp(1 - (age - 0.45) / 0.35, 0, 1) : clamp(1.15 - age, 0.25, 1);
+          big(countShown, mid - cwd / 2, SH * 0.4 - 2.5 * m * pop, countShown === 'GO!' ? P.Y : P.W, m * pop, a);
+        }
+      }
+
+      // how to steer, until it has been done
+      if (s.how && !s.over) {
+        const lines = wrap(s.how, Math.min(SW - 24, 230));
+        const hy = B - 30 - lines.length * 7;
+        lines.forEach((l, i) => write(l, mid - widthOf(l) / 2, hy + i * 7, P.W));
+      }
+
+      // who I am, between the thumbs
+      if (o.hero && !s.over && SW > 260) {
+        const label = o.hero.name + ' \u00B7 ' + o.hero.passive;
+        const tw = widthOf(o.hero.name) + 4 + widthOf(o.hero.passive);
+        const x0 = mid - (tw + 22) / 2, y0 = B - 12;
+        panel(x0, y0, tw + 22, 12, 0.8);
+        if (sheet) { const n = X.TILES[o.hero.id]; ctx.drawImage(sheet, (n % 12) * 16, Math.floor(n / 12) * 16, 16, 16, hx(x0 + 1), hx(y0 - 3), 16 * hk, 16 * hk); }
+        const nw = write(o.hero.name, x0 + 18, y0 + 4, P.Y);
+        write(o.hero.passive, x0 + 18 + nw + 4, y0 + 4, P.l);
+        void label;
+      }
+
+      // an arrow at the edge of the screen, to what I am after: it points one of eight ways, so that it stays crisp
+      if (s.target && !s.over && s.cam.z > 0.8) {
+        const dx = s.target.x * U * k - camPX, dy = s.target.y * U * k - camPY;
+        const x0 = hx(safe.l + 20), x1 = W - hx(safe.r + 20), y0 = hx(T + 44), y1 = hx(B - 22);
+        const px0 = W / 2 + dx, py0 = H / 2 + dy;
+        if (px0 < x0 || px0 > x1 || py0 < y0 || py0 > y1) {
+          // where the line from the middle of the screen to it leaves the part of the screen that is clear
+          const f = Math.min(dx > 0 ? (x1 - W / 2) / dx : dx < 0 ? (x0 - W / 2) / dx : 9, dy > 0 ? (y1 - H / 2) / dy : dy < 0 ? (y0 - H / 2) / dy : 9);
+          const px = W / 2 + dx * f, py = H / 2 + dy * f;
+          const dir = ((Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) % 8) + 8) % 8;
+          const c = pic(dir % 2 ? 'pointerD' : 'pointer'), bob = Math.round(Math.abs(Math.sin(t * 6)) * 2) * hk;
+          ctx.save();
+          ctx.translate(Math.round(px), Math.round(py));
+          ctx.rotate((dir - (dir % 2)) * (Math.PI / 4));
+          ctx.drawImage(c, -Math.round((c.width * hk) / 2) + (dir % 2 ? Math.round(bob * 0.7) : bob), -Math.round((c.height * hk) / 2) + (dir % 2 ? Math.round(bob * 0.7) : 0), c.width * hk, c.height * hk);
+          ctx.restore();
+          const tw = widthOf(s.target.text);
+          write(s.target.text, clamp(px / hk - tw / 2, L, R - tw), clamp(py / hk + (dy < 0 ? 8 : -13), T + 40, B - 8), P.Y);
+        }
+      }
+
+      // how it ended
+      if (s.over) {
+        if (!overAt) overAt = t;
+        const age = t - overAt;
+        const m = 2, head = wrap(s.over.text, Math.min(SW - 30, 200) / m, 1);
+        const rows = s.over.rows || [];
+        const bw = Math.min(SW - 12, Math.max(90, ...head.map((l) => widthOf(l, m) + 14), ...rows.map((r) => widthOf(r.name) + 22 + r.cards.length * 12)));
+        const bh = head.length * 13 + 6 + rows.length * 15 + (rows.length ? 3 : 0);
+        const x0 = mid - bw / 2, y0 = Math.round(SH * 0.4 - bh / 2) - Math.round(Math.max(0, 1 - age / 0.18) * 10);
+        ctx.globalAlpha = clamp(age / 0.18, 0, 1) * 0.45;
+        ctx.fillStyle = P.n;
+        ctx.fillRect(0, 0, W, H);
+        ctx.globalAlpha = 1;
+        panel(x0, y0, bw, bh, 0.95);
+        ctx.fillStyle = s.over.won === true ? P.Y : s.over.won === false ? P.r : P.g;
+        ctx.fillRect(hx(x0), hx(y0), hx(bw), hx(2));
+        head.forEach((l, i) => big(l, mid - widthOf(l, m) / 2, y0 + 6 + i * 13, s.over.won === false ? P.R : s.over.won === true ? P.Y : P.W, m));
+        rows.forEach((r, i) => {
+          const y = y0 + head.length * 13 + 7 + i * 15, rw = widthOf(r.name) + 10 + r.cards.length * 12, x = mid - rw / 2;
+          ctx.fillStyle = P.k; ctx.fillRect(hx(x - 1), hx(y + 2), hx(7), hx(7));
+          ctx.fillStyle = r.color; ctx.fillRect(hx(x), hx(y + 3), hx(5), hx(5));
+          const nw = write(r.name, x + 9, y + 3, P.w);
+          r.cards.forEach((res, j) => { const c = cardPic(res || ''); ctx.drawImage(c, hx(x + 12 + nw + j * 12), hx(y), c.width * hk, c.height * hk); });
+        });
+        if (s.over.won === true && !cheered) { cheered = true; for (let i = 0; i < 40; i++) parts.push({ kind: 'bit', x: camX + rnd(-60, 60), y: camY - 20, z: rnd(10, 40), vx: rnd(-50, 50), vy: rnd(-20, 20), vz: rnd(30, 120), g: 200, t: 0, life: rnd(0.8, 1.6), color: [P.Y, P.W, P.R, P.M, P.U][i % 5], size: 2 }); }
+      }
+      void dt;
+    }
+
+    return { resize, frame, event, swing, at, ready };
+  }
+
+  // ---- the buttons and the stick: small pictures of their own
+
+  // Paints a round button. o: { size, tone: 'strike' | 'small' | 'big', icon: { tile } | { art }, label, state: 'ready' | 'cool' | 'off', p: share of the wait left, secs }
+  function button(canvas, o) {
+    const D = o.size, label = X.plain(o.label || ''), lw = X.textWidth(label);
+    const Wc = Math.max(D, lw + 4, o.width || 0), Hc = D + 7, cx = Wc / 2, cy = D / 2;
+    const b = X.make(Wc, Hc);
+    const c = X.RGB;
+    const on = o.state === 'ready' || o.state === 'cool';
+    const face = !on ? c.e : o.tone === 'strike' ? c.Y : o.tone === 'big' ? c.S : c.w;
+    const rim = !on ? c.d : o.tone === 'strike' ? c.y : o.tone === 'big' ? c.b : c.h;
+    const light = !on ? c.g : o.tone === 'strike' ? c.W : o.tone === 'big' ? c.T : c.W;
+    for (let y = 0; y < D + 2; y++) for (let x = 0; x < Wc; x++) {       // its shadow, a little lower
+      if (Math.hypot(x + 0.5 - cx, y + 0.5 - cy - 2) <= D / 2) X.put(b, x, y, c.k);
+    }
+    for (let y = 0; y < D; y++) for (let x = 0; x < Wc; x++) {
+      const dx = x + 0.5 - cx, dy = y + 0.5 - cy, d = Math.hypot(dx, dy);
+      if (d > D / 2) continue;
+      let col = d > D / 2 - 1 ? c.k : d > D / 2 - 3 ? (dy > dx * -0.6 ? rim : light) : face;
+      if (d <= D / 2 - 1 && d > D / 2 - 3 && dy < 0 && dx < 0 && d > D / 2 - 2) col = light;
+      X.put(b, x, y, col);
+    }
+    // what it does
+    const ic = o.icon && o.icon.tile !== undefined ? tileBuf(o.icon.tile) : o.icon && o.icon.art ? X.art(o.icon.art) : null;
+    if (ic) {
+      const ox = Math.round(cx - ic.w / 2), oy = Math.round(cy - ic.h / 2) - 1;
+      for (let y = 0; y < ic.h; y++) for (let x = 0; x < ic.w; x++) {
+        const q = (y * ic.w + x) * 4;
+        if (!ic.data[q + 3]) continue;
+        const px = [ic.data[q], ic.data[q + 1], ic.data[q + 2]];
+        X.put(b, ox + x, oy + y, on ? px : X.mix(px, c.e, 0.6));
+      }
+    }
+    // still waiting: the part of the clock that is left is dark
+    if (o.p > 0) {
+      for (let y = 0; y < D; y++) for (let x = 0; x < Wc; x++) {
+        const dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+        if (Math.hypot(dx, dy) > D / 2 - 1) continue;
+        let a = Math.atan2(dx, -dy);
+        if (a < 0) a += TAU;
+        if (a < (1 - o.p) * TAU) continue; // the share that is over shows through
+        const q = (y * Wc + x) * 4;
+        X.put(b, x, y, X.mix([b.data[q], b.data[q + 1], b.data[q + 2]], c.n, 0.72));
+      }
+    }
+    if (o.secs) {
+      const sw = X.textWidth(o.secs) * 2, ox = Math.round(cx - sw / 2), oy = Math.round(cy - 5);
+      const glyph = X.make(sw, 10);
+      X.write(o.secs, (x, y) => X.rect(glyph, x * 2, y * 2, 2, 2, c.W));
+      X.stamp(b, X.outlined(glyph, c.k, true), ox - 1, oy - 1);
+    }
+    // which key does the same, for those who have keys
+    if (o.key) {
+      const kw = X.textWidth(o.key), x0 = Wc - kw - 4;
+      X.rect(b, x0, 0, kw + 4, 9, c.k);
+      X.rect(b, x0 + 1, 1, kw + 2, 7, c.w);
+      X.write(o.key, (x, y) => X.put(b, x0 + 2 + x, 2 + y, c.n));
+    }
+    // its name, on a plate across the foot of it
+    if (label) {
+      const x0 = Math.round(cx - lw / 2) - 2, y0 = D - 2;
+      X.rect(b, x0, y0, lw + 4, 9, c.k);
+      X.rect(b, x0 + 1, y0 + 1, lw + 2, 7, on ? c.n : c.d);
+      X.write(label, (x, y) => X.put(b, x0 + 2 + x, y0 + 2 + y, o.state === 'ready' ? (o.tone === 'strike' ? c.Y : c.w) : c.h));
+    }
+    canvas.width = Wc;
+    canvas.height = Hc;
+    canvas.getContext('2d').putImageData(new ImageData(b.data, Wc, Hc), 0, 0);
+    return { w: Wc, h: Hc };
+  }
+
+  // The thumb stick: its bed and its knob, as pictures for the page to use.
+  function stickArt() {
+    const bed = X.make(44, 44), knob = X.make(22, 24), c = X.RGB;
+    for (let y = 0; y < 44; y++) for (let x = 0; x < 44; x++) {
+      const dx = x + 0.5 - 22, dy = y + 0.5 - 22, d = Math.hypot(dx, dy);
+      if (d > 22) continue;
+      if (d > 21) X.put(bed, x, y, c.k, 200);
+      else if (d > 19) X.put(bed, x, y, c.w, 190);
+      else X.put(bed, x, y, c.n, (x + y) % 2 ? 120 : 96);
+    }
+    for (const [ax, ay] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {            // four small arrows
+      for (let i = 0; i < 3; i++) for (let j = -i; j <= i; j++) X.put(bed, Math.round(21.5 + ax * (16 - i) + ay * j), Math.round(21.5 + ay * (16 - i) + ax * j), c.w, 200);
+    }
+    for (let y = 0; y < 24; y++) for (let x = 0; x < 22; x++) {
+      if (Math.hypot(x + 0.5 - 11, y + 0.5 - 13) <= 11) X.put(knob, x, y, c.k);
+    }
+    for (let y = 0; y < 22; y++) for (let x = 0; x < 22; x++) {
+      const dx = x + 0.5 - 11, dy = y + 0.5 - 11, d = Math.hypot(dx, dy);
+      if (d > 11) continue;
+      X.put(knob, x, y, d > 10 ? c.k : d > 8 ? (dy > -dx * 0.6 ? c.h : c.W) : d < 3 ? c.l : c.w);
+    }
+    return { bed: canvasOf(bed).toDataURL(), knob: canvasOf(knob).toDataURL() };
+  }
+
+  // A picture of the art as an address, for the page to use as an image.
+  const urls = new Map();
+  function url(name, team) {
+    const key = name + '|' + (team || '');
+    if (!urls.has(key)) urls.set(key, canvasOf(X.art(name, team)).toDataURL());
+    return urls.get(key);
+  }
+
+  return { open, button, stickArt, url, ready, loaded: () => !!sheet, hexOf };
+})();

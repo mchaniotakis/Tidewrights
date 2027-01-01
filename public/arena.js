@@ -44,7 +44,7 @@ const TideArena = (() => {
   const READY = 3;                 // seconds of countdown before anybody moves
   const TIME = 30;                 // seconds the raid lasts
   const IDLE = 2.5;                // a person who has not touched their figure by now is played for
-  const VIEW = 11;                 // paces a screen shows across its shorter side
+  const VIEW = 10;                 // paces a screen shows across its shorter side
 
   // What the abilities do, in paces and seconds.
   const CHARGE = { dist: 3.5, time: 0.3, knock: 1.4, aim: 4.5, cone: 0.5 };
