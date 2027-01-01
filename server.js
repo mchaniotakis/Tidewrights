@@ -24,6 +24,7 @@ const { execFile } = require('child_process');
 const E = require('./game/engine');
 const bot = require('./game/bot');
 const styles = require('./public/styles');
+const arena = require('./public/arena');
 
 const PORT = Number(process.env.PORT) || 8787;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -42,6 +43,17 @@ const MAX_STREAMS_PER_PLAYER = 4;
 // A page says "still here" every 25 seconds. One that has been silent this long
 // is treated as gone, so a phone that lost its signal shows as offline.
 const STREAM_TIMEOUT = Number(process.env.TIDEWRIGHTS_STREAM_TIMEOUT) || 100000;
+// A raid duel is fought against the clock: picks that were not made when it
+// runs out are placed at random. A pick sent in the last moment still counts
+// if it arrives within the grace period.
+const DUEL_CLOCK = Number(process.env.TIDEWRIGHTS_DUEL_CLOCK) || 8000;
+const DUEL_GRACE = Math.min(400, DUEL_CLOCK / 4);
+// A live raid is fought for this long, after a short countdown. The fight
+// moves on, and every screen is sent a new picture of it, every ARENA_TICK.
+const ms = (raw, fallback) => (raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0 ? Number(raw) : fallback);
+const SKIRMISH_TIME = ms(process.env.TIDEWRIGHTS_SKIRMISH_TIME, 0) || 30000;
+const SKIRMISH_READY = ms(process.env.TIDEWRIGHTS_SKIRMISH_READY, 3000);
+const ARENA_TICK = 66;
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O or 1/I to mix up
 const CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -66,7 +78,7 @@ const SECURITY_HEADERS = {
 
 // A table ("room"):
 //   saved:   code, seats, options, game, seq, rev, created, touched
-//   runtime: conns, botTimer, backupTimer, sealed, lastNudge, replies
+//   runtime: conns, botTimer, duelTimer, duelFor, duelUntil, arena, backupTimer, sealed, lastNudge, replies
 // seat: { id, token, name, color, bot }  (token is null for bots)
 const rooms = new Map(); // code -> room
 const streamsById = new Map(); // id -> conn, for the "still here" calls
@@ -76,6 +88,10 @@ let shareUrls = [];
 function runtime(room) {
   room.conns = new Set(); // { id, res, token, boardId, seen }
   room.botTimer = null;
+  room.duelTimer = null; // the clock of the raid duel being fought
+  room.duelFor = null;   // which duel that clock is for
+  room.duelUntil = 0;    // when it runs out
+  room.arena = null;     // the live raid being fought (see "live raids")
   room.backupTimer = null;
   room.sealed = null; // { rev, blob }
   room.lastNudge = new Map(); // seat id -> time of the last nudge they received
@@ -105,8 +121,9 @@ function revive(data, fallbackCode) {
   for (const s of data.seats.slice(0, MAX_SEATS)) {
     if (!s || typeof s.id !== 'string' || typeof s.name !== 'string') return null;
     const token = !s.bot && typeof s.token === 'string' && TOKEN_RE.test(s.token) ? s.token : null;
-    seats.push({ id: s.id, token, name: s.name, color: COLORS.includes(s.color) ? s.color : COLORS[0], bot: !!s.bot });
+    seats.push({ id: s.id, token, name: s.name, color: COLORS.includes(s.color) ? s.color : COLORS[0], bot: !!s.bot, hero: arena.isHero(s.hero) ? s.hero : null });
   }
+  for (const s of seats) if (!s.hero) s.hero = freeHero(seats); // a table from before there were characters
   const game = data.game && typeof data.game === 'object' && Array.isArray(data.game.players) && data.game.board ? data.game : null;
   const num = (v, d) => (Number.isFinite(v) && v >= 0 ? v : d);
   const now = Date.now();
@@ -125,6 +142,8 @@ function createRoom() {
 
 function dropRoom(room) {
   clearTimeout(room.botTimer);
+  clearTimeout(room.duelTimer);
+  stopArena(room);
   clearTimeout(room.backupTimer);
   for (const c of room.conns) { try { c.res.end(); } catch (e) { /* already closed */ } }
   rooms.delete(room.code);
@@ -274,6 +293,8 @@ const freeColor = (room, wanted, exceptId) => {
   }
   return allowed.find((c) => !taken.has(c)) || allowed[0];
 };
+// The character a newcomer fights live raids as until they choose: one nobody at the table has yet.
+const freeHero = (seats) => arena.HERO_IDS.find((h) => !seats.some((s) => s.hero === h)) || arena.HERO_IDS[0];
 // After a change of mode: anyone wearing a colour that is not in play gets one that is.
 function fitColors(room) {
   const allowed = palette(modeOf(room));
@@ -306,15 +327,19 @@ function payloadFor(room, conn) {
   const out = {
     code: room.code,
     rev: room.rev,
-    seats: room.seats.map((s) => ({ id: s.id, name: s.name, color: s.color, bot: s.bot, connected: s.bot || isConnected(room, s) })),
+    seats: room.seats.map((s) => ({ id: s.id, name: s.name, color: s.color, bot: s.bot, hero: s.hero, connected: s.bot || isConnected(room, s) })),
     options: room.options,
     hostId: host ? host.id : null,
     you: seat ? seat.id : null,
     urls: shareUrls,
+    duelTime: DUEL_CLOCK, // how long a raid duel runs here, for the rules the page shows
+    skirmishTime: SKIRMISH_TIME, // and a live raid
     game: null,
   };
   if (room.game) {
     out.game = E.viewFor(room.game, playerIndex(room, seat));
+    // How long the raid being fought has left, so every screen counts down alike.
+    if (openDuel(room) && room.duelTimer) out.duelClock = { left: Math.max(0, room.duelUntil - Date.now()), total: DUEL_CLOCK };
     if (conn.boardId !== room.game.id) {
       out.board = room.game.board;
       conn.boardId = room.game.id;
@@ -338,10 +363,147 @@ function broadcast(room) { for (const c of room.conns) push(room, c); }
 function changed(room) {
   room.rev++;
   room.touched = Date.now();
+  scheduleDuel(room); // first, so what is sent out carries the clock
+  scheduleArena(room);
   broadcast(room);
   save();
   scheduleBackup(room);
   scheduleBots(room);
+}
+
+// ------------------------------------------------------------------ the raid duel clock
+
+// The rules keep no time (see "raid duels" in game/engine.js): the clock is
+// here. It is not saved, so a duel that was being fought when the server
+// stopped gets a fresh clock when the table comes back.
+function openDuel(room) {
+  const g = room.game;
+  return g && g.phase === 'play' && g.turn && g.turn.step === 'duel' ? g.duel || { id: 0 } : null;
+}
+function scheduleDuel(room) {
+  const duel = openDuel(room);
+  if (duel && room.duelTimer && room.duelFor === duel.id) return; // already running for this one
+  clearTimeout(room.duelTimer);
+  room.duelTimer = null;
+  room.duelFor = null;
+  if (!duel) return;
+  room.duelFor = duel.id;
+  room.duelUntil = Date.now() + DUEL_CLOCK;
+  room.duelTimer = setTimeout(() => duelTick(room), DUEL_CLOCK + DUEL_GRACE);
+}
+function duelTick(room) {
+  room.duelTimer = null;
+  if (rooms.get(room.code) !== room || !openDuel(room)) return;
+  const snapshot = JSON.stringify(room.game);
+  try {
+    E.settleDuel(room.game);
+  } catch (err) {
+    room.game = JSON.parse(snapshot); // never leave a half-settled raid behind
+    console.error('Unexpected error while settling a raid duel', err);
+    return;
+  }
+  changed(room);
+}
+
+// ------------------------------------------------------------------ live raids
+
+// The rules only open a live raid and take its result (see "live raids" in
+// game/engine.js); the fight is in public/arena.js. Here it is kept going: a
+// step every ARENA_TICK, after which every screen is sent a picture of the
+// field (as an "arena" event on its stream). What the players steer comes in
+// on /arena. None of it is saved, so a raid that was being fought when the
+// server stopped starts over when the table comes back.
+function openSkirmish(room) {
+  const g = room.game;
+  return g && g.phase === 'play' && g.turn && g.turn.step === 'skirmish' ? g.skirmish || { id: 0 } : null;
+}
+function stopArena(room) {
+  if (room.arena) clearInterval(room.arena.timer); // also stops the one-off timer of a fight among bots
+  room.arena = null;
+}
+function scheduleArena(room) {
+  const k = openSkirmish(room);
+  if (k && room.arena && room.arena.id === k.id) return; // already being fought
+  stopArena(room);
+  if (!k) return;
+  const setup = E.skirmishSetup(room.game);
+  const a = { id: k.id, sim: null, timer: null, last: Date.now(), gone: new Map() };
+  if (!setup || setup.auto.length === setup.sides.flat().length) {
+    // Only bots in it (or nothing to fight over): they have it out among
+    // themselves, and the table hears how it went.
+    room.arena = a;
+    a.timer = setTimeout(() => {
+      if (room.arena === a) settleArena(room, setup ? arena.outcome(arena.play(setup)).loot : []);
+    }, 700);
+    return;
+  }
+  if (!room.conns.size) return; // with nobody at the table the raid waits for the first page to come back
+  room.arena = a;
+  a.sim = arena.create({ ...setup, time: SKIRMISH_TIME / 1000, ready: SKIRMISH_READY / 1000 });
+  a.timer = setInterval(() => arenaTick(room, a), ARENA_TICK);
+}
+function arenaTick(room, a) {
+  if (room.arena !== a || rooms.get(room.code) !== room) return clearInterval(a.timer);
+  if (!openSkirmish(room)) return stopArena(room);
+  const now = Date.now();
+  const dt = Math.min(0.25, Math.max(0, (now - a.last) / 1000));
+  a.last = now;
+  // The game steers for a bot, and for a player whose page has been gone for a moment.
+  for (const f of a.sim.figures) {
+    const p = room.game.players[f.pi];
+    const here = !p.bot && isConnected(room, room.seats.find((s) => s.id === p.id) || {});
+    if (here) { a.gone.delete(f.pi); continue; }
+    if (!a.gone.has(f.pi)) a.gone.set(f.pi, now);
+    if (p.bot || now - a.gone.get(f.pi) > 1500) arena.away(a.sim, f.pi);
+  }
+  try {
+    arena.step(a.sim, dt);
+  } catch (err) {
+    console.error('Unexpected error in a live raid', err);
+    return settleArena(room, []);
+  }
+  // The picture differs by side (-1 for somebody who only watches): see frame() in public/arena.js.
+  const made = {};
+  for (const c of room.conns) {
+    if (c.res.writableLength > 65536 && !a.sim.over) continue; // this page is not keeping up: it gets the next one
+    const pi = playerIndex(room, seatByToken(room, c.token));
+    const fig = pi < 0 ? null : a.sim.figures.find((f) => f.pi === pi);
+    const view = fig ? fig.side : -1;
+    if (!made[view]) made[view] = 'event: arena\ndata: ' + JSON.stringify(arena.frame(a.sim, view)) + '\n\n';
+    try { c.res.write(made[view]); } catch (e) { room.conns.delete(c); }
+  }
+  if (a.sim.over) settleArena(room, arena.outcome(a.sim).loot);
+}
+function settleArena(room, loot) {
+  stopArena(room);
+  const snapshot = JSON.stringify(room.game);
+  try {
+    E.settleSkirmish(room.game, loot);
+  } catch (err) {
+    room.game = JSON.parse(snapshot); // never leave a half-settled raid behind
+    console.error('Unexpected error while settling a live raid', err);
+    return;
+  }
+  changed(room);
+}
+// A player steers their figure: "go there" (x, y), "strike" (s) and "use an
+// ability" (a: 1 for the small one, 2 for the big one). The call names the
+// stream of the page it comes from, which says who is steering.
+function steer(conn, q) {
+  const room = conn.room;
+  const a = rooms.get(room.code) === room ? room.arena : null;
+  if (!a || !a.sim || String(a.id) !== q.get('i')) return false;
+  const pi = playerIndex(room, seatByToken(room, conn.token));
+  if (pi < 0 || room.game.players[pi].bot) return false;
+  conn.seen = Date.now();
+  // Two calls can overtake each other on the way: an older "go there" must not undo a newer one.
+  const n = Number(q.get('n')) || 0;
+  const fresh = q.has('x') && q.has('y') && n > conn.steered;
+  if (fresh) conn.steered = n;
+  return arena.input(a.sim, pi, {
+    x: fresh ? Number(q.get('x')) : NaN, y: fresh ? Number(q.get('y')) : NaN,
+    strike: q.get('s') === '1', small: q.get('a') === '1', big: q.get('a') === '2',
+  });
 }
 
 // ------------------------------------------------------------------ bots
@@ -350,7 +512,7 @@ function scheduleBots(room) {
   if (room.botTimer || !room.game) return;
   const next = bot.nextBotAction(room.game);
   if (!next) return;
-  const quick = next.action.type === 'respondTrade' || next.action.type === 'discard';
+  const quick = ['respondTrade', 'discard', 'duelPick'].includes(next.action.type);
   room.botTimer = setTimeout(() => botTick(room), quick ? 500 : 950);
 }
 function botTick(room) {
@@ -409,7 +571,21 @@ const HANDLERS = {
     }
     if (old && !isConnected(room, old)) { old.token = token; return; }
     if (room.seats.length >= seatLimit(modeOf(room))) refuse(fullText(modeOf(room)));
-    room.seats.push({ id: 's' + (++room.seq), token, name: uniqueName(room, name, null), color: freeColor(room, msg.color, null), bot: false });
+    room.seats.push({ id: 's' + (++room.seq), token, name: uniqueName(room, name, null), color: freeColor(room, msg.color, null), bot: false, hero: freeHero(room.seats) });
+  },
+
+  // The character you fight live raids as. The host chooses for the bots.
+  hero(room, seat, msg) {
+    if (!seat) refuse('Join the table first.');
+    if (room.game) refuse('Characters are locked once the game starts.');
+    if (!arena.isHero(msg.hero)) refuse('Unknown character.');
+    let target = seat;
+    if (typeof msg.id === 'string' && msg.id !== seat.id) {
+      requireHost(room, seat);
+      target = room.seats.find((s) => s.id === msg.id && s.bot);
+      if (!target) refuse('You can only choose for yourself and for bots.');
+    }
+    target.hero = msg.hero;
   },
 
   color(room, seat, msg) {
@@ -455,7 +631,7 @@ const HANDLERS = {
     if (room.seats.length >= seatLimit(modeOf(room))) refuse(fullText(modeOf(room)));
     const used = new Set(room.seats.map((s) => s.name));
     const name = BOT_NAMES.find((n) => !used.has(n)) || 'Bot';
-    room.seats.push({ id: 's' + (++room.seq), token: null, name, color: freeColor(room, null, null), bot: true });
+    room.seats.push({ id: 's' + (++room.seq), token: null, name, color: freeColor(room, null, null), bot: true, hero: freeHero(room.seats) });
   },
 
   removeSeat(room, seat, msg) {
@@ -487,7 +663,7 @@ const HANDLERS = {
     }
     try {
       room.game = E.createGame(room.seats.map((s) => ({
-        id: s.id, name: s.name, color: s.color, bot: s.bot, team: mode.teams ? styles.teamOfColor(s.color) : undefined,
+        id: s.id, name: s.name, color: s.color, bot: s.bot, hero: s.hero, team: mode.teams ? styles.teamOfColor(s.color) : undefined,
       })), room.options);
     } catch (err) {
       if (err instanceof E.GameError) refuse(err.message);
@@ -605,11 +781,16 @@ const LOBBY = {
     const room = have || runtime({});
     clearTimeout(room.botTimer);
     room.botTimer = null;
+    clearTimeout(room.duelTimer);
+    room.duelTimer = null;
+    stopArena(room);
     Object.assign(room, data, { touched: Date.now() });
     room.sealed = null;
     room.replies.clear();
     rooms.set(room.code, room);
     console.log('  Table ' + room.code + ' was restored from a player\'s copy.');
+    scheduleDuel(room);
+    scheduleArena(room);
     broadcast(room);
     save();
     scheduleBots(room);
@@ -660,11 +841,12 @@ function addressOf(req) {
   return req.socket.remoteAddress || 'unknown';
 }
 const hits = new Map(); // address -> { n, since }
-function tooFast(ip) {
+const steers = new Map(); // the same for steering in a live raid, which comes in many times a second
+function tooFast(ip, seen = hits, most = 400) {
   const now = Date.now();
-  let h = hits.get(ip);
-  if (!h || now - h.since > 10000) { h = { n: 0, since: now }; hits.set(ip, h); }
-  return ++h.n > 400; // per 10 seconds; a whole table behind one address stays far below this
+  let h = seen.get(ip);
+  if (!h || now - h.since > 10000) { h = { n: 0, since: now }; seen.set(ip, h); }
+  return ++h.n > most; // per 10 seconds; a whole table behind one address stays far below this
 }
 
 const VENDOR = path.join(PUBLIC, 'vendor');
@@ -718,7 +900,7 @@ function openStream(req, res, url) {
   }
   req.socket.setNoDelay(true);
   res.on('error', () => { /* a write to a stream that has gone must never stop the server */ });
-  const conn = { id: crypto.randomBytes(12).toString('hex'), res, token, boardId: null, seen: Date.now() };
+  const conn = { id: crypto.randomBytes(12).toString('hex'), res, token, room, boardId: null, seen: Date.now(), steered: 0 };
   const same = [...room.conns].filter((c) => c.token === token);
   while (same.length >= MAX_STREAMS_PER_PLAYER) {
     // Out of the table at once: the broadcast below must not write to a stream that was just ended.
@@ -740,6 +922,8 @@ function openStream(req, res, url) {
   // than ours, send ours if it is older.
   const theirs = Number(url.searchParams.get('rev')) || 0;
   if (theirs > room.rev) res.write('event: stale\ndata: ' + JSON.stringify({ rev: room.rev }) + '\n\n');
+  scheduleDuel(room); // a raid that is being fought always has its clock running
+  scheduleArena(room);
   broadcast(room); // everyone sees the newcomer as connected
   if (theirs < room.rev) sendBackup(room, conn);
 }
@@ -762,6 +946,16 @@ const server = http.createServer((req, res) => {
     const conn = streamsById.get(url.searchParams.get('c') || '');
     if (conn) conn.seen = Date.now();
     res.writeHead(conn ? 204 : 410, { 'Cache-Control': 'no-store' });
+    return res.end();
+  }
+
+  // What a player steers in a live raid. Nothing comes back: the next picture
+  // of the field shows what it did.
+  if (req.method === 'POST' && url.pathname === '/arena') {
+    const conn = streamsById.get(url.searchParams.get('c') || '');
+    const code = tooFast(addressOf(req), steers, 2000) ? 429 : !conn ? 410 : steer(conn, url.searchParams) ? 204 : 409;
+    res.writeHead(code, { 'Cache-Control': 'no-store' });
+    req.resume();
     return res.end();
   }
 
@@ -813,7 +1007,7 @@ setInterval(() => {
 setInterval(() => {
   sweep();
   const now = Date.now();
-  for (const [ip, h] of hits) if (now - h.since > 60000) hits.delete(ip);
+  for (const seen of [hits, steers]) for (const [ip, h] of seen) if (now - h.since > 60000) seen.delete(ip);
   for (const [ip, list] of createdBy) if (!list.some((t) => now - t < HOUR)) createdBy.delete(ip);
 }, 10 * MINUTE).unref();
 
@@ -880,7 +1074,7 @@ server.on('error', (err) => {
   process.exit(1);
 });
 server.listen(PORT, HOST, () => {
-  for (const room of rooms.values()) scheduleBots(room);
+  for (const room of rooms.values()) { scheduleDuel(room); scheduleArena(room); scheduleBots(room); }
   if (PUBLIC_URL) {
     // Hosted: the page's own address is the one to share.
     console.log('\n  Tidewrights is running at ' + PUBLIC_URL + ' (port ' + PORT + ').\n');

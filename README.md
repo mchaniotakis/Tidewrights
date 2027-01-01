@@ -58,6 +58,96 @@ rules, and both can be played in any mode.
 | Keep (upgrade) | 2 stone + 2 pearl + 1 fish | City (upgrade) | 3 ore + 2 grain |
 | Lore card | 1 pearl + 1 stone + 1 reed | Development card | 1 ore + 1 wool + 1 grain |
 
+## Raids
+
+When the fog lands on a tile, the player who moved it raids someone with a
+building there. The host chooses in the lobby how raids are settled: **Live**
+(the default for new tables), **Duel** or **Plain**. Whichever it is, a raid
+takes at most 1 card where the raided player has a hut on the fogged tile and
+at most 2 where they have a keep.
+
+### Live raids
+
+For 30 seconds everybody at the table is on the raided player's island, each
+steering a character on their own screen.
+
+- The village with its five stores, one for each resource, lies in the middle.
+  The raided player defends it, together with their teammate in a team game.
+- Everybody else raids, each player for themselves (each team for itself in a
+  team game), and lands on a beach of their own. Whoever moved the fog lands
+  nearest the village.
+- Stand in a store for a moment to take a card, then carry it to your own
+  beach: there it is yours. No more cards are out of the stores at a time than
+  the raid may take.
+- Anybody can strike anybody who is not on their side. Whoever is hit is
+  knocked down for a moment and drops the card they carry where they stood.
+  Another raider who walks over it has it; a defender who touches it puts it
+  back in its store.
+- Your own beach is out of the fight: nobody else can set foot on it, and
+  nobody on their beach strikes, is struck or uses an ability.
+- The raid ends when the cards it may take are home, or when time is up. A
+  card that is not home by then stays with its owner.
+
+Touch the island, or keep a finger on it, to walk. Three buttons strike and use
+your two abilities. On a computer: the arrow keys or WASD to walk, Space to
+strike, Q and E for the abilities. The view follows your own figure, a small
+map shows the whole island, and an arrow at the edge of the screen points to
+where you want to be. A figure whose player does not touch it is steered by
+the game, as the bots' figures are.
+
+Everybody fights as one of six **characters**, picked in the lobby (the host
+picks for the bots) and kept for the whole game. Each has a trait that is
+always on, a small ability, and a big one that takes longer to come back.
+
+| Character | Trait | Small ability | Big ability |
+| --- | --- | --- | --- |
+| Reaver | Sea legs: knocked down for half as long | Charge: dash at an opponent ahead and knock them down | Whirl: knock down every opponent around you |
+| Runner | Light feet: a card hardly slows you down | Sprint: run much faster for a moment | Slip away: for a moment nothing can touch you |
+| Netcaster | Long gaff: your strike reaches farther | Net: an opponent nearby cannot move or take a card | Riptide: drag every opponent nearby to you, and slow them |
+| Warden | Shield: stops one hit every 6 seconds | Shove: throw back every opponent next to you | Barricade: a wall rises where you stand |
+| Fogwalker | Veil: opponents see you only from close by, or when you carry a card | Fog step: jump a few paces ahead, through anything | Fog bank: opponents in it are slow and cannot strike |
+| Smuggler | Quick hands: empty a store twice as fast, pick up loose cards from farther away | Snatch: take the card out of an opponent's hands | Sand: the opponents around you cannot strike or use abilities |
+
+When the game steers every figure, a raid on a hut comes away with a card a
+little under nine times in ten, and at a table of three about two thirds of
+those cards go to whoever moved the fog. How people fare against each other
+will differ. Every number of the fight (speeds, reach, how long an ability
+takes to come back) is at the top of `public/arena.js`.
+
+The server runs the fight and keeps its clock. `TIDEWRIGHTS_SKIRMISH_TIME` sets
+how long a live raid lasts, in milliseconds (30000 by default), and
+`TIDEWRIGHTS_SKIRMISH_READY` the countdown before it (3000).
+
+### Raid duels
+
+A raid of hidden picks, with no figures to steer:
+
+- The cards of the player being raided are five stores, one for each resource.
+- The raiders place two **strikes** and the defenders two **guards**, each on a
+  store of their choice. In a team game each teammate places one; otherwise
+  one player places both.
+- Everyone picks at the same time and has 8 seconds. Teammates see each
+  other's picks; the other side sees nothing until the raid is over. A pick
+  that is not made in time lands on a random store.
+- A guard stops every strike on its store. Each strike that gets through takes
+  one card from that store, or any card if the store is empty. The cards go to
+  the player who moved the fog, whose strike lands first.
+- Afterwards every strike and guard is shown to the whole table. Which cards
+  were taken is told to the two sides only.
+
+If both sides spread their picks at random, a raid takes 0.9 cards from a hut
+and 1.2 from a keep on average, and one raid in ten is beaten back completely.
+Reading the other side is what moves those numbers. Bots strike and guard for
+themselves.
+
+The server keeps the clock. To give your table more or less time, start it with
+`TIDEWRIGHTS_DUEL_CLOCK` set to the number of milliseconds (8000 by default).
+
+### Plain raids
+
+A raid takes one random card at once, as it always did. A game that was
+started before raids could be fought keeps that rule until it ends.
+
 ## Run it on your own computer
 
     ./play.sh
@@ -164,20 +254,25 @@ only. The server limits how many tables and requests one visitor can make.
 
 ## Files
 
-- `server.js` - web server, tables, live updates, saving, bots' turns
+- `server.js` - web server, tables, live updates, saving, bots' turns, the
+  clock of a raid duel, and the running of a live raid
 - `game/board.js` - random island generator and hex geometry
 - `game/engine.js` - all the rules
 - `game/bot.js` - the computer players
 - `public/styles.js` - the styles (resources, terrain, names and costs), the modes
   and the teams, shared by the game and the browser
+- `public/arena.js` - the whole fight of a live raid (the island, the six
+  characters, the figures the game steers), shared by the server and the browser
 - `public/` - the page players see (`index.html`, `style.css`, `client.js`,
   `qr.js` for the invite QR code, and `dice3d.js` for the 3D dice)
 - `public/vendor/` - three.js and cannon-es (both MIT), copied in as files so
   there is still nothing to install; only the 3D dice use them
 - `render.yaml`, `Dockerfile` - hosting
-- `test/simulate.js` - plays hundreds of bot games to check the rules
+- `test/simulate.js` - plays hundreds of bot games to check the rules, and
+  thousands of raids
 - `test/dice.js` - throws the 3D dice hundreds of times and checks they land on
   the numbers asked for
-- `test/server.js` - starts the server and checks codes, rejoining and recovery
+- `test/server.js` - starts the server and checks codes, rejoining, recovery,
+  the raid clock and live raids
 
 Run all the tests with `npm test`.

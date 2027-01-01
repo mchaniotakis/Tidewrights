@@ -1,7 +1,8 @@
 'use strict';
 // Starts the real server on a spare port with a throwaway data folder and checks
 // the things that matter when it is hosted: table codes, rejoining, repeated
-// requests, and getting a table back after the server has lost everything.
+// requests, getting a table back after the server has lost everything, and the
+// clock of a raid duel.
 //
 //   node test/server.js
 
@@ -11,6 +12,8 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const styles = require('../public/styles');
+const E = require('../game/engine');
+const arena = require('../public/arena');
 
 const ROOT = path.join(__dirname, '..');
 const PORT = 20000 + Math.floor(Math.random() * 20000);
@@ -96,6 +99,28 @@ function stream(code, token, rev) {
 
 const A = 'tokenAAAAAAAAAAAA', B = 'tokenBBBBBBBBBBBB', C = 'tokenCCCCCCCCCCCC', D = 'tokenDDDDDDDDDDDD';
 
+// A saved table of two where a raid is about to happen: it is Ann's turn, the
+// fog is hers to move, and the other player has a hut where the two `tiles`
+// meet. Ann also holds a scout, so she can move the fog a second time.
+function raidSave(code, bot, raids = 'duel') {
+  const game = E.createGame([{ id: 's1', name: 'Ann', color: 'red' }, { id: 's2', name: bot || 'Ben', color: 'blue', bot: !!bot }], { raids });
+  const ann = game.players.findIndex((p) => p.id === 's1'), other = 1 - ann;
+  const corner = game.board.vertices.find((v) => v.hexes.length >= 2 && !v.hexes.includes(game.fog));
+  game.phase = 'play';
+  game.turn = { player: ann, number: 2, step: 'fog', dice: null, lorePlayed: false, free: 0, discards: {}, raidTargets: [], resume: 'main' };
+  game.buildings[corner.id] = { owner: other, kind: 'hut' };
+  game.players[other].pieces.hut--;
+  for (const r of Object.keys(game.players[other].hand)) game.players[other].hand[r] = 1;
+  game.players[ann].lore.push({ type: 'scout', turn: 0 });
+  return {
+    code, other, tiles: corner.hexes.slice(0, 2),
+    room: {
+      code, options: game.options, game, seq: 2, rev: 1,
+      seats: [{ id: 's1', token: A, name: 'Ann', color: 'red', bot: false }, { id: 's2', token: bot ? null : B, name: bot || 'Ben', color: 'blue', bot: !!bot }],
+    },
+  };
+}
+
 async function main() {
   // ---- an old single-table save is picked up and given a code
   fs.writeFileSync(path.join(DIR, 'save.json'), JSON.stringify({
@@ -176,6 +201,22 @@ async function main() {
   ok(!(await api({ type: 'addBot', token: B, t: code })).ok, 'only the host can add bots');
   ok((await api({ type: 'removeSeat', token: A, t: code, id: 's4' })).ok, 'the host removes a bot');
 
+  // ---- characters: everybody has one to fight live raids as, and picks it before the game
+  await a.wait((s) => s.state.seats.length === 3, 'three are seated');
+  const heroOf = (s, id) => s.state.seats.find((x) => x.id === id).hero;
+  const pick = (token, hero, id) => api({ type: 'hero', token, t: code, hero, id });
+  ok(heroOf(a, 's1') === 'reaver' && heroOf(a, 's2') === 'runner' && heroOf(a, 's3') === 'netcaster', 'whoever sits down is given a character nobody else has');
+  ok((await pick(B, 'warden')).ok, 'Ben picks another');
+  await a.wait((s) => heroOf(s, 's2') === 'warden', 'and everyone sees it');
+  ok((await pick(A, 'warden')).ok, 'two players may fight as the same character');
+  for (const bad of ['toString', 'constructor', 'Warden', '', 7, null, ['reaver'], { a: 1 }]) ok(!(await pick(B, bad)).ok, 'a character that does not exist is refused');
+  ok(!(await pick(B, 'smuggler', 's3')).ok && !(await pick(B, 'smuggler', 's1')).ok, 'nobody chooses for somebody else');
+  ok((await pick(A, 'fogwalker', 's3')).ok, 'but the host chooses for a bot');
+  ok(!(await pick(A, 'smuggler', 's2')).ok, 'not for a person');
+  ok(!(await pick(D, 'smuggler')).ok, 'and whoever has no seat has no character');
+  await a.wait((s) => heroOf(s, 's1') === 'warden' && heroOf(s, 's3') === 'fogwalker', 'the table shows who fights as what');
+  ok(heroOf(a, 's2') === 'warden', 'and what was refused changed nothing');
+
   // ---- lobby: a dropped player takes their seat back by name
   b.close();
   await a.wait((s) => s.state.seats.find((x) => x.id === 's2' && !x.connected), 'Ben shows as offline');
@@ -183,7 +224,7 @@ async function main() {
   ok((await api({ type: 'join', token: NEW, t: code, name: 'ben' })).ok, 'Ben rejoins from another device by name');
   const b2 = stream(code, NEW);
   await b2.wait((s) => s.state && s.state.you === 's2', 'and gets the same seat');
-  ok(a.state.seats.filter((x) => !x.bot).length === 2, 'no duplicate seat was made');
+  ok(a.state.seats.filter((x) => !x.bot).length === 2 && a.state.seats.find((x) => x.id === 's2').hero === 'warden', 'no duplicate seat was made, and his character is still his');
 
   // ---- team games: a seat's colour is its team
   const T = (body) => api({ t: other, ...body });
@@ -239,10 +280,15 @@ async function main() {
   const gameId = a.state.game.id;
   ok(a.state.game.options.style === 'classic' && a.state.game.costs.keep.ore === 3, 'the game uses Classic costs');
   ok(a.state.game.teams === null && a.state.game.goal === 10, 'a free-for-all has no teams');
+  const as = (name) => a.state.game.players.find((p) => p.name === name).hero;
+  ok(as('Ann') === 'warden' && as('Ben') === 'warden' && a.state.game.players.find((p) => p.bot).hero === 'fogwalker', 'everybody plays the character they had in the lobby');
+  ok(!(await api({ type: 'hero', token: A, t: code, hero: 'reaver' })).ok && as('Ann') === 'warden', 'which is locked once the game has started');
   ok(!(await api({ type: 'options', t: code, token: A, options: { style: 'tidewrights' } })).ok, 'style is locked during play');
   ok(!(await api({ type: 'options', t: code, token: A, options: { mode: '2v2' } })).ok, 'and so is the mode');
   const copy = await a.wait((s) => { const k = s.last('backup'); return k && k.rev >= s.state.rev - 1 ? k : null; }, 'players are sent a sealed copy');
-  ok(typeof copy.blob === 'string' && copy.blob.length > 500 && !/Ann|Ben|token/.test(copy.blob), 'the copy is not readable');
+  // Looked for in the bytes the copy holds, and with their quotes: three letters alone turn up in sealed text by chance.
+  const sealed = Buffer.from(String(copy.blob), 'base64').toString('latin1');
+  ok(typeof copy.blob === 'string' && copy.blob.length > 500 && !/token/.test(copy.blob) && !/"Ann"|"Ben"|token/.test(sealed), 'the copy is not readable');
   const watcher = stream(code, C);
   await watcher.wait((s) => s.state, 'a spectator connects');
   await sleep(1800);
@@ -349,6 +395,246 @@ async function main() {
   alive.close();
   await stop();
 
+  // ---- raid duels: the server keeps the clock, and keeps it through a restart
+  const CLOCK = 2000;
+  const clocked = { TIDEWRIGHTS_SECRET: 'x', TIDEWRIGHTS_DUEL_CLOCK: String(CLOCK) };
+  const raid = raidSave('DUELAA'), botRaid = raidSave('DUELBB', 'Pebble');
+  fs.writeFileSync(path.join(DIR, 'save.json'), JSON.stringify({ v: 2, rooms: [raid.room, botRaid.room] }));
+  await start(clocked);
+  const move = (token, action, t) => api({ type: 'action', token, t: t || raid.code, action });
+  const table = async (t) => {
+    const all = [stream(t, A), stream(t, B), stream(t, C)]; // Ann, Ben (who only watches at the bot's table), and a spectator
+    for (const s of all) await s.wait((x) => x.state && x.state.game, 'the saved table is served');
+    return all;
+  };
+  const duelOf = (s) => s.state.game.duel, lastOf = (s) => s.state.game.lastDuel;
+  let [da, db, dw] = await table(raid.code);
+  ok(da.state.game.options.raids === 'duel' && duelOf(da) === null && !da.state.duelClock, 'no raid is being fought yet');
+  ok(!(await move(A, { type: 'duelPick', res: 'fish' })).ok, 'there is nothing to strike before a raid');
+  ok((await move(A, { type: 'moveFog', hex: raid.tiles[0] })).ok, 'Ann moves the fog onto Ben\'s hut');
+  for (const s of [da, db, dw]) await s.wait((x) => duelOf(x), 'a raid begins for everyone');
+  const clock = db.state.duelClock;
+  ok(clock && clock.total === CLOCK && clock.left > CLOCK / 2 && clock.left <= CLOCK, 'and everyone is sent its clock');
+  ok(duelOf(da).side === 'strike' && duelOf(db).side === 'guard' && duelOf(dw).side === null, 'each is told which side they are on');
+  ok(da.state.game.turn.step === 'duel' && da.state.game.waiting.length === 2, 'the game waits for both of them');
+  ok(!(await move(C, { type: 'duelPick', res: 'fish' })).ok, 'a spectator has no pick to place');
+  ok(!(await move(B, { type: 'duelPick', slot: 0, res: 'gold' })).ok, 'and there is no such store');
+  await sleep(60);
+  ok((await move(A, { type: 'duelPick', slot: 0, res: 'fish' })).ok, 'Ann places a strike');
+  await da.wait((x) => duelOf(x).strike.picks[0] === 'fish', 'Ann sees her own strike');
+  for (const s of [db, dw]) await s.wait((x) => duelOf(x).strike.in[0], 'the others are told that she has picked');
+  ok(duelOf(db).strike.picks === undefined && duelOf(dw).strike.picks === undefined && duelOf(dw).guard.picks === undefined, 'but not where');
+  ok(db.state.duelClock.left < clock.left, 'a pick does not wind the clock back');
+
+  // the server stops in the middle of the raid
+  await stop('SIGTERM');
+  const kept = JSON.parse(fs.readFileSync(path.join(DIR, 'save.json'), 'utf8')).rooms.find((x) => x.code === raid.code).game;
+  ok(kept.turn.step === 'duel' && kept.duel.strike.picks[0] === 'fish', 'a raid that is being fought is saved as it stands');
+  await start(clocked);
+  [da, db, dw] = await table(raid.code);
+  const left = da.state.duelClock && da.state.duelClock.left;
+  const since = Date.now();
+  ok(duelOf(da) && duelOf(da).strike.picks[0] === 'fish' && duelOf(db).side === 'guard', 'after a restart the raid is still being fought');
+  ok(left > CLOCK / 2 && left <= CLOCK, 'on a fresh clock');
+  for (const s of [da, db, dw]) await s.wait((x) => !duelOf(x) && lastOf(x), 'the clock settles the raid', CLOCK + 3000);
+  ok(Date.now() - since >= left / 2, 'not before its time');
+  const done = lastOf(da);
+  ok(done.strike.picks[0] === 'fish' && String(done.strike.auto) === 'false,true' && String(done.guard.auto) === 'true,true', 'the picks nobody made are placed by the clock');
+  ok(da.state.game.turn.step === 'main' && !da.state.duelClock && da.state.game.waiting.length === 1, 'and the turn goes on, without a clock');
+  ok(done.taken === done.hits.filter((h) => h.result === 'taken').length && da.state.game.players[raid.other].cards === 5 - done.taken, 'what was taken is gone from Ben\'s hand');
+  ok(String(lastOf(dw).strike.picks) === String(done.strike.picks) && String(lastOf(dw).guard.picks) === String(done.guard.picks), 'a spectator is shown every strike and guard');
+  ok(lastOf(dw).hits.every((h) => h.took === undefined) && lastOf(db).hits.every((h) => (h.result === 'taken') === (typeof h.took === 'string')), 'but only the two sides learn which cards went');
+  ok(!(await move(B, { type: 'duelPick', res: 'fish' })).ok, 'a guard that comes too late is refused');
+
+  // a second raid, settled by its last pick
+  ok((await move(A, { type: 'playLore', card: 'scout' })).ok && (await move(A, { type: 'moveFog', hex: raid.tiles[1] })).ok, 'Ann sends out a scout and moves the fog again');
+  for (const s of [da, db]) await s.wait((x) => duelOf(x) && duelOf(x).id === done.id + 1, 'which starts a second raid');
+  const began = Date.now();
+  ok(da.state.duelClock.left > CLOCK / 2, 'with a clock of its own');
+  ok((await move(A, { type: 'duelPick', res: 'fish' })).ok && (await move(A, { type: 'duelPick', res: 'pearl' })).ok, 'Ann places both strikes');
+  ok((await move(B, { type: 'duelPick', res: 'fish' })).ok && (await move(B, { type: 'duelPick', res: 'fish', slot: 1 })).ok, 'Ben places both guards');
+  for (const s of [da, db, dw]) await s.wait((x) => lastOf(x) && lastOf(x).id === done.id + 1, 'the last pick settles the raid');
+  ok(Date.now() - began < CLOCK / 2, 'without waiting for the clock');
+  ok(![...lastOf(da).strike.auto, ...lastOf(da).guard.auto].includes(true) && String(lastOf(dw).hits.map((h) => h.result)) === 'blocked,taken', 'as the picks say: one strike is stopped, one gets through');
+  ok(typeof lastOf(da).hits[1].took === 'string' && lastOf(dw).hits[1].took === undefined, 'and the card it took is named to Ann only');
+  ok(da.state.game.turn.step === 'main' && !da.state.duelClock, 'the turn goes on');
+  for (const s of [da, db, dw]) s.close();
+
+  // a bot picks by itself, long before the clock
+  [da, db, dw] = await table(botRaid.code);
+  ok(duelOf(db) === null && db.state.you === null, 'Ben is only watching at the other table');
+  ok((await move(A, { type: 'moveFog', hex: botRaid.tiles[0] }, botRaid.code)).ok, 'Ann raids a bot');
+  await da.wait((x) => duelOf(x), 'the raid on the bot begins');
+  const botBegan = Date.now();
+  ok(duelOf(db).side === null && duelOf(db).guard.picks === undefined, 'someone watching sees no picks');
+  ok((await move(A, { type: 'duelPick', res: 'reed' }, botRaid.code)).ok && (await move(A, { type: 'duelPick', res: 'stone' }, botRaid.code)).ok, 'Ann places both strikes');
+  await da.wait((x) => lastOf(x), 'the bot places its guards and the raid is settled', CLOCK + 3000);
+  ok(![...lastOf(da).strike.auto, ...lastOf(da).guard.auto].includes(true), 'every pick was made by a player, none by the clock (' + (Date.now() - botBegan) + ' ms)');
+  ok(lastOf(da).guard.picks[0] !== lastOf(da).guard.picks[1], 'the bot guards two different stores');
+  for (const s of [da, db, dw]) s.close();
+  await stop();
+
+  // ---- live raids: the server runs the fight, sends every screen pictures of it, and takes what the players steer
+  const TIME = 1500, READY = 300;
+  const fighting = (time) => ({ TIDEWRIGHTS_SECRET: 'x', TIDEWRIGHTS_SKIRMISH_TIME: String(time), TIDEWRIGHTS_SKIRMISH_READY: String(READY) });
+  const live = raidSave('LVEAAA', null, 'live'), liveBot = raidSave('LVEBBB', 'Pebble', 'live');
+  // A third table, saved before the whole table took part in a raid: one bot is raiding another, and Ann only looks on.
+  const botsOnly = (() => {
+    const game = E.createGame([{ id: 's1', name: 'Ann', color: 'red' }, { id: 's2', name: 'Pebble', color: 'blue', bot: true }, { id: 's3', name: 'Gull', color: 'orange', bot: true }], { raids: 'live' });
+    const [peb, gull] = ['s2', 's3'].map((id) => game.players.findIndex((p) => p.id === id));
+    game.phase = 'play';
+    game.turn = { player: peb, number: 2, step: 'skirmish', dice: null, lorePlayed: false, free: 0, discards: {}, raidTargets: [], resume: 'main' };
+    for (const r of Object.keys(game.players[gull].hand)) game.players[gull].hand[r] = 1;
+    game.duelSeq = 1;
+    game.skirmish = { id: 1, leader: peb, victim: gull, cap: 1, raiders: [peb], guards: [gull] };
+    for (const p of game.players) delete p.hero; // nobody had a character then
+    return { code: 'LVECCC', gull, room: { code: 'LVECCC', options: game.options, game, seq: 3, rev: 1,
+      seats: [{ id: 's1', token: A, name: 'Ann', color: 'red', bot: false }, { id: 's2', token: null, name: 'Pebble', color: 'blue', bot: true }, { id: 's3', token: null, name: 'Gull', color: 'orange', bot: true }] } };
+  })();
+  // And a table of three people, where Ann is about to raid Ben: Cy is in that fight too.
+  const trio = (() => {
+    const game = E.createGame([{ id: 's1', name: 'Ann', color: 'red' }, { id: 's2', name: 'Ben', color: 'blue' }, { id: 's3', name: 'Cy', color: 'orange' }], { raids: 'live' });
+    const [ann, ben, cy] = ['s1', 's2', 's3'].map((id) => game.players.findIndex((p) => p.id === id));
+    const corner = game.board.vertices.find((v) => v.hexes.length >= 2 && !v.hexes.includes(game.fog));
+    game.phase = 'play';
+    game.turn = { player: ann, number: 2, step: 'fog', dice: null, lorePlayed: false, free: 0, discards: {}, raidTargets: [], resume: 'main' };
+    game.buildings[corner.id] = { owner: ben, kind: 'hut' };
+    game.players[ben].pieces.hut--;
+    for (const r of Object.keys(game.players[ben].hand)) game.players[ben].hand[r] = 1;
+    return { code: 'LVEDDD', ann, ben, cy, tile: corner.hexes[0], room: { code: 'LVEDDD', options: game.options, game, seq: 3, rev: 1,
+      seats: [{ id: 's1', token: A, name: 'Ann', color: 'red', bot: false }, { id: 's2', token: B, name: 'Ben', color: 'blue', bot: false }, { id: 's3', token: C, name: 'Cy', color: 'orange', bot: false }] } };
+  })();
+  fs.writeFileSync(path.join(DIR, 'save.json'), JSON.stringify({ v: 2, rooms: [live.room, liveBot.room, botsOnly.room, trio.room] }));
+  await start(fighting(TIME));
+  const frames = (s) => s.events.filter((e) => e.name === 'arena').map((e) => e.data);
+  const newest = (s) => frames(s).pop();
+  const skOf = (s) => s.state.game.skirmish, lastSk = (s) => s.state.game.lastSkirmish;
+  const cidOf = (s) => s.last('hello').cid;
+  const steer = async (s, q, id = 1) => (await fetch(BASE + '/arena?c=' + cidOf(s) + '&i=' + id + q, { method: 'POST' })).status;
+  const ann = 1 - live.other, ben = live.other;
+  // The island of a fight between the two: Ann moved the fog, so the one beach is hers, and Ben starts in his village.
+  const isle = arena.plan(2, 2, ann, ben);
+  const to = (p) => '&x=' + p.x.toFixed(2) + '&y=' + p.y.toFixed(2);
+  const ashore = (f) => arena.beachAt(isle, f.f[ann][0], f.f[ann][1]) === ann;
+
+  // bots fight among themselves at once, and nobody is sent the fight
+  const lookOn = stream(botsOnly.code, A);
+  await lookOn.wait((x) => x.state && x.state.game && lastSk(x), 'a raid among bots is settled by itself', 3000);
+  ok(lastSk(lookOn).id === 1 && lastSk(lookOn).taken <= 1 && lastSk(lookOn).loot.length === lastSk(lookOn).taken && lastSk(lookOn).loot.every((l) => l.res === null) && !frames(lookOn).length, 'without a fight to watch');
+  ok(lastSk(lookOn).role === null && lastSk(lookOn).sides.length === 2 && lookOn.state.game.players.every((p) => arena.isHero(p.hero)), 'a raid from an older save is fought by its two sides, each as a character');
+  ok(lookOn.state.game.players[botsOnly.gull].cards === 5 - lastSk(lookOn).taken && lookOn.state.game.turn.step !== 'skirmish', 'and the game goes on');
+  lookOn.close();
+
+  let [la, lb, lw] = await table(live.code);
+  ok(la.state.game.options.raids === 'live' && la.state.skirmishTime === TIME && skOf(la) === null && !frames(la).length, 'no live raid is being fought yet');
+  ok(await steer(la, '&n=1&x=5&y=5') === 409, 'and there is nothing to steer');
+  ok((await move(A, { type: 'moveFog', hex: live.tiles[0] }, live.code)).ok, 'Ann moves the fog onto Ben\'s hut');
+  for (const s of [la, lb, lw]) await s.wait((x) => skOf(x), 'a live raid begins for everyone');
+  ok(skOf(la).role === 'raid' && skOf(lb).role === 'guard' && skOf(lw).role === null && skOf(la).you === ann && skOf(lb).you === ben && skOf(lw).you === -1, 'each is told what they are there for');
+  ok(la.state.game.turn.step === 'skirmish' && la.state.game.waiting.length === 2 && la.state.game.players[ben].cards === 5, 'the game waits for the fight, and nothing is taken yet');
+  ok(!(await move(A, { type: 'endTurn' }, live.code)).ok, 'the turn cannot go on meanwhile');
+  for (const s of [la, lb, lw]) await s.wait((x) => frames(x).length >= 2, 'everyone is sent pictures of the island');
+  const first = frames(la)[0];
+  ok(first.id === 1 && first.ph === 0 && first.t < 0 && first.n === TIME && first.cap === 1 && first.got === 0, 'starting with a countdown');
+  ok(first.lead === ann && first.guard === ben && first.f.length === 2 && first.who.every((x, i) => x[0] === i && x[1] === i && arena.HERO_IDS[x[2]] === la.state.game.players[i].hero),
+    'a picture says who is in the fight, on which side and as which character');
+  ok(ashore(first) && Math.hypot(first.f[ben][0] - isle.village.x, first.f[ben][1] - isle.village.y) < 0.01, 'Ann\'s figure is on her beach and Ben\'s in his village');
+  ok(Array.isArray(newest(lb).pool) && newest(lb).pool.join() === '1,1,1,1,1' && newest(la).pool === undefined && newest(lw).pool === undefined, 'only the defender is shown what is in the stores');
+  ok(await steer(la, '&n=2' + to(isle.village)) === 204, 'Ann tells her figure where to go');
+  ok(await steer(lw, '&n=1&x=5&y=5') === 409, 'a spectator has no figure to steer');
+  ok(await steer(la, '&n=3&x=5&y=5', 7) === 409, 'and a raid that is not being fought cannot be steered');
+  ok((await fetch(BASE + '/arena?c=nosuchstream&i=1&n=4&x=5&y=5', { method: 'POST' })).status === 410, 'an unknown stream id is told to reconnect');
+  ok((await fetch(BASE + '/arena?c=' + cidOf(la) + '&i=1&n=5&x=1&y=1')).status === 404, 'steering is not done with a GET');
+  await la.wait((x) => newest(x).ph === 1 && newest(x).f[ann][1] < first.f[ann][1] - 0.5, 'after the countdown her figure walks', READY + 2000);
+  await lw.wait((x) => newest(x).f[ann][1] < first.f[ann][1] - 0.5, 'for everyone to see');
+  ok(newest(la).f[ben][1] === first.f[ben][1], 'while Ben\'s stands where it was');
+  // two calls that overtake each other: the older "go there" does not undo the newer one
+  const wasAt = { x: newest(la).f[ann][0], y: newest(la).f[ann][1] };
+  ok(await steer(la, '&n=9' + to({ x: wasAt.x - 6, y: wasAt.y })) === 204 && await steer(la, '&n=8' + to({ x: wasAt.x + 6, y: wasAt.y })) === 204, 'Ann sends two more');
+  await la.wait((x) => Math.abs(newest(x).f[ann][0] - wasAt.x) > 0.3, 'and her figure turns');
+  ok(newest(la).f[ann][0] < wasAt.x, 'the way the newer one said');
+  ok(await steer(lb, '&s=1') === 204, 'Ben strikes');
+  await lw.wait((x) => frames(x).some((f) => f.ev.some((e) => e[0] === 'miss' && e[1] === ben)), 'and everyone sees him hit nothing');
+  ok(newest(la).f[ben][6] > 0, 'after which he has to wait before he can strike again');
+
+  // the server stops in the middle of the fight
+  await stop('SIGTERM');
+  const keptLive = JSON.parse(fs.readFileSync(path.join(DIR, 'save.json'), 'utf8')).rooms.find((x) => x.code === live.code).game;
+  ok(keptLive.turn.step === 'skirmish' && keptLive.skirmish.id === 1 && keptLive.skirmish.sides.length === 2 && !('arena' in keptLive), 'a live raid that is being fought is saved as an open raid');
+  await start(fighting(TIME));
+  [la, lb, lw] = await table(live.code);
+  await la.wait((x) => frames(x).length > 0, 'after a restart the fight starts over');
+  const restarted = Date.now();
+  ok(frames(la)[0].id === 1 && frames(la)[0].ph === 0 && ashore(frames(la)[0]) && skOf(la).role === 'raid' && skOf(lb).role === 'guard', 'from the countdown, with everyone back in place');
+  ok(await steer(la, '&n=1' + to(isle.lands[ann])) === 204 && await steer(lb, '&n=1' + to(isle.village)) === 204, 'this time both hold their figures still');
+  for (const s of [la, lb, lw]) await s.wait((x) => !skOf(x) && lastSk(x), 'when time is up the raid is settled', READY + TIME + 3000);
+  ok(Date.now() - restarted >= TIME, 'not before its time');
+  const end = newest(lw);
+  ok(end.ph === 2 && end.got === 0 && end.ev.some((e) => e[0] === 'over' && e[1] === 'time') && end.f[ann][2] === 0, 'the last picture says how it ended');
+  ok(lastSk(la).taken === 0 && lastSk(la).loot.length === 0 && lastSk(lw).loot.length === 0 && lastSk(lb).role === 'guard', 'nothing was carried off');
+  ok(la.state.game.turn.step === 'main' && la.state.game.waiting.length === 1 && la.state.game.players[ben].cards === 5, 'and the turn goes on');
+  ok(await steer(la, '&n=2&x=5&y=5') === 409, 'a figure cannot be steered once the raid is over');
+  const sent = frames(la).length;
+  await sleep(250);
+  ok(frames(la).length === sent, 'and no more pictures are sent');
+
+  // three at a table: everybody is in the raid, and every raider is there for themselves
+  const [ta, tb, tc] = await table(trio.code);
+  ok((await move(A, { type: 'moveFog', hex: trio.tile }, trio.code)).ok, 'at a table of three, Ann raids Ben');
+  for (const s of [ta, tb, tc]) await s.wait((x) => skOf(x) && frames(x).length > 0, 'and all three are sent the fight');
+  ok(skOf(ta).role === 'raid' && skOf(tb).role === 'guard' && skOf(tc).role === 'raid' && skOf(tc).you === trio.cy && skOf(ta).you === trio.ann && ta.state.game.waiting.length === 3, 'Cy raids too, on a side of his own');
+  const isle3 = arena.plan(3, 3, trio.ann, trio.ben);
+  const landed = frames(tc)[0];
+  const beachOf = (i) => arena.beachAt(isle3, landed.f[i][0], landed.f[i][1]);
+  ok(landed.f.length === 3 && landed.lead === trio.ann && landed.guard === trio.ben && beachOf(trio.cy) === trio.cy && beachOf(trio.ann) === trio.ann && beachOf(trio.ben) === -1, 'each raider lands on a beach of their own');
+  ok(Array.isArray(newest(tb).pool) && newest(tc).pool === undefined && newest(ta).pool === undefined, 'and only Ben is shown his stores');
+  ok(await steer(ta, '&n=1' + to(isle3.lands[trio.ann])) === 204 && await steer(tb, '&n=1' + to(isle3.village)) === 204 && await steer(tc, '&n=1' + to(isle3.village)) === 204, 'Ann and Ben stay where they are, and Cy sets off');
+  await ta.wait((x) => newest(x).ph === 1 && Math.hypot(newest(x).f[trio.cy][0] - landed.f[trio.cy][0], newest(x).f[trio.cy][1] - landed.f[trio.cy][1]) > 0.5, 'which the others see', READY + 2000);
+  for (const s of [ta, tb, tc]) await s.wait((x) => !skOf(x) && lastSk(x), 'the raid of three is settled when time is up', READY + TIME + 3000);
+  ok(lastSk(tc).role === 'raid' && lastSk(tc).taken === 0 && tc.state.game.turn.step === 'main' && tc.state.game.players[trio.ben].cards === 5, 'and the game goes on');
+  for (const s of [la, lb, lw, ta, tb, tc]) s.close();
+  await stop();
+
+  // a raid that is won: Ann fetches a card and carries it home, while at another table she leaves her figure to the game
+  const LONG = 14000;
+  await start(fighting(LONG));
+  [la, lb, lw] = await table(live.code);
+  const [ba] = [stream(liveBot.code, A)];
+  await ba.wait((x) => x.state && x.state.game, 'the table with the bot is served');
+  ok((await move(A, { type: 'moveFog', hex: liveBot.tiles[0] }, liveBot.code)).ok, 'Ann raids a bot');
+  ok((await move(A, { type: 'playLore', card: 'scout' }, live.code)).ok && (await move(A, { type: 'moveFog', hex: live.tiles[1] }, live.code)).ok, 'and, at the first table, sends out a scout and moves the fog again');
+  for (const s of [la, lb, lw]) await s.wait((x) => skOf(x) && skOf(x).id === 2 && frames(x).length > 0, 'which starts a second live raid');
+  const fightBegan = Date.now();
+  ok(await steer(lb, '&n=1' + to(isle.village), 2) === 204 && await steer(la, '&n=1' + to(isle.stores[3]), 2) === 204, 'Ben holds still and Ann runs for a store');
+  // on her way she uses her big ability (a whirl or slipping away, as her character has it)
+  await la.wait((x) => newest(x).ph === 1 && !ashore(newest(x)), 'she leaves her beach', READY + 4000);
+  ok(await steer(la, '&a=2', 2) === 204, 'and uses her big ability');
+  await lw.wait((x) => frames(x).some((f) => f.ev.some((e) => ['whirl', 'slip'].includes(e[0]) && e[1] === ann)), 'which everyone sees');
+  await la.wait((x) => newest(x).f[ann][8] > 100 && newest(x).f[ann][7] === 0, 'after that it has to be waited for, and her small one is untouched');
+  await la.wait((x) => newest(x).f[ann][3] > 0, 'at the store she takes a card', 9000);
+  const carried = newest(la).f[ann][3];
+  ok(carried === 4 && frames(la).some((f) => f.ev.some((e) => e[0] === 'grab' && e[1] === ann && e[2] === 3)), 'from the store she stood in');
+  await lw.wait((x) => newest(x).f[ann][3] > 0, 'everyone sees that she carries one');
+  ok(newest(lb).f[ann][3] === carried && newest(lw).f[ann][3] === 9 && newest(lb).pool.reduce((a, b) => a + b, 0) === 4, 'but only those in the fight see which');
+  ok(await steer(la, '&n=2' + to(isle.lands[ann]), 2) === 204, 'she runs back to her beach');
+  for (const s of [la, lb, lw]) await s.wait((x) => lastSk(x) && lastSk(x).id === 2, 'and with the card home the raid is over', 9000);
+  ok(Date.now() - fightBegan < LONG, 'before time is up');
+  ok(newest(lw).ph === 2 && newest(lw).got === 1 && newest(lw).ev.some((e) => e[0] === 'over' && e[1] === 'full') && frames(lw).some((f) => f.ev.some((e) => e[0] === 'home' && e[1] === ann)), 'as the last picture says');
+  const took = lastSk(la).loot;
+  ok(lastSk(la).taken === 1 && took.length === 1 && took[0].pi === ann && took[0].res === E.rulesFor(keptLive).resources[carried - 1] && JSON.stringify(lastSk(lb).loot) === JSON.stringify(took)
+    && JSON.stringify(lastSk(lw).loot) === JSON.stringify([{ pi: ann, res: null }]), 'the card she carried is the one that was taken');
+  ok(la.state.game.players[ann].hand[took[0].res] === 1 && lb.state.game.players[ben].hand[took[0].res] === 0 && la.state.game.players[ben].cards === 4, 'and it is in her hand now');
+  ok(la.state.game.log.slice(-1)[0].text === 'You raid Ben and take 1 ' + took[0].res + '.' && lw.state.game.log.slice(-1)[0].text === 'Ann raids Ben and takes 1 card.', 'the table is told, each as much as they may know');
+  ok(la.state.game.turn.step === 'main', 'the turn goes on');
+  // meanwhile, at the other table: the game steers for the bot from the start, and for Ann once she has not touched her figure
+  const bot = liveBot.other, annThere = 1 - liveBot.other;
+  ok(frames(ba).length > 0 && frames(ba).find((f) => f.ph === 1).f[bot][2] & 4, 'the bot\'s figure is steered by the game');
+  ok(!(frames(ba).find((f) => f.ph === 1).f[annThere][2] & 4) && frames(ba).some((f) => f.f[annThere][2] & 4), 'and so is Ann\'s, after a while');
+  await ba.wait((x) => lastSk(x), 'that raid comes to an end by itself', READY + LONG + 3000);
+  ok(lastSk(ba).taken <= 1 && lastSk(ba).loot.length === lastSk(ba).taken && ba.state.game.players[bot].cards === 5 - lastSk(ba).taken && ba.state.game.turn.step === 'main', 'and is settled like any other');
+  for (const s of [la, lb, lw, ba]) s.close();
+  await stop();
+
   // ---- without a configured secret the key is kept next to the save file
   fs.rmSync(path.join(DIR, 'save.json'), { force: true });
   await start({ TIDEWRIGHTS_SECRET: '' });
@@ -381,7 +667,7 @@ async function main() {
 }
 
 main().then(() => {
-  console.log('Server: ' + checks + ' checks passed (table codes, rejoining, repeated requests, lost-table recovery, limits).');
+  console.log('Server: ' + checks + ' checks passed (table codes, rejoining, repeated requests, lost-table recovery, limits, characters, the raid clock, live raids).');
 }, (err) => {
   console.error(err.message || err);
   process.exitCode = 1;

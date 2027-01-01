@@ -1,0 +1,960 @@
+'use strict';
+// Shared by the browser and the server.
+//
+// A live raid: for half a minute everybody at the table is on the raided
+// player's island, each steering a character. The village with its five
+// stores (one for each resource) lies in the middle. The raided player, and
+// their teammate in a team game, defend it. Every other side has a stretch of
+// beach of its own and raids for itself: stand in a store for a moment to take
+// a card, and carry it back to your own beach. Whoever moved the fog lands
+// nearest the village.
+//
+// Anybody may strike anybody who is not on their side. Whoever is hit is
+// knocked down for a moment and drops the card they carry. It lies where it
+// fell: another raider who walks over it has it, and a defender who touches it
+// puts it back in its store. Your own beach is out of the fight: nobody else
+// may set foot on it, and nobody on their beach strikes or is struck.
+//
+// Every character has a trait of its own and two abilities, a small one and a
+// big one (see HEROES).
+//
+// This file is the whole fight and nothing else: no clock, no network. The
+// server calls step() several times a second with the time that has passed and
+// sends frame() to the screens; a browser uses move() to show its own figure
+// without waiting for the answer. The rules engine learns only how it ended
+// (see "live raids" in game/engine.js).
+const TideArena = (() => {
+  const BODY = 0.45;               // a figure is a circle this big, in paces
+  const SPEED = 3.3, LOADED = 2.5; // paces a second, empty-handed and with a card
+  const LIGHT = 2.9;               // the Runner with a card
+  const REACH = 1.3, SHORT = 1.0;  // how far a strike reaches, centre to centre: with free hands, and with a card under one arm
+  const COOLDOWN = 1.4;            // seconds between two strikes
+  const STUN = 1.3;                // seconds on the ground after being hit
+  const SHIELD = 0.9;              // seconds nobody can hit you again after getting up
+  const KNOCK = 0.9;               // a hit throws you this far
+  const GRAB = 1.2;                // seconds in a store to take a card
+  const STORE = 0.9;               // a store is a circle this big
+  const PICK = 0.75;               // a card on the ground is picked up from this near
+  const LOOSE = 0.3;               // seconds a dropped card lies before anybody can take it
+  const RIM = 2.4;                 // water shown around the island
+  const ISLAND = { r: 11, per: 0.6, max: 15 }; // the island's radius: so much, and so much more for every figure
+  const BEACH = 1.8;               // how deep a beach is, from the water's edge
+  const SPREAD = 28;               // how wide a beach can be: degrees of shore to either side of its middle
+  const LEAD = 4;                  // the village lies this much nearer the beach of whoever moved the fog
+  const READY = 3;                 // seconds of countdown before anybody moves
+  const TIME = 30;                 // seconds the raid lasts
+  const IDLE = 2.5;                // a person who has not touched their figure by now is played for
+  const VIEW = 11;                 // paces a screen shows across its shorter side
+
+  // What the abilities do, in paces and seconds.
+  const CHARGE = { dist: 3.5, time: 0.3, knock: 1.4, aim: 4.5, cone: 0.5 };
+  const WHIRL = { range: 2.4, knock: 1.6 };
+  const SPRINT = { time: 1.8, speed: 1.6 };
+  const SLIP = 1.2;
+  const GAFF = 0.5;                // how much farther the Netcaster's strike reaches
+  const NET = { range: 5, time: 1.8 };
+  const RIP = { range: 5, pull: 3, slow: 2 };
+  const SLOW = 0.5;                // a slowed figure walks at this share of its speed
+  const BLOCK = 6;                 // seconds before the Warden's shield is back
+  const SHOVE = { range: 2, push: 3 };
+  const WALL = { r: 1.1, time: 6 };
+  const STEP = 3;
+  const BANK = { r: 3, time: 3 };
+  const VEIL = 4.5;                // from farther than this the Fogwalker is not seen
+  const SNATCH = 2;
+  const SAND = { range: 3, time: 2.5 };
+
+  // Seconds before an ability can be used again: the small one and the big one.
+  const WAIT = {
+    reaver: { small: 6, big: 16 }, runner: { small: 7, big: 20 }, netcaster: { small: 6, big: 16 },
+    warden: { small: 5, big: 22 }, fogwalker: { small: 7, big: 22 }, smuggler: { small: 7, big: 16 },
+  };
+
+  // The characters. Each has a trait that is always on, a small ability and a
+  // big one: [name, what it does].
+  const HEROES = {
+    reaver: {
+      name: 'Reaver', line: 'Hits hard and is soon back up',
+      passive: ['Sea legs', 'You are knocked down for half as long.'],
+      small: ['Charge', 'Dash at an opponent ahead of you and knock them down.'],
+      big: ['Whirl', 'Knock down every opponent around you.'],
+    },
+    runner: {
+      name: 'Runner', line: 'The fastest feet on the island',
+      passive: ['Light feet', 'A card hardly slows you down.'],
+      small: ['Sprint', 'Run much faster for a moment.'],
+      big: ['Slip away', 'For a moment nothing can touch you.'],
+    },
+    netcaster: {
+      name: 'Netcaster', line: 'Holds opponents where they stand',
+      passive: ['Long gaff', 'Your strike reaches farther.'],
+      small: ['Net', 'An opponent nearby cannot move or take a card for a moment.'],
+      big: ['Riptide', 'Drag every opponent nearby to you, and slow them.'],
+    },
+    warden: {
+      name: 'Warden', line: 'Hard to move, and in the way',
+      passive: ['Shield', 'Your shield stops one hit every ' + BLOCK + ' seconds.'],
+      small: ['Shove', 'Throw back every opponent next to you.'],
+      big: ['Barricade', 'A wall rises where you stand. Nobody can pass it.'],
+    },
+    fogwalker: {
+      name: 'Fogwalker', line: 'Never where you expect',
+      passive: ['Veil', 'Opponents see you only from close by, or when you carry a card.'],
+      small: ['Fog step', 'Jump a few paces ahead, through anything.'],
+      big: ['Fog bank', 'Fog settles where you stand. Opponents in it are slow and cannot strike.'],
+    },
+    smuggler: {
+      name: 'Smuggler', line: 'The best thief there is',
+      passive: ['Quick hands', 'You empty a store twice as fast, and pick up loose cards from farther away.'],
+      small: ['Snatch', 'Take the card out of the hands of an opponent next to you.'],
+      big: ['Sand', 'For a moment the opponents around you cannot strike or use abilities.'],
+    },
+  };
+  const HERO_IDS = Object.keys(HEROES);
+  // Whether this names a character. (Anything may come in from a screen or an old save.)
+  const isHero = (id) => typeof id === 'string' && HERO_IDS.includes(id);
+
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  // The turn from direction b to direction a, between -180 and 180 degrees (in radians).
+  const turnTo = (a, b) => {
+    let d = (a - b) % (2 * Math.PI);
+    if (d > Math.PI) d -= 2 * Math.PI;
+    if (d < -Math.PI) d += 2 * Math.PI;
+    return d;
+  };
+
+  // ---- the island
+
+  // How big the island is and where everything stands. It follows from who is
+  // in the fight alone, so a browser works it out just as the server does.
+  // `count` is the number of figures, `sides` the number of sides, `lead` the
+  // side of whoever moved the fog and `guard` the side that is raided.
+  function plan(count, sides, lead, guard) {
+    const R = Math.min(ISLAND.max, ISLAND.r + ISLAND.per * count);
+    const size = 2 * (R + RIM);
+    const c = { x: size / 2, y: size / 2 };
+    const at = (o, a, d) => ({ x: o.x + Math.cos(a) * d, y: o.y + Math.sin(a) * d });
+    // The raiding sides share out the shore, the fog mover's side first: it lands at the bottom of the map.
+    const order = [];
+    for (let s = 0; s < sides; s++) if (s !== guard && s !== lead) order.push(s);
+    if (lead !== guard && lead >= 0 && lead < sides) order.unshift(lead);
+    const m = Math.max(1, order.length);
+    const turn = (k) => Math.PI / 2 + (k * 2 * Math.PI) / m;
+    const half = Math.min(SPREAD, 180 / m - 8) * (Math.PI / 180);
+    const lands = Array.from({ length: sides }, () => null);
+    order.forEach((s, k) => { lands[s] = { a: turn(k), half, ...at(c, turn(k), R - 1) }; });
+    const village = { x: c.x, y: c.y + LEAD };
+    const stores = [0, 1, 2, 3, 4].map((k) => at(village, -Math.PI / 2 + (k * 2 * Math.PI) / 5, 2.3));
+    // Huts stand between the ways in from the beaches.
+    const gaps = m >= 3 ? order.map((_, k) => turn(k + 0.5)) : [30, 150, 210, 330].concat(m === 1 ? [270] : []).map((d) => (d * Math.PI) / 180);
+    const huts = gaps.map((a, k) => ({ ...at(village, a, 4.9), r: k % 2 ? 0.8 : 0.95 }));
+    return { R, size, c, village, stores, huts, lands, walls: [] };
+  }
+
+  // Whose beach a spot is on: a side, or -1.
+  function beachAt(w, x, y) {
+    const dx = x - w.c.x, dy = y - w.c.y;
+    if (Math.hypot(dx, dy) <= w.R - BEACH) return -1;
+    const a = Math.atan2(dy, dx);
+    for (let s = 0; s < w.lands.length; s++) {
+      const l = w.lands[s];
+      if (l && Math.abs(turnTo(a, l.a)) <= l.half) return s;
+    }
+    return -1;
+  }
+  const atHome = (f) => beachAt(f.w, f.x, f.y) === f.side;
+
+  // The spot on a figure's own beach that is nearest to it.
+  function homePoint(f) {
+    const w = f.w, l = w.lands[f.side];
+    if (!l) return { x: w.village.x, y: w.village.y };
+    const a = l.a + clamp(turnTo(Math.atan2(f.y - w.c.y, f.x - w.c.x), l.a), -(l.half - 0.1), l.half - 0.1);
+    return { x: w.c.x + Math.cos(a) * (w.R - 0.8), y: w.c.y + Math.sin(a) * (w.R - 0.8) };
+  }
+
+  function pushOut(f, o) {
+    const min = o.r + BODY;
+    let dx = f.x - o.x, dy = f.y - o.y;
+    let d = Math.hypot(dx, dy);
+    if (d >= min) return false;
+    if (d < 1e-6) { dx = 0; dy = 1; d = 1; }
+    f.x = o.x + (dx / d) * min;
+    f.y = o.y + (dy / d) * min;
+    return true;
+  }
+
+  // Keeps a point (with the side it is on) out of the huts and walls, on the
+  // island, and off everybody else's beach. Returns what was in the way, if
+  // a hut or a wall was.
+  function settle(f, w) {
+    let wall = null;
+    // Out of a wall may be into a hut, so look again. Where the two leave no
+    // room between them, the hut has the last word: it is the one that stays.
+    for (let n = 0; n < 4; n++) {
+      let pushed = false;
+      for (const o of w.walls) if (pushOut(f, o)) { wall = o; pushed = true; }
+      for (const o of w.huts) if (pushOut(f, o)) { wall = o; pushed = true; }
+      if (!pushed) break;
+    }
+    const dx = f.x - w.c.x, dy = f.y - w.c.y;
+    let d = Math.hypot(dx, dy);
+    const max = w.R - BODY;
+    if (d > max) { f.x = w.c.x + (dx / d) * max; f.y = w.c.y + (dy / d) * max; d = max; }
+    if (d > w.R - BEACH) {
+      const s = beachAt(w, f.x, f.y);
+      if (s >= 0 && s !== f.side) {
+        // Out of it by the shorter way: inland or sideways.
+        const l = w.lands[s];
+        const a = Math.atan2(f.y - w.c.y, f.x - w.c.x);
+        const off = turnTo(a, l.a);
+        const inland = d - (w.R - BEACH);
+        if (inland <= (l.half - Math.abs(off)) * d) {
+          const r = w.R - BEACH - 1e-3;
+          f.x = w.c.x + Math.cos(a) * r;
+          f.y = w.c.y + Math.sin(a) * r;
+        } else {
+          const b = l.a + (off >= 0 ? 1 : -1) * (l.half + 1e-3);
+          f.x = w.c.x + Math.cos(b) * d;
+          f.y = w.c.y + Math.sin(b) * d;
+        }
+      }
+    }
+    return wall;
+  }
+
+  // Tells a figure where to go: the nearest spot to (x, y) it can stand on.
+  function aim(f, x, y) {
+    const w = f.w;
+    const p = { x: clamp(x, 0, w.size), y: clamp(y, 0, w.size), side: f.side };
+    settle(p, w);
+    f.tx = p.x;
+    f.ty = p.y;
+  }
+
+  // How fast a figure walks right now.
+  function pace(f) {
+    if (f.root > 0) return 0;
+    let v = !f.carry ? SPEED : f.hero === 'runner' ? LIGHT : LOADED;
+    if (f.haste > 0) v *= SPRINT.speed;
+    if (f.slow > 0) v *= SLOW;
+    return v;
+  }
+
+  // One figure walks towards where it was told to go, around anything in its
+  // way. The browser runs this too, for the player's own figure.
+  function move(f, dt) {
+    const dx = f.tx - f.x, dy = f.ty - f.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 1e-3) return;
+    f.dx = dx / d; // which way it faces
+    f.dy = dy / d;
+    const step = Math.min(d, pace(f) * dt);
+    if (step <= 0) return;
+    const ox = f.x, oy = f.y;
+    f.x += f.dx * step;
+    f.y += f.dy * step;
+    const hut = settle(f, f.w);
+    if (!hut) return;
+    // What the hut took from this step is walked along its wall instead.
+    const lost = step - Math.hypot(f.x - ox, f.y - oy);
+    if (lost <= 1e-4) return;
+    const nd = Math.hypot(f.x - hut.x, f.y - hut.y) || 1;
+    let wx = -(f.y - hut.y) / nd, wy = (f.x - hut.x) / nd;
+    if (wx * dx + wy * dy < 0) { wx = -wx; wy = -wy; } // the way round that leads on
+    f.x += wx * lost;
+    f.y += wy * lost;
+    settle(f, f.w);
+  }
+
+  // One of its own abilities has carried a figure here from (fx, fy). It
+  // stays, unless it was on its way to somewhere farther on. (Without this a
+  // figure that stood still would walk back to where it was.) The browser
+  // does the same for the player's own figure.
+  function landed(f, fx, fy) {
+    const dx = f.x - fx, dy = f.y - fy;
+    const d = Math.hypot(dx, dy);
+    if (d < 1e-6 || ((f.tx - f.x) * dx + (f.ty - f.y) * dy) / d > 0.3) return false;
+    f.tx = f.x;
+    f.ty = f.y;
+    return true;
+  }
+
+  // ---- a fight
+
+  // setup: { id, sides: [[player...]...], lead, guard, heroes: { player: hero },
+  //          auto: [player...], cap, hand, resources, time, ready }
+  // `sides` lists who fights together, `lead` and `guard` are the sides of the
+  // fog mover and of the raided player. `hand` is what the raided player
+  // holds; the fight works on its own copy. `auto` lists the players the game
+  // steers from the start.
+  function create(setup, rng = Math.random) {
+    const resources = setup.resources.slice(0, 5);
+    const pool = Object.fromEntries(resources.map((r) => [r, Math.max(0, Math.floor(Number(setup.hand && setup.hand[r]) || 0))]));
+    const held = resources.reduce((s, r) => s + pool[r], 0);
+    const ready = Number.isFinite(setup.ready) && setup.ready >= 0 ? setup.ready : READY;
+    const sides = setup.sides.map((s) => s.slice());
+    const w = plan(sides.reduce((n, s) => n + s.length, 0), sides.length, setup.lead, setup.guard);
+    const sim = {
+      id: setup.id,
+      resources,
+      cap: Math.max(0, Math.min(Number.isInteger(setup.cap) ? setup.cap : 1, held)),
+      time: Number.isFinite(setup.time) && setup.time > 0 ? setup.time : TIME,
+      ready,
+      t: -ready,        // seconds since everybody was let go (negative during the countdown)
+      over: false,
+      why: null,        // 'full' (all that may be taken is gone) or 'time'
+      pool,             // what is still in the stores
+      loot: [],         // the cards carried off, in the order they reached a beach: { pi, res }
+      w,                // the island
+      lead: setup.lead,
+      guard: setup.guard,
+      figures: [],
+      cards: [],        // cards lying on the ground: { x, y, res, t }
+      clouds: [],       // fog banks: { x, y, side, t }
+      events: [],       // what happened in the last step, for the screens
+    };
+    const auto = setup.auto || [];
+    const heroes = setup.heroes || {};
+    sides.forEach((players, s) => {
+      const guard = s === setup.guard;
+      const home = (!guard && w.lands[s]) || w.village;
+      // Shoulder to shoulder, facing the village (the defenders face the fog mover's beach).
+      let fx = guard ? 0 : w.village.x - home.x, fy = guard ? 1 : w.village.y - home.y;
+      const fl = Math.hypot(fx, fy) || 1;
+      fx /= fl; fy /= fl;
+      players.forEach((pi, k) => {
+        const off = (k - (players.length - 1) / 2) * 1.15;
+        const x = home.x - fy * off, y = home.y + fx * off;
+        sim.figures.push({
+          i: sim.figures.length, pi, side: s, guard, w,
+          hero: isHero(heroes[pi]) ? heroes[pi] : HERO_IDS[pi % HERO_IDS.length],
+          x, y, tx: x, ty: y, dx: fx, dy: fy,
+          stun: 0, shield: 0, cd: 0, a1: 0, a2: 0,
+          haste: 0, slip: 0, root: 0, slow: 0, blind: 0, mute: 0, block: 0, dash: null,
+          carry: null, store: -1, grab: 0, took: 0,
+          want: false, want1: false, want2: false,
+          auto: auto.includes(pi), // played by the game: a bot, or a person who is away
+          touched: false,          // its player has steered it at least once
+          brain: { wait: rng() * 0.3, store: -1, react: null, cast: null },
+        });
+      });
+    });
+    return sim;
+  }
+
+  const figureOf = (sim, pi) => sim.figures.find((f) => f.pi === pi) || null;
+
+  // A player steers: where to go, whether to strike, and which ability to
+  // use. From then on the figure is theirs alone.
+  function input(sim, pi, what) {
+    const f = figureOf(sim, pi);
+    if (!f || sim.over || !what) return false;
+    if (!f.touched || f.auto) { f.tx = f.x; f.ty = f.y; } // it stops where the game had walked it to
+    if (Number.isFinite(what.x) && Number.isFinite(what.y)) aim(f, what.x, what.y);
+    if (sim.t >= 0) { // nothing done during the countdown is saved up
+      if (what.strike) f.want = true;
+      if (what.small) f.want1 = true;
+      if (what.big) f.want2 = true;
+    }
+    f.touched = true;
+    f.auto = false;
+    return true;
+  }
+
+  // The game takes over a figure whose player has gone.
+  function away(sim, pi) {
+    const f = figureOf(sim, pi);
+    if (f) f.auto = true;
+  }
+
+  const reach = (f) => (f.carry ? SHORT : REACH) + (f.hero === 'netcaster' ? GAFF : 0);
+  const canStrike = (f) => f.stun <= 0 && f.cd <= 0 && f.blind <= 0 && !atHome(f);
+  const canBeHit = (f) => f.stun <= 0 && f.shield <= 0 && f.slip <= 0 && !atHome(f);
+  const open = (f) => f.slip <= 0 && !atHome(f); // whom an ability can reach
+  const left = (sim) => sim.resources.reduce((s, r) => s + sim.pool[r], 0);
+  // The cards that are out of the stores: carried off, in somebody's hands, or on the ground.
+  const out = (sim) => sim.loot.length + sim.cards.length + sim.figures.reduce((n, f) => n + (f.carry ? 1 : 0), 0);
+  const foesOf = (sim, f) => sim.figures.filter((o) => o.side !== f.side);
+  // How much o lies ahead of f: 1 straight ahead, 0 to the side, -1 behind.
+  const ahead = (f, o) => { const d = dist(o, f) || 1; return ((o.x - f.x) / d) * f.dx + ((o.y - f.y) / d) * f.dy; };
+
+  // Whether a side can see a figure: the Fogwalker is hidden from afar.
+  // Somebody who only watches (side -1) sees them when any opponent does.
+  function sees(sim, side, o) {
+    if (o.side === side || o.hero !== 'fogwalker' || o.carry || o.grab > 0 || o.stun > 0) return true;
+    return sim.figures.some((v) => (side < 0 ? v.side !== o.side : v.side === side) && dist(v, o) <= VEIL);
+  }
+
+  function drop(sim, f) {
+    if (!f.carry) return false;
+    sim.cards.push({ x: f.x, y: f.y, res: f.carry, t: 0 });
+    f.carry = null;
+    return true;
+  }
+
+  // f hits o: with a strike, a charge or a whirl. (ux, uy) is the way o is thrown.
+  function hit(sim, f, o, knock, ux, uy) {
+    if (o.hero === 'warden' && o.block <= 0) {
+      o.block = BLOCK;
+      sim.events.push(['block', f.i, o.i]);
+      return;
+    }
+    o.stun = STUN * (o.hero === 'reaver' ? 0.5 : 1);
+    o.store = -1;
+    o.grab = 0;
+    o.dash = null;
+    o.haste = 0;
+    const lost = drop(sim, o);
+    if (ux === undefined) {
+      ux = o.x - f.x; uy = o.y - f.y;
+      const d = Math.hypot(ux, uy);
+      if (d < 1e-6) { ux = 0; uy = o.guard ? -1 : 1; } else { ux /= d; uy /= d; }
+    }
+    o.x += ux * knock;
+    o.y += uy * knock;
+    settle(o, sim.w);
+    sim.events.push(['hit', f.i, o.i, lost ? 1 : 0]);
+  }
+
+  // ---- the abilities: each says whether it was used
+
+  function shift(sim, o, x, y) {
+    o.x = x; o.y = y;
+    settle(o, sim.w);
+    o.store = -1;
+    o.grab = 0;
+  }
+
+  // Abilities that pick their own target go for whoever carries a card, and
+  // otherwise for whoever is nearest.
+  const pick = (list, f) => nearest(list.filter((o) => o.carry), f) || nearest(list, f);
+  // Whom a charge would go for: somebody ahead.
+  const chargeAt = (sim, f) => pick(foesOf(sim, f).filter((q) => canBeHit(q) && sees(sim, f.side, q) && dist(q, f) <= CHARGE.aim && ahead(f, q) >= CHARGE.cone), f);
+  // Whom a net would catch.
+  const netAt = (sim, f) => pick(foesOf(sim, f).filter((q) => open(q) && q.stun <= 0 && q.root <= 0 && sees(sim, f.side, q) && dist(q, f) <= NET.range), f);
+
+  const ABILITY = {
+    // Reaver
+    charge(sim, f) {
+      if (f.root > 0) return false;
+      // At the nearest opponent ahead, or straight on when there is none.
+      let x = f.dx, y = f.dy;
+      const o = chargeAt(sim, f);
+      if (o) { const d = dist(o, f) || 1; x = (o.x - f.x) / d; y = (o.y - f.y) / d; f.dx = x; f.dy = y; }
+      f.dash = { t: CHARGE.time, x, y, fx: f.x, fy: f.y };
+      sim.events.push(['charge', f.i]);
+      return true;
+    },
+    whirl(sim, f) {
+      sim.events.push(['whirl', f.i]);
+      for (const o of foesOf(sim, f)) if (canBeHit(o) && dist(o, f) <= WHIRL.range) hit(sim, f, o, WHIRL.knock);
+      return true;
+    },
+    // Runner
+    sprint(sim, f) {
+      f.haste = SPRINT.time;
+      sim.events.push(['sprint', f.i]);
+      return true;
+    },
+    slip(sim, f) {
+      f.slip = SLIP;
+      f.root = 0;
+      f.slow = 0;
+      sim.events.push(['slip', f.i]);
+      return true;
+    },
+    // Netcaster
+    net(sim, f) {
+      const o = netAt(sim, f);
+      if (!o) return false;
+      o.root = NET.time;
+      o.dash = null;
+      o.store = -1; // hands in the net: no card is taken meanwhile
+      o.grab = 0;
+      sim.events.push(['net', f.i, o.i]);
+      return true;
+    },
+    riptide(sim, f) {
+      const caught = foesOf(sim, f).filter((o) => open(o) && dist(o, f) <= RIP.range);
+      if (!caught.length) return false;
+      for (const o of caught) {
+        const d = dist(o, f);
+        const pull = Math.min(RIP.pull, Math.max(0, d - 1));
+        if (pull > 0) shift(sim, o, o.x + ((f.x - o.x) / d) * pull, o.y + ((f.y - o.y) / d) * pull);
+        o.slow = Math.max(o.slow, RIP.slow);
+        o.dash = null;
+      }
+      sim.events.push(['rip', f.i]);
+      return true;
+    },
+    // Warden
+    shove(sim, f) {
+      const close = foesOf(sim, f).filter((o) => open(o) && dist(o, f) <= SHOVE.range);
+      if (!close.length) return false;
+      for (const o of close) {
+        const d = dist(o, f);
+        const ux = d < 1e-6 ? f.dx : (o.x - f.x) / d, uy = d < 1e-6 ? f.dy : (o.y - f.y) / d;
+        shift(sim, o, o.x + ux * SHOVE.push, o.y + uy * SHOVE.push);
+        o.dash = null;
+      }
+      sim.events.push(['shove', f.i]);
+      return true;
+    },
+    barricade(sim, f) {
+      const wall = { x: f.x, y: f.y, r: WALL.r, t: WALL.time };
+      // The Warden steps out of it the way they were facing; everybody else is pushed out of it.
+      f.x += f.dx * (WALL.r + BODY);
+      f.y += f.dy * (WALL.r + BODY);
+      sim.w.walls.push(wall);
+      for (const o of sim.figures) settle(o, sim.w);
+      if (Math.hypot(f.tx - wall.x, f.ty - wall.y) < WALL.r + BODY) { f.tx = f.x; f.ty = f.y; } // not back into it
+      sim.events.push(['wall', f.i]);
+      return true;
+    },
+    // Fogwalker
+    step(sim, f) {
+      if (f.root > 0) return false;
+      const fx = f.x, fy = f.y;
+      const from = [Math.round(fx * 100) / 100, Math.round(fy * 100) / 100];
+      f.x += f.dx * STEP;
+      f.y += f.dy * STEP;
+      settle(f, sim.w);
+      landed(f, fx, fy);
+      f.store = -1;
+      f.grab = 0;
+      sim.events.push(['step', f.i, from[0], from[1]]);
+      return true;
+    },
+    bank(sim, f) {
+      sim.clouds.push({ x: f.x, y: f.y, side: f.side, t: BANK.time });
+      sim.events.push(['bank', f.i]);
+      return true;
+    },
+    // Smuggler
+    snatch(sim, f) {
+      if (!f.guard && f.carry) return false;
+      const o = nearest(foesOf(sim, f).filter((x) => x.carry && open(x) && dist(x, f) <= SNATCH), f);
+      if (!o) return false;
+      if (f.guard) sim.pool[o.carry]++; else f.carry = o.carry;
+      o.carry = null;
+      sim.events.push(['snatch', f.i, o.i]);
+      return true;
+    },
+    sand(sim, f) {
+      sim.events.push(['sand', f.i]);
+      for (const o of foesOf(sim, f)) {
+        if (!open(o) || dist(o, f) > SAND.range) continue;
+        o.blind = Math.max(o.blind, SAND.time);
+        o.mute = Math.max(o.mute, SAND.time);
+      }
+      return true;
+    },
+  };
+  const KIT = {
+    reaver: ['charge', 'whirl'], runner: ['sprint', 'slip'], netcaster: ['net', 'riptide'],
+    warden: ['shove', 'barricade'], fogwalker: ['step', 'bank'], smuggler: ['snatch', 'sand'],
+  };
+
+  // A charging Reaver: straight on until somebody is in the way.
+  function charging(sim, f, dt) {
+    const go = (CHARGE.dist / CHARGE.time) * Math.min(dt, f.dash.t);
+    for (let rest = go; rest > 1e-6 && f.dash; rest -= 0.25) {
+      const s = Math.min(0.25, rest);
+      f.x += f.dash.x * s;
+      f.y += f.dash.y * s;
+      settle(f, sim.w);
+      const o = atHome(f) ? null : nearest(foesOf(sim, f).filter((x) => canBeHit(x) && dist(x, f) <= BODY * 2 + 0.2), f);
+      if (!o) continue;
+      hit(sim, f, o, CHARGE.knock, f.dash.x, f.dash.y);
+      landed(f, f.dash.fx, f.dash.fy);
+      f.dash = null;
+    }
+    if (f.dash && (f.dash.t -= dt) <= 0) { landed(f, f.dash.fx, f.dash.fy); f.dash = null; }
+    f.store = -1;
+    f.grab = 0;
+  }
+
+  // ---- figures nobody is steering
+
+  function nearest(list, f) {
+    let best = null, bd = Infinity;
+    for (const o of list) { const d = dist(o, f); if (d < bd) { bd = d; best = o; } }
+    return best;
+  }
+
+  // Which ability a figure would use right now: 1 (small), 2 (big) or 0.
+  // `foes` are the opponents it can see and get at, `up` those of them on their feet.
+  function tactics(sim, f, foes, up) {
+    const s = f.a1 <= 0, b = f.a2 <= 0;
+    if (!s && !b) return 0;
+    const near = nearest(up, f);
+    const nd = near ? dist(near, f) : Infinity;
+    const busy = f.grab > 0;                             // in a store, taking a card
+    const hot = !!f.carry || busy;                       // there is something to lose
+    const danger = near && nd <= 2 && near.cd <= 0.4 && near.blind <= 0; // about to be hit
+    const carrier = nearest(foes.filter((o) => o.carry && open(o)), f);
+    const cdist = carrier ? dist(carrier, f) : Infinity;
+    const thief = nearest(up.filter((o) => o.grab > 0 && open(o)), f); // somebody emptying a store
+    const tdist = thief ? dist(thief, f) : Infinity;
+    const count = (r) => up.filter((o) => dist(o, f) <= r).length;
+    const free = f.root <= 0;
+    switch (f.hero) {
+      case 'reaver': {
+        const mark = busy ? null : chargeAt(sim, f);
+        const md = mark ? dist(mark, f) : Infinity;
+        if (s && free && mark && md > 1.6 && (mark.carry || mark.grab > 0 || (f.carry && md <= 2.6) || (f.guard && md <= 3))) return 1;
+        if (s && free && f.carry && !mark && nd <= 2.4) return 1; // break away
+        const around = up.filter((o) => canBeHit(o) && dist(o, f) <= WHIRL.range * 0.9);
+        if (b && around.length && (around.length >= 2 || hot || around.some((o) => o.carry || (f.guard && o.grab > 0)))) return 2;
+        return 0;
+      }
+      case 'runner':
+        if (b && hot && danger) return 2;
+        if (s && free && ((f.carry && nd <= 4.5) || (!f.carry && carrier && cdist > 2 && cdist <= 8) || (f.guard && thief && tdist > 2.5))) return 1;
+        return 0;
+      case 'netcaster': {
+        const o = s ? netAt(sim, f) : null;
+        const od = o ? dist(o, f) : Infinity;
+        // Hold a carrier, a thief we cannot reach in time, or whoever is coming for what we hold.
+        if (o && ((o.carry && od > 1.2) || (f.guard && o.grab > 0 && od > reach(f) * 0.9) || (hot && od > 1.7 && od <= 4))) return 1;
+        if (b && !hot && ((carrier && cdist > 1.6 && cdist <= RIP.range * 0.95) || (f.guard && thief && tdist > reach(f) && tdist <= RIP.range * 0.95))) return 2;
+        return 0;
+      }
+      case 'warden': {
+        if (s && ((hot && nd <= SHOVE.range * 0.9) || (f.guard && thief && tdist <= SHOVE.range * 0.9 && (f.cd > 0.2 || tdist > reach(f))))) return 1;
+        if (b && f.guard && thief && tdist <= 1.3 && f.cd > 0.2 && f.a1 > 0.2) return 2;
+        if (b && f.carry && near && nd >= 1.6 && nd <= 3.6) {
+          // Only with the pursuer behind: the wall goes up between them.
+          const h = homePoint(f);
+          const hl = dist(h, f) || 1;
+          if (((h.x - f.x) / hl) * ((near.x - f.x) / nd) + ((h.y - f.y) / hl) * ((near.y - f.y) / nd) < -0.2) return 2;
+        }
+        return 0;
+      }
+      case 'fogwalker': {
+        if (s && free && f.carry && nd <= 2.3) return 1;
+        if (s && free && !hot && carrier && cdist > 2.2 && cdist <= STEP + 1.2 && ahead(f, carrier) > 0.85) return 1;
+        // Past whoever stands in the way of the store we are going for.
+        const goal = !hot && !f.guard && f.brain.store >= 0 ? sim.w.stores[f.brain.store] : null;
+        if (s && free && goal && near && nd <= 2.6 && Math.abs(dist(goal, f) - STEP) <= 0.7 && ahead(f, goal) > 0.9 && left(sim) > 0 && out(sim) < sim.cap) return 1;
+        if (b && ((hot && nd <= 2.4) || (f.guard && thief && tdist <= 2.4))) return 2;
+        return 0;
+      }
+      case 'smuggler':
+        if (s && carrier && cdist <= SNATCH * 0.93 && (f.guard || !f.carry)) return 1;
+        if (b && ((hot && nd <= 2.6) || (f.guard && thief && tdist <= SAND.range * 0.9 && count(SAND.range * 0.9) >= 2))) return 2;
+        return 0;
+      default:
+        return 0;
+    }
+  }
+
+  function think(sim, f, dt, rng) {
+    const b = f.brain, w = sim.w;
+    // Whoever is on their own beach is out of the fight, and a veiled Fogwalker is not seen.
+    const foes = sim.figures.filter((o) => o.side !== f.side && !atHome(o) && sees(sim, f.side, o));
+    const up = foes.filter((o) => o.stun <= 0);
+    const mates = sim.figures.filter((o) => o.side === f.side && o !== f);
+    // Strike a little after somebody worth it comes into reach, as a person would.
+    const worth = (o) => f.guard || f.carry || o.guard || o.carry || o.grab > 0;
+    if (canStrike(f) && foes.some((o) => canBeHit(o) && worth(o) && dist(o, f) <= reach(f) * 0.92)) {
+      b.react = b.react === null ? 0.22 + rng() * 0.38 : b.react - dt;
+      if (b.react <= 0) { f.want = true; b.react = null; }
+    } else {
+      b.react = null;
+    }
+    const use = sim.t >= 0.4 && f.stun <= 0 && f.mute <= 0 && !atHome(f) ? tactics(sim, f, foes, up) : 0;
+    if (use) {
+      b.cast = b.cast === null ? 0.12 + rng() * 0.3 : b.cast - dt;
+      if (b.cast <= 0) { if (use === 1) f.want1 = true; else f.want2 = true; b.cast = null; }
+    } else {
+      b.cast = null;
+    }
+
+    b.wait -= dt;
+    let gx = f.x, gy = f.y;
+    const loose = nearest(sim.cards, f);
+    const carriers = foes.filter((o) => o.carry);
+    if (f.guard) {
+      const mark = nearest(carriers, f);
+      if (loose && (!mark || dist(loose, f) < dist(mark, f) - 0.5)) {
+        gx = loose.x;
+        gy = loose.y;
+      } else if (mark) {
+        // Cut them off on their way to their beach.
+        const h = homePoint(mark);
+        const d = dist(h, mark) || 1;
+        gx = mark.x + ((h.x - mark.x) / d) * 1.1;
+        gy = mark.y + ((h.y - mark.y) / d) * 1.1;
+      } else {
+        // Each defender takes a raider of their own, the one nearest a store first.
+        const guards = sim.figures.filter((o) => o.side === f.side);
+        const active = foes.filter((o) => o.stun <= 0);
+        const from = (active.length ? active : foes).slice().sort((p, q) => dist(p, w.village) - dist(q, w.village));
+        const who = from.length ? from[guards.indexOf(f) % from.length] : null;
+        if (who) {
+          // Stand between the raider and the store they are closest to.
+          const s = nearest(w.stores, who);
+          const d = dist(s, who) || 1;
+          const stand = Math.min(0.8, d);
+          gx = who.x + ((s.x - who.x) / d) * stand;
+          gy = who.y + ((s.y - who.y) / d) * stand;
+        } else {
+          gx = w.village.x;
+          gy = w.village.y;
+        }
+      }
+    } else if (f.carry) {
+      // Run for the beach, veering away from anybody who is level with us or ahead.
+      const h = homePoint(f);
+      const hl = dist(h, f) || 1;
+      let ux = (h.x - f.x) / hl, uy = (h.y - f.y) / hl;
+      const g = nearest(up, f);
+      const gd = g ? dist(g, f) : Infinity;
+      if (g && gd < 4.5 && hl > 2.5) {
+        const ex = (g.x - f.x) / (gd || 1), ey = (g.y - f.y) / (gd || 1);
+        if (ux * ex + uy * ey > -0.1) {
+          const turn = ux * ey - uy * ex >= 0 ? -1 : 1; // to the side they are not on
+          const sx = -uy * turn * 0.9, sy = ux * turn * 0.9;
+          ux += sx;
+          uy += sy;
+          const l = Math.hypot(ux, uy) || 1;
+          ux /= l; uy /= l;
+        }
+        gx = f.x + ux * 3;
+        gy = f.y + uy * 3;
+      } else {
+        gx = h.x;
+        gy = h.y;
+      }
+    } else if (loose && dist(loose, f) <= 8) {
+      gx = loose.x;
+      gy = loose.y;
+    } else if (left(sim) > 0 && out(sim) < sim.cap) {
+      if (b.wait <= 0 || b.store < 0) {
+        // The store that is easy for us and awkward for them.
+        let best = -1, bs = -Infinity;
+        w.stores.forEach((s, k) => {
+          const watch = up.filter((o) => o.guard), rivals = up.filter((o) => !o.guard);
+          const guard = watch.length ? Math.min(9, ...watch.map((o) => dist(o, s))) : 9;
+          const rival = rivals.length ? Math.min(6, ...rivals.map((o) => dist(o, s))) : 6;
+          const crowd = mates.some((o) => !o.carry && o.brain.store === k) ? 1.6 : 0;
+          const score = guard * 1.2 + rival * 0.3 - dist(f, s) * 0.6 - crowd + (b.store === k ? 0.8 : 0) + rng() * 0.7;
+          if (score > bs) { bs = score; best = k; }
+        });
+        b.store = best;
+        b.wait = 0.5 + rng() * 0.5;
+      }
+      gx = w.stores[b.store].x;
+      gy = w.stores[b.store].y;
+    } else if (carriers.length) {
+      // Somebody else has the last card: get in their way.
+      const mark = nearest(carriers, f);
+      const h = homePoint(mark);
+      const d = dist(h, mark) || 1;
+      gx = mark.x + ((h.x - mark.x) / d) * 1;
+      gy = mark.y + ((h.y - mark.y) / d) * 1;
+    } else if (mates.some((o) => o.carry)) {
+      // A teammate has it: keep the others off them.
+      const mate = mates.find((o) => o.carry);
+      const g = nearest(up, mate);
+      gx = g ? g.x : mate.x;
+      gy = g ? g.y : mate.y;
+    } else {
+      const h = homePoint(f); // nothing left to take: back to the boat
+      gx = h.x;
+      gy = h.y;
+    }
+    aim(f, gx, gy);
+  }
+
+  // ---- one step of the fight
+
+  const TIMERS = ['cd', 'a1', 'a2', 'shield', 'haste', 'slip', 'root', 'slow', 'blind', 'mute', 'block'];
+
+  function step(sim, dt, rng = Math.random) {
+    sim.events = [];
+    if (sim.over || !(dt > 0)) return sim;
+    const was = sim.t;
+    sim.t += dt;
+    if (sim.t < 0) return sim; // still counting down
+    if (was < 0) { sim.events.push(['go']); dt = sim.t; }
+    const w = sim.w;
+    // Somebody who has not touched their figure by now is played for, until they do.
+    if (sim.t >= IDLE) for (const f of sim.figures) if (!f.touched) f.auto = true;
+
+    for (const f of sim.figures) {
+      for (const k of TIMERS) if (f[k] > 0) f[k] = Math.max(0, f[k] - dt);
+      if (f.stun > 0) {
+        f.stun = Math.max(0, f.stun - dt);
+        if (f.stun === 0) f.shield = SHIELD;
+      }
+    }
+    for (const o of w.walls) o.t -= dt;
+    if (w.walls.some((o) => o.t <= 0)) w.walls = w.walls.filter((o) => o.t > 0);
+    for (const o of sim.clouds) o.t -= dt;
+    sim.clouds = sim.clouds.filter((o) => o.t > 0);
+    for (const c of sim.cards) c.t += dt;
+
+    for (const f of sim.figures) if (f.auto) think(sim, f, dt, rng);
+
+    // Abilities, in the order of the figures.
+    for (const f of sim.figures) {
+      for (let slot = 0; slot < 2; slot++) {
+        const key = slot ? 'want2' : 'want1', cd = slot ? 'a2' : 'a1';
+        if (!f[key]) continue;
+        f[key] = false;
+        if (f.stun > 0 || f.mute > 0 || f[cd] > 0 || atHome(f)) continue;
+        if (ABILITY[KIT[f.hero][slot]](sim, f, rng)) f[cd] = WAIT[f.hero][slot ? 'big' : 'small'];
+      }
+    }
+
+    // Strikes land together: two who swing in the same moment both go down.
+    const hits = [];
+    for (const f of sim.figures) {
+      if (!f.want) continue;
+      f.want = false;
+      if (!canStrike(f)) continue;
+      f.cd = COOLDOWN;
+      const struck = foesOf(sim, f).filter((o) => canBeHit(o) && dist(o, f) <= reach(f));
+      if (!struck.length) sim.events.push(['miss', f.i]);
+      for (const o of struck) hits.push([f, o]);
+    }
+    for (const [f, o] of hits) hit(sim, f, o, o.stun > 0 ? 0 : KNOCK);
+
+    for (const f of sim.figures) {
+      if (f.stun > 0) continue;
+      if (f.dash) charging(sim, f, dt); else move(f, dt);
+    }
+
+    for (const c of sim.clouds) {
+      for (const o of sim.figures) {
+        if (o.side === c.side || !open(o) || dist(o, c) > BANK.r) continue;
+        o.slow = Math.max(o.slow, 0.25);
+        o.blind = Math.max(o.blind, 0.25);
+      }
+    }
+
+    // Cards on the ground: a raider who reaches one has it, a defender puts it back.
+    for (let k = sim.cards.length - 1; k >= 0; k--) {
+      const c = sim.cards[k];
+      if (c.t < LOOSE) continue;
+      let who = null, best = Infinity;
+      for (const f of sim.figures) {
+        if (f.stun > 0 || f.root > 0 || f.dash || (!f.guard && f.carry)) continue;
+        const d = dist(f, c);
+        if (d <= PICK * (f.hero === 'smuggler' ? 2 : 1) && d < best) { best = d; who = f; }
+      }
+      if (!who) continue;
+      sim.cards.splice(k, 1);
+      if (who.guard) {
+        sim.pool[c.res]++;
+        sim.events.push(['back', who.i]);
+      } else {
+        who.carry = c.res;
+        who.store = -1;
+        who.grab = 0;
+        sim.events.push(['pick', who.i]);
+      }
+    }
+
+    for (const f of sim.figures) {
+      if (f.guard || f.stun > 0) continue;
+      if (f.carry) {
+        if (atHome(f) && sim.loot.length < sim.cap) {
+          sim.loot.push({ pi: f.pi, res: f.carry });
+          f.carry = null;
+          f.took++;
+          sim.events.push(['home', f.i]);
+        }
+        continue;
+      }
+      const k = f.dash || f.root > 0 ? -1 : w.stores.findIndex((s) => dist(s, f) <= STORE);
+      if (k < 0) { f.store = -1; f.grab = 0; continue; }
+      if (f.store !== k) { f.store = k; f.grab = 0; }
+      if (left(sim) <= 0 || out(sim) >= sim.cap) { f.grab = 0; continue; }
+      f.grab += dt;
+      if (f.grab < GRAB * (f.hero === 'smuggler' ? 0.5 : 1)) continue;
+      // The card of this store, or any card when the store is empty.
+      let got = sim.resources[k];
+      if (sim.pool[got] <= 0) {
+        let n = Math.floor(rng() * left(sim));
+        for (const r of sim.resources) { if (n < sim.pool[r]) { got = r; break; } n -= sim.pool[r]; }
+      }
+      sim.pool[got]--;
+      f.carry = got;
+      f.grab = 0;
+      f.store = -1; // the store is no longer being emptied
+      sim.events.push(['grab', f.i, k]);
+    }
+
+    if (sim.loot.length >= sim.cap) { sim.over = true; sim.why = 'full'; }
+    else if (sim.t >= sim.time) { sim.over = true; sim.why = 'time'; }
+    if (sim.over) sim.events.push(['over', sim.why]);
+    return sim;
+  }
+
+  // ---- what the screens are sent
+
+  // The state of a figure, as bits.
+  const FLAG = { down: 1, safe: 2, auto: 4, fast: 8, slip: 16, root: 32, slow: 64, blind: 128, mute: 256, dash: 512, block: 1024 };
+  const flagsOf = (f) => (f.stun > 0 ? FLAG.down : 0) | (f.shield > 0 ? FLAG.safe : 0) | (f.auto ? FLAG.auto : 0)
+    | (f.haste > 0 ? FLAG.fast : 0) | (f.slip > 0 ? FLAG.slip : 0) | (f.root > 0 ? FLAG.root : 0) | (f.slow > 0 ? FLAG.slow : 0)
+    | (f.blind > 0 ? FLAG.blind : 0) | (f.mute > 0 ? FLAG.mute : 0) | (f.dash ? FLAG.dash : 0)
+    | (f.hero === 'warden' && f.block <= 0 ? FLAG.block : 0);
+
+  // What one screen is sent after a step. `view` is the side the screen is
+  // on, or -1 for somebody watching. Everybody in the fight sees which card is
+  // carried; what is left in each store is for the defenders alone, as it is
+  // their hand. A Fogwalker the screen cannot see is left out (0).
+  function frame(sim, view) {
+    const n = (v) => Math.round(v * 100) / 100;
+    const card = (res) => (view < 0 ? 9 : 1 + sim.resources.indexOf(res));
+    return {
+      id: sim.id,
+      t: Math.round(sim.t * 1000),
+      n: Math.round(sim.time * 1000),
+      ph: sim.over ? 2 : sim.t < 0 ? 0 : 1,
+      cap: sim.cap,
+      got: sim.loot.length,
+      lead: sim.lead,
+      guard: sim.guard,
+      who: sim.figures.map((f) => [f.pi, f.side, HERO_IDS.indexOf(f.hero)]),
+      f: sim.figures.map((f) => (!sees(sim, view, f) ? 0 : [
+        n(f.x), n(f.y), flagsOf(f), f.carry ? card(f.carry) : 0, f.store,
+        Math.round(clamp(f.grab / (GRAB * (f.hero === 'smuggler' ? 0.5 : 1)), 0, 1) * 100),
+        Math.round(f.cd * 100), Math.round(f.a1 * 10), Math.round(f.a2 * 10), f.took,
+      ])),
+      c: sim.cards.map((c) => [n(c.x), n(c.y), card(c.res)]),
+      w: sim.w.walls.map((o) => [n(o.x), n(o.y)]),
+      k: sim.clouds.map((o) => [n(o.x), n(o.y), o.side]),
+      // Nothing is told about what a figure does that this side cannot see.
+      ev: sim.events.filter((e) => !Number.isInteger(e[1]) || e[0] === 'over' || !sim.figures[e[1]] || sees(sim, view, sim.figures[e[1]])),
+      pool: view === sim.guard ? sim.resources.map((r) => sim.pool[r]) : undefined,
+    };
+  }
+
+  // The island a picture shows.
+  const planOf = (f) => plan(f.who.length, f.who.reduce((m, x) => Math.max(m, x[1] + 1), 0), f.lead, f.guard);
+
+  // How it ended: who carried off which card, in the order they got away.
+  const outcome = (sim) => ({ loot: sim.loot.map((l) => ({ pi: l.pi, res: l.res })), why: sim.why });
+
+  // A whole raid with nobody steering, for the tests and for a table where
+  // nobody can be reached.
+  function play(setup, rng = Math.random, dt = 1 / 15) {
+    const sim = create({ ...setup, ready: 0, auto: setup.sides.flat() }, rng);
+    for (let i = 0; !sim.over && i < 100000; i++) step(sim, dt, rng);
+    return sim;
+  }
+
+  return {
+    BODY, SPEED, LOADED, LIGHT, REACH, SHORT, COOLDOWN, STUN, SHIELD, KNOCK, GRAB, STORE, PICK, LOOSE, RIM, ISLAND, BEACH, SPREAD, LEAD, READY, TIME, IDLE, VIEW,
+    CHARGE, WHIRL, SPRINT, SLIP, GAFF, NET, RIP, SLOW, BLOCK, SHOVE, WALL, STEP, BANK, VEIL, SNATCH, SAND,
+    HEROES, HERO_IDS, isHero, KIT, WAIT, FLAG,
+    plan, planOf, beachAt, atHome, homePoint, create, input, away, step, frame, outcome, move, settle, aim, landed, pace, reach, sees, play,
+  };
+})();
+
+if (typeof module !== 'undefined') module.exports = TideArena;

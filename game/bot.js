@@ -212,6 +212,22 @@ function fogAction(state, pi, rng) {
   return { type: 'moveFog', hex: best(hexes, value, rng).id };
 }
 
+// A raid duel: the bot's next strike or guard. It leans a little towards the
+// store it cares about (what the raid leader is short of, or the victim's
+// fullest one) but mostly picks at random, and never twice where its own side
+// already stands: a raider or a guard who can be guessed is easy to beat.
+function duelAction(state, pi, rng) {
+  const d = state.duel;
+  const striking = d.strike.who.includes(pi);
+  const part = striking ? d.strike : d.guard;
+  const slot = part.who.findIndex((p, k) => p === pi && part.picks[k] === null);
+  const { resources } = E.rulesFor(state);
+  const free = resources.filter((r) => !part.picks.includes(r));
+  const hand = state.players[d.victim].hand;
+  const lean = striking ? mostMissing(state, d.leader, rng) : best(resources, (r) => hand[r], rng);
+  return { type: 'duelPick', slot, res: best(free, (r) => rng() + (r === lean ? 0.25 : 0), rng) };
+}
+
 function respondAction(state, pi) {
   const { costs, resources } = E.rulesFor(state);
   const tr = state.trade;
@@ -264,6 +280,18 @@ function nextBotAction(state, rng = Math.random) {
     }
     return null;
   }
+  // A live raid is fought in real time, bots and all, by whoever runs the game
+  // (see "live raids" in the engine): there is no move to make in the rules.
+  if (t.step === 'skirmish') return null;
+  if (t.step === 'duel' && state.duel) {
+    // Everyone in the raid picks, whoever's turn it is. People get the clock.
+    for (const part of [state.duel.strike, state.duel.guard]) {
+      for (let k = 0; k < part.who.length; k++) {
+        if (part.picks[k] === null && isBot(part.who[k])) return { pi: part.who[k], action: duelAction(state, part.who[k], rng) };
+      }
+    }
+    return null;
+  }
   if (state.trade) {
     for (let pi = 0; pi < state.players.length; pi++) {
       if (pi !== state.trade.from && isBot(pi) && !state.trade.responses[pi]) return { pi, action: respondAction(state, pi) };
@@ -296,6 +324,7 @@ function fallbackAction(state, pi) {
   if (t.step === 'roll') return { type: 'roll' };
   if (t.step === 'fog') return { type: 'moveFog', hex: state.board.hexes.find((h) => h.id !== state.fog).id };
   if (t.step === 'raid') return { type: 'raid', target: t.raidTargets[0] };
+  if (t.step === 'duel') return { type: 'duelPick', res: E.rulesFor(state).resources[0] }; // lands on its first open pick
   if (t.step === 'boon') return { type: 'boon', res: E.rulesFor(state).resources[0] };
   return { type: 'endTurn' };
 }

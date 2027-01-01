@@ -7,6 +7,7 @@
 
 const E = require('../game/engine');
 const bot = require('../game/bot');
+const arena = require('../public/arena');
 const check = require('node:assert/strict');
 
 function mulberry32(seed) {
@@ -46,6 +47,34 @@ function checkInvariants(state) {
     else assert(p.hand === undefined && p.lore === undefined, 'view leaks a hand');
   });
   E.viewFor(state, -1).players.forEach((p) => assert(state.phase === 'over' || p.hand === undefined, 'a spectator sees a hand'));
+  // A raid being fought: each side sees its own picks and never the other's.
+  if (state.phase === 'play' && state.turn.step === 'duel') {
+    const d = state.duel;
+    assert(d && E.actors(state).length > 0, 'a raid is being fought with nobody left to pick');
+    for (let i = -1; i < state.players.length; i++) {
+      const seen = E.viewFor(state, i).duel;
+      const mine = i < 0 ? null : E.allied(state, i, d.leader) ? 'strike' : E.allied(state, i, d.victim) ? 'guard' : null;
+      assert(seen.side === mine, 'a raid view puts a player on the wrong side');
+      assert((seen.strike.picks !== undefined) === (mine === 'strike') && (seen.guard.picks !== undefined) === (mine === 'guard'), 'a raid view leaks the other side\'s picks');
+    }
+  } else {
+    assert(!state.duel && E.viewFor(state, 0).duel === null, 'a raid is left open outside its step');
+  }
+  // A live raid: the whole table is in it, everyone on their own side, and the stakes fit the raided player's hand.
+  if (state.phase === 'play' && state.turn.step === 'skirmish') {
+    const k = state.skirmish;
+    const all = k ? k.sides.flat() : [];
+    assert(k && all.length === state.players.length && new Set(all).size === all.length && E.actors(state).length === all.length, 'a live raid does not have the whole table in it');
+    assert(k.sides[k.lead].includes(k.leader) && k.sides[k.guard].includes(k.victim) && k.lead !== k.guard && k.cap >= 1 && k.cap <= E.handSize(state.players[k.victim].hand), 'a live raid is set up wrongly');
+    assert(k.sides.every((x, a) => k.sides.every((y, b) => x.every((i) => y.every((j) => E.allied(state, i, j) === (a === b))))), 'a live raid has somebody on the wrong side');
+    assert(Object.values(E.skirmishSetup(state).heroes).every(arena.isHero) && Object.keys(E.skirmishSetup(state).heroes).length === all.length, 'somebody has no character in a live raid');
+    for (let i = -1; i < state.players.length; i++) {
+      const seen = E.viewFor(state, i).skirmish;
+      assert(seen.role === (i < 0 ? null : E.allied(state, i, k.victim) ? 'guard' : 'raid') && seen.you === (i < 0 ? -1 : k.sides.findIndex((x) => x.includes(i))), 'a live raid view puts a player on the wrong side');
+    }
+  } else {
+    assert(!state.skirmish && E.viewFor(state, 0).skirmish === null, 'a live raid is left open outside its step');
+  }
   if (E.teamsOn(state)) {
     const n = state.players.length;
     state.players.forEach((p, i) => {
@@ -64,6 +93,29 @@ function checkInvariants(state) {
   JSON.stringify(view);
 }
 
+// A live raid has no move in the rules: whoever runs the game fights it out and
+// reports the loot. Here the figures steer themselves. Returns whether one was fought.
+let liveRaids = 0, liveLoot = 0;
+function fightOut(state, rng) {
+  if (state.phase !== 'play' || state.turn.step !== 'skirmish') return false;
+  checkInvariants(state);
+  const before = state.players.map((p) => E.handSize(p.hand));
+  const victim = state.skirmish.victim;
+  const setup = E.skirmishSetup(state);
+  const sim = arena.play(setup, rng);
+  assert(sim.over && sim.loot.length <= setup.cap, 'a live raid carried off more than it may');
+  assert(E.settleSkirmish(state, arena.outcome(sim).loot) === true && state.turn.step !== 'skirmish' && state.skirmish === null, 'a live raid was not settled');
+  assert(state.lastSkirmish.taken === sim.loot.length && E.handSize(state.players[victim].hand) === before[victim] - sim.loot.length, 'the loot of a live raid was not handed over');
+  state.players.forEach((p, i) => {
+    const got = sim.loot.filter((l) => l.pi === i).length;
+    assert(i === victim || E.handSize(p.hand) === before[i] + got, 'the loot of a live raid went to the wrong player');
+    assert(!got || !E.allied(state, i, victim), 'a defender carried off a card');
+  });
+  liveRaids++;
+  liveLoot += sim.loot.length;
+  return true;
+}
+
 function playGame(seed, nPlayers, options) {
   const rng = mulberry32(seed);
   const defs = [];
@@ -71,6 +123,7 @@ function playGame(seed, nPlayers, options) {
   const state = E.createGame(defs, options, rng);
   let steps = 0;
   while (state.phase !== 'over') {
+    if (fightOut(state, rng)) continue;
     const next = bot.nextBotAction(state, rng);
     assert(next, 'no bot action available in step ' + (state.turn ? state.turn.step : state.setup.step));
     try {
@@ -92,7 +145,7 @@ function fuzz(seed, style, mode) {
   const defs = (mode ? [0, 1, 2, 3] : [0, 1, 2]).map((i) => ({ id: 's' + i, name: 'P' + i, color: 'c' + i, bot: true }));
   const state = E.createGame(defs, { style, mode }, rng);
   const junk = [undefined, null, -1, 1.5, 9999, 'x', {}, [], { timber: -1 }, { timber: 1e9 }, { gold: 1 }, '__proto__', NaN];
-  const types = ['placeHut', 'placeWalkway', 'roll', 'discard', 'moveFog', 'raid', 'boon', 'build', 'buyLore', 'playLore',
+  const types = ['placeHut', 'placeWalkway', 'roll', 'discard', 'moveFog', 'raid', 'duelPick', 'boon', 'build', 'buyLore', 'playLore',
     'bankTrade', 'offerTrade', 'respondTrade', 'counterTrade', 'acceptCounter', 'confirmTrade', 'cancelTrade', 'give', 'endTurn', 'constructor', 'toString', '', 42];
   const pick = (a) => a[Math.floor(rng() * a.length)];
   let rejected = 0, accepted = 0;
@@ -101,8 +154,10 @@ function fuzz(seed, style, mode) {
       const before = JSON.stringify(state);
       const action = { type: pick(types), v: pick(junk), e: pick(junk), hex: pick(junk), target: pick(junk), res: pick(junk),
         kind: pick(['walkway', 'hut', 'keep', 'x']), card: pick(['scout', 'bounty', 'toll', 'surveyor', 'heirloom', 'x']),
-        cards: pick(junk), give: pick(junk), want: pick(junk), with: pick(junk), to: pick([0, 1, 2, 3, ...junk]), accept: rng() < 0.5 };
+        cards: pick(junk), give: pick(junk), want: pick(junk), with: pick(junk), to: pick([0, 1, 2, 3, ...junk]), accept: rng() < 0.5,
+        slot: pick([0, 1, ...junk]) };
       if (rng() < 0.2) action.cards = { [E.rulesFor(state).resources[0]]: 1 };
+      if (rng() < 0.15) action.res = pick(E.rulesFor(state).resources);
       try {
         E.applyAction(state, pick([0, 1, 2, 3, -1, 7, 'a']), action, rng);
         accepted++;
@@ -111,7 +166,7 @@ function fuzz(seed, style, mode) {
         assert(JSON.stringify(state) === before, 'rejected action changed the state: ' + JSON.stringify(action));
         rejected++;
       }
-    } else {
+    } else if (!fightOut(state, rng)) {
       const next = bot.nextBotAction(state, rng);
       if (next) E.applyAction(state, next.pi, next.action, rng);
     }
@@ -301,6 +356,1166 @@ function teamScenario() {
   console.log('Team scenario: open hands, gifts, tolls, the fog and the shared win behave.');
 }
 
+// A table where the fog is about to move: it is Ann's turn and Ben has a hut
+// on `tile`. Nothing else is built, so every raid in it is the one under test.
+// Raids are duels here unless the options say otherwise.
+function raidTable(names, options, teams) {
+  const rng = mulberry32(31);
+  const s = E.createGame(names.map((name, i) => ({ id: 's' + i, name, bot: true, team: teams ? teams[i] : undefined })), { raids: 'duel', ...options }, rng);
+  const who = (name) => s.players.findIndex((p) => p.name === name);
+  const home = s.fog;
+  const tile = s.board.hexes.find((h) => h.id !== home);
+  const corner = tile.verts[0];
+  const t = {
+    s, rng, who, tile, corner,
+    far: tile.verts.find((v) => v !== corner && !s.board.vertices[corner].adj.includes(v)), // room for a second building on the tile
+    put(i, v, kind) {
+      if (s.buildings[v]) s.players[s.buildings[v].owner].pieces[s.buildings[v].kind]++;
+      s.buildings[v] = { owner: i, kind };
+      s.players[i].pieces[kind]--;
+    },
+    set(i, h) { s.players[i].hand = { ...Object.fromEntries(E.rulesFor(s).resources.map((r) => [r, 0])), ...h }; },
+    // The fog comes over from where it started.
+    raid(by) { s.fog = home; s.turn.step = 'fog'; E.applyAction(s, by, { type: 'moveFog', hex: tile.id }, rng); },
+    pick(i, res, slot) { E.applyAction(s, i, { type: 'duelPick', slot, res }, rng); },
+    // Every pick of a raid, the strikes first. The last one settles it.
+    fight(strikes, guards) {
+      const d = s.duel;
+      strikes.forEach((res, k) => t.pick(d.strike.who[k], res, k));
+      guards.forEach((res, k) => t.pick(d.guard.who[k], res, k));
+      return s.lastDuel;
+    },
+    seen: (i) => E.viewFor(s, i).lastDuel,
+    said: (i) => E.viewFor(s, i).log.slice(-1)[0].text,
+  };
+  s.phase = 'play';
+  s.turn = { player: who('Ann'), number: 1, step: 'main', dice: null, lorePlayed: false, free: 0, discards: {}, raidTargets: [], resume: 'main' };
+  t.put(who('Ben'), corner, 'hut');
+  return t;
+}
+
+// Scripted check of raid duels: strikes and guards, what each side is shown,
+// how much a raid can take, the clock running out, and the plain raid that is
+// left when duels are switched off.
+function duelScenario() {
+  const refused = (fn, why) => { try { fn(); } catch (e) { if (e instanceof E.GameError) return; throw e; } throw new Error('ASSERT: should be refused: ' + why); };
+
+  // ---- a free-for-all: the raider places both strikes, the raided player both guards
+  let t = raidTable(['Ann', 'Ben', 'Cy'], {});
+  let s = t.s;
+  const A = t.who('Ann'), B = t.who('Ben'), C = t.who('Cy');
+  t.set(A, {}); t.set(B, { timber: 2, fish: 1 }); t.set(C, { stone: 1 });
+  t.raid(A);
+  assert(s.turn.step === 'duel' && s.duel.leader === A && s.duel.victim === B && s.duel.cap === 1, 'moving the fog onto a hut starts a raid for 1 card');
+  check.deepEqual(s.duel.strike.who, [A, A]);
+  check.deepEqual(s.duel.guard.who, [B, B]);
+  check.deepEqual(E.actors(s), [A, B]);
+  check.equal(s.log.slice(-1)[0].text, "Ann raids Ben's stores. Ben stands guard.");
+  check.equal(E.handSize(s.players[B].hand), 3); // nothing is taken before the raid is fought
+  checkInvariants(s);
+  refused(() => t.pick(C, 'timber'), 'a pick by someone outside the raid');
+  refused(() => t.pick(A, 'gold'), 'a strike on a store that does not exist');
+  refused(() => t.pick(A, 'timber', 2), 'a third strike');
+  refused(() => t.pick(A, 'timber', '0'), 'a pick that is not a number');
+  refused(() => E.applyAction(s, A, { type: 'endTurn' }), 'ending the turn in the middle of a raid');
+  refused(() => E.applyAction(s, A, { type: 'moveFog', hex: s.board.hexes.find((h) => h.id !== s.fog).id }), 'moving the fog again');
+  refused(() => E.applyAction(s, A, { type: 'offerTrade', give: { timber: 1 }, want: { fish: 1 } }), 'trading in the middle of a raid');
+  t.pick(A, 'timber');
+  t.pick(A, 'fish', 0); // a pick can be moved for as long as the raid is open
+  t.pick(A, 'timber'); // without a number it is the first pick still open
+  check.deepEqual(s.duel.strike.picks, ['fish', 'timber']);
+  check.deepEqual(E.actors(s), [B]);
+  // each side sees its own picks and nobody sees the other side's
+  const open = (i) => E.viewFor(s, i).duel;
+  assert(open(A).side === 'strike' && open(B).side === 'guard' && open(C).side === null && open(-1).side === null, 'everyone is told which side they are on');
+  check.deepEqual(open(A).strike.picks, ['fish', 'timber']);
+  check.deepEqual(open(B).guard.picks, [null, null]);
+  check.deepEqual(open(B).strike.in, [true, true]); // that they have picked is no secret
+  for (const i of [B, C, -1]) assert(!/picks":\["fish/.test(JSON.stringify(E.viewFor(s, i))), 'a strike is shown to someone who is not striking');
+  assert(open(A).guard.picks === undefined && open(C).guard.picks === undefined && open(-1).guard.picks === undefined, 'a guard is shown to someone who is not guarding');
+  t.pick(B, 'fish');
+  assert(s.turn.step === 'duel' && open(A).guard.in[0] && !open(A).guard.in[1], 'the raid waits for the last pick');
+  checkInvariants(s);
+  t.pick(B, 'stone');
+  assert(s.duel === null && s.turn.step === 'main', 'the last pick settles the raid and the turn goes on');
+  check.deepEqual(s.lastDuel.hits, [{ res: 'fish', result: 'blocked' }, { res: 'timber', result: 'taken', took: 'timber' }]);
+  assert(s.lastDuel.taken === 1 && s.players[A].hand.timber === 1 && s.players[B].hand.timber === 1 && s.players[B].hand.fish === 1, 'the strike that was not guarded takes its card');
+  // afterwards every strike and guard is laid open; which card went is for the two sides only
+  for (const i of [A, B, C, -1]) {
+    check.deepEqual(t.seen(i).strike.picks, ['fish', 'timber']);
+    check.deepEqual(t.seen(i).guard.picks, ['fish', 'stone']);
+    check.deepEqual(t.seen(i).hits.map((h) => h.result), ['blocked', 'taken']);
+  }
+  assert(t.seen(A).side === 'strike' && t.seen(B).side === 'guard' && t.seen(C).side === null && t.seen(-1).side === null, 'the outcome says which side you were on');
+  assert(t.seen(A).hits[1].took === 'timber' && t.seen(B).hits[1].took === 'timber' && t.seen(C).hits[1].took === undefined && t.seen(-1).hits[1].took === undefined, 'only the two sides learn which card went');
+  check.equal(t.said(A), 'You raid Ben and take 1 timber.');
+  check.equal(t.said(B), 'Ann raids you and takes 1 timber.');
+  check.equal(t.said(C), 'Ann raids Ben and takes 1 card.');
+  check.equal(t.said(-1), 'Ann raids Ben and takes 1 card.');
+  checkInvariants(s);
+
+  // ---- how much a raid can take: 1 card where the raided player has a hut, 2 where they have a keep
+  t.set(A, {}); t.set(B, { pearl: 3 });
+  t.raid(A);
+  let last = t.fight(['timber', 'stone'], ['fish', 'reed']);
+  // both strikes get through, to empty stores: the first takes any card, and a hut gives up no second one
+  check.deepEqual(last.hits, [{ res: 'timber', result: 'taken', took: 'pearl' }, { res: 'stone', result: 'spent' }]);
+  assert(s.players[A].hand.pearl === 1 && s.players[B].hand.pearl === 2, 'a hut loses 1 card at most');
+  t.put(B, t.corner, 'keep');
+  t.set(A, {}); t.set(B, { pearl: 1, fish: 1 });
+  t.raid(A);
+  check.equal(s.duel.cap, 2);
+  last = t.fight(['pearl', 'pearl'], ['timber', 'stone']);
+  // two strikes on one store: the first takes the pearl, the second finds the store empty and takes what is left
+  check.deepEqual(last.hits, [{ res: 'pearl', result: 'taken', took: 'pearl' }, { res: 'pearl', result: 'taken', took: 'fish' }]);
+  assert(last.taken === 2 && E.handSize(s.players[B].hand) === 0 && s.players[A].hand.pearl === 1 && s.players[A].hand.fish === 1, 'a keep can lose 2 cards');
+  check.equal(t.said(A), 'You raid Ben and take 1 fish, 1 pearl.');
+  check.equal(t.said(C), 'Ann raids Ben and takes 2 cards.');
+  t.set(A, {}); t.set(B, { fish: 1 });
+  t.raid(A);
+  last = t.fight(['timber', 'stone'], ['pearl', 'reed']);
+  check.deepEqual(last.hits.map((h) => h.result), ['taken', 'spent']); // nothing is left for the second strike
+  assert(s.players[A].hand.fish === 1 && E.handSize(s.players[B].hand) === 0, 'a raid cannot take more than there is');
+  t.set(A, {}); t.set(B, { pearl: 2, fish: 2 });
+  t.raid(A);
+  last = t.fight(['pearl', 'fish'], ['fish', 'pearl']);
+  assert(last.taken === 0 && last.hits.every((h) => h.result === 'blocked') && E.handSize(s.players[B].hand) === 4 && E.handSize(s.players[A].hand) === 0, 'two guards in the right places stop the whole raid');
+  check.equal(t.said(A), 'Ben beats back your raid. You take nothing.');
+  check.equal(t.said(B), "You beat back Ann's raid. Nothing is taken.");
+  check.equal(t.said(C), "Ben beats back Ann's raid. Nothing is taken.");
+  t.raid(A);
+  last = t.fight(['pearl', 'pearl'], ['pearl', 'timber']);
+  assert(last.taken === 0 && E.handSize(s.players[B].hand) === 4, 'one guard stops every strike on its store');
+  t.set(B, {});
+  t.raid(A);
+  assert(s.turn.step === 'main' && s.duel === null, 'there is no raid on someone with no cards');
+
+  // ---- the clock runs out: whatever is not picked lands on a random store
+  t.set(A, {}); t.set(B, { timber: 1, stone: 1, reed: 1, fish: 1, pearl: 1 });
+  const quiet = JSON.stringify(s);
+  assert(E.settleDuel(s, t.rng) === false && JSON.stringify(s) === quiet, 'with no raid being fought there is nothing to settle');
+  t.raid(A);
+  t.pick(A, 'pearl');
+  assert(E.settleDuel(s, t.rng) === true && s.duel === null && s.turn.step === 'main', 'time running out settles the raid');
+  last = s.lastDuel;
+  check.deepEqual(last.strike.auto, [false, true]);
+  check.deepEqual(last.guard.auto, [true, true]);
+  assert(last.strike.picks[0] === 'pearl' && last.strike.picks[1] !== 'pearl' && last.guard.picks[0] !== last.guard.picks[1], 'the clock never doubles up on a store its side has picked');
+  assert([...last.strike.picks, ...last.guard.picks].every((r) => E.rulesFor(s).resources.includes(r)), 'the clock picks real stores');
+  assert(last.taken === last.hits.filter((h) => h.result === 'taken').length && E.handSize(s.players[A].hand) === last.taken && E.handSize(s.players[B].hand) === 5 - last.taken, 'and the raid is settled like any other');
+  assert(E.settleDuel(s, t.rng) === false, 'a raid is settled once');
+  t.raid(A);
+  t.pick(A, 'pearl'); t.pick(A, 'fish'); t.pick(B, 'reed');
+  t.pick(B, 'pearl', 0); // moving a pick does not use up the open one
+  check.deepEqual(s.duel.guard.picks, ['pearl', null]);
+  E.settleDuel(s, t.rng);
+  check.deepEqual(s.lastDuel.guard.auto, [false, true]);
+  assert(s.lastDuel.guard.picks[0] === 'pearl' && s.lastDuel.guard.picks[1] !== 'pearl', 'a pick that was made is kept when the clock runs out');
+  // a scout played before the roll: afterwards the turn goes back to the roll
+  s.turn.resume = 'roll';
+  t.raid(A);
+  t.fight(['pearl', 'fish'], ['reed', 'stone']);
+  assert(s.turn.step === 'roll' && s.turn.resume === 'main', 'the turn picks up where the fog interrupted it');
+  s.turn.step = 'main';
+  checkInvariants(s);
+
+  // ---- plain raids, also in a game from before raids could be fought: one random card, at once
+  const fought = s.duelSeq;
+  for (const off of ['plain', false, undefined]) {
+    delete s.options.raids;
+    delete s.options.raidDuels;
+    if (off === 'plain') s.options.raids = off; else if (off === false) s.options.raidDuels = off;
+    t.set(A, {}); t.set(B, { timber: 2, fish: 1 });
+    t.raid(A);
+    assert(s.turn.step === 'main' && s.duel === null && s.skirmish === null && s.duelSeq === fought, 'a plain raid is not fought');
+    assert(E.handSize(s.players[A].hand) === 1 && E.handSize(s.players[B].hand) === 2, 'a plain raid takes one card');
+    assert(E.viewFor(s, A).duel === null && E.viewFor(s, A).options.raids === 'plain', 'and the table is told that raids are plain');
+    refused(() => t.pick(A, 'timber'), 'a strike when no raid is being fought');
+  }
+
+  // ---- two players on the tile: the raider chooses one, and the raid follows that player's building
+  t.put(C, t.far, 'hut');
+  t.set(A, {}); t.set(B, { fish: 2 }); t.set(C, { stone: 2 });
+  t.raid(A);
+  assert(s.turn.step === 'raid' && s.duel === null, 'with two players on the tile the raider chooses');
+  check.equal(E.viewFor(s, A).raidCaps, null); // a plain raid takes one card whoever it is
+  E.applyAction(s, A, { type: 'raid', target: C }, t.rng);
+  assert(s.turn.step === 'main' && E.handSize(s.players[C].hand) === 1 && E.handSize(s.players[B].hand) === 2, 'a plain raid on the chosen player');
+  s.options.raidDuels = true; // how a game saved before live raids says that its raids are duels
+  check.equal(E.viewFor(s, A).options.raids, 'duel');
+  t.set(A, {}); t.set(C, { stone: 2 });
+  t.raid(A);
+  check.deepEqual(s.turn.raidTargets.slice().sort(), [B, C].sort());
+  check.deepEqual(E.viewFor(s, A).raidCaps, { [B]: 2, [C]: 1 }); // the raider is told what each raid could take: Ben has a keep here, Cy a hut
+  refused(() => t.pick(A, 'stone'), 'a strike before the raider has chosen whom to raid');
+  E.applyAction(s, A, { type: 'raid', target: C }, t.rng);
+  assert(s.turn.step === 'duel' && s.duel.victim === C && s.turn.raidTargets.length === 0, 'choosing starts the raid');
+  check.equal(s.duel.cap, 1); // Cy has a hut here; Ben's keep on the same tile does not count
+  check.deepEqual(s.duel.guard.who, [C, C]);
+  assert(E.viewFor(s, B).duel.side === null && E.viewFor(s, B).duel.strike.picks === undefined, 'the player who was not chosen only watches');
+  last = t.fight(['stone', 'fish'], ['timber', 'reed']);
+  assert(last.taken === 1 && s.players[C].hand.stone === 1 && s.players[A].hand.stone === 1 && s.players[B].hand.fish === 2, 'only the chosen player is raided');
+  checkInvariants(s);
+
+  // ---- a team game: each teammate places one pick and sees the other's
+  t = raidTable(['Ann', 'Ben', 'Cy', 'Dee'], { mode: '2v2' }, [0, 1, 1, 0]);
+  s = t.s;
+  const [An, Be, Cy, De] = ['Ann', 'Ben', 'Cy', 'Dee'].map(t.who);
+  t.set(An, {}); t.set(De, {}); t.set(Be, { timber: 1, fish: 1 }); t.set(Cy, { pearl: 4 });
+  t.raid(An);
+  check.deepEqual(s.duel.strike.who, [An, De]);
+  check.deepEqual(s.duel.guard.who, [Be, Cy]);
+  check.deepEqual(E.actors(s), [An, De, Be, Cy]);
+  check.equal(s.log.slice(-1)[0].text, "Ann and Dee raid Ben's stores. Ben and Cy stand guard.");
+  refused(() => t.pick(An, 'timber', 1), 'placing a teammate\'s strike for them');
+  refused(() => t.pick(Cy, 'timber', 0), 'placing a teammate\'s guard for them');
+  t.pick(De, 'fish');
+  check.deepEqual(E.viewFor(s, An).duel.strike.picks, [null, 'fish']); // Ann sees where Dee strikes
+  assert(E.viewFor(s, De).duel.side === 'strike' && E.viewFor(s, Cy).duel.side === 'guard', 'teammates are on the same side');
+  assert(E.viewFor(s, Be).duel.strike.picks === undefined && E.viewFor(s, Cy).duel.strike.picks === undefined, 'the defenders do not see it');
+  check.deepEqual(E.viewFor(s, Be).duel.strike.in, [false, true]);
+  t.pick(De, 'timber'); // Dee changes her mind; it is still her one pick
+  check.deepEqual(s.duel.strike.picks, [null, 'timber']);
+  check.deepEqual(E.actors(s), [An, Be, Cy]);
+  t.pick(De, 'fish');
+  t.pick(An, 'timber');
+  t.pick(Cy, 'reed');
+  check.deepEqual(E.viewFor(s, Be).duel.guard.picks, [null, 'reed']); // Ben sees where Cy guards
+  checkInvariants(s);
+  t.pick(Be, 'stone');
+  // both strikes get through, but a hut gives up one card: the leader's strike lands first
+  check.deepEqual(s.lastDuel.hits, [{ res: 'timber', result: 'taken', took: 'timber' }, { res: 'fish', result: 'spent' }]);
+  assert(s.players[An].hand.timber === 1 && E.handSize(s.players[De].hand) === 0, 'the loot goes to the player who led the raid');
+  assert(s.players[Be].hand.fish === 1 && s.players[Cy].hand.pearl === 4, 'only the raided player\'s cards are at stake, not their teammate\'s');
+  check.equal(t.said(De), 'Ann raids Ben and takes 1 timber.'); // both teams are told which card went
+  check.equal(t.said(Cy), 'Ann raids Ben and takes 1 timber.');
+  check.equal(t.said(-1), 'Ann raids Ben and takes 1 card.');
+  assert(t.seen(De).hits[0].took === 'timber' && t.seen(Cy).hits[0].took === 'timber' && t.seen(-1).hits[0].took === undefined, 'and a spectator is not');
+  t.put(Be, t.corner, 'keep');
+  t.set(An, {}); t.set(Be, { timber: 1, fish: 1 });
+  t.raid(An);
+  last = t.fight(['timber', 'fish'], ['stone', 'reed']);
+  assert(last.taken === 2 && s.players[An].hand.timber === 1 && s.players[An].hand.fish === 1 && E.handSize(s.players[De].hand) === 0, 'on a keep both strikes land, and both cards go to the leader');
+  // teammates' picks are kept apart by the clock too
+  t.set(Be, { timber: 1, fish: 1 });
+  t.raid(An);
+  t.pick(De, 'fish'); t.pick(Cy, 'fish');
+  E.settleDuel(s, t.rng);
+  assert(s.lastDuel.strike.picks[0] !== 'fish' && s.lastDuel.guard.picks[0] !== 'fish', 'the clock picks a store the teammate has not');
+  check.deepEqual([s.lastDuel.strike.auto, s.lastDuel.guard.auto], [[true, false], [true, false]]);
+
+  // ---- bots fight their raids themselves, and wait for people
+  t.set(An, {}); t.set(Be, { timber: 2, fish: 2, pearl: 1 });
+  t.raid(An);
+  let moves = 0;
+  while (s.turn.step === 'duel') {
+    const n = bot.nextBotAction(s, t.rng);
+    assert(n && n.action.type === 'duelPick' && ++moves <= 4, 'a bot in a raid places its pick');
+    E.applyAction(s, n.pi, n.action, t.rng);
+  }
+  last = s.lastDuel;
+  assert(moves === 4 && ![...last.strike.auto, ...last.guard.auto].includes(true), 'four bots place four picks');
+  assert(last.strike.picks[0] !== last.strike.picks[1] && last.guard.picks[0] !== last.guard.picks[1], 'bots on one side do not pick the same store');
+  s.players[Be].bot = false;
+  t.set(Be, { timber: 2, fish: 2, pearl: 1 });
+  t.raid(An);
+  for (let n, i = 0; (n = bot.nextBotAction(s, t.rng)); i++) {
+    assert(i < 3, 'the bots go on without the person they are waiting for');
+    E.applyAction(s, n.pi, n.action, t.rng);
+  }
+  assert(s.turn.step === 'duel', 'a raid waits for a person');
+  check.deepEqual(E.actors(s), [Be]);
+  check.deepEqual(bot.fallbackAction(s, Be), { type: 'duelPick', res: 'timber' });
+  E.applyAction(s, Be, bot.fallbackAction(s, Be), t.rng);
+  assert(s.turn.step === 'main' && s.duel === null, 'and is over when they have picked');
+  checkInvariants(s);
+
+  // ---- the other style has other stores
+  t = raidTable(['Ann', 'Ben'], { style: 'classic' });
+  s = t.s;
+  t.set(t.who('Ben'), { wool: 2 });
+  t.raid(t.who('Ann'));
+  refused(() => t.pick(t.who('Ann'), 'timber'), 'a store of the other style');
+  last = t.fight(['wool', 'brick'], ['ore', 'grain']);
+  check.deepEqual(last.hits, [{ res: 'wool', result: 'taken', took: 'wool' }, { res: 'brick', result: 'spent' }]);
+  checkInvariants(s);
+
+  // ---- the odds, when both sides spread their two picks at random (as the clock does)
+  const odds = (kind) => {
+    const o = raidTable(['Ann', 'Ben', 'Cy', 'Dee'], { mode: '2v2' }, [0, 1, 1, 0]);
+    const ann = o.who('Ann'), ben = o.who('Ben');
+    o.put(ben, o.corner, kind);
+    const N = 20000;
+    let cards = 0, repelled = 0;
+    for (let i = 0; i < N; i++) {
+      o.set(ben, { timber: 2, stone: 2, reed: 2, fish: 2, pearl: 2 });
+      o.raid(ann);
+      E.settleDuel(o.s, o.rng);
+      cards += o.s.lastDuel.taken;
+      if (!o.s.lastDuel.taken) repelled++;
+    }
+    return { cards: cards / N, repelled: repelled / N };
+  };
+  const hut = odds('hut'), keep = odds('keep');
+  assert(Math.abs(hut.cards - 0.9) < 0.02 && Math.abs(hut.repelled - 0.1) < 0.02, 'a raid on a hut takes 0.9 cards on average: ' + JSON.stringify(hut));
+  assert(Math.abs(keep.cards - 1.2) < 0.02 && Math.abs(keep.repelled - 0.1) < 0.02, 'a raid on a keep takes 1.2 cards on average: ' + JSON.stringify(keep));
+  console.log('Raid scenario: strikes, guards, hidden picks, loot limits and the clock behave. A raid takes ' + hut.cards.toFixed(2)
+    + ' cards from a hut and ' + keep.cards.toFixed(2) + ' from a keep on average; ' + Math.round(hut.repelled * 100) + '% are beaten back.');
+}
+
+// Scripted check of live raids, as far as the rules go: who is in one, that
+// the game waits while it is fought, and what becomes of the loot. The fight
+// itself is checked in arenaScenario().
+function liveScenario() {
+  const refused = (fn, why) => { try { fn(); } catch (e) { if (e instanceof E.GameError) return; throw e; } throw new Error('ASSERT: should be refused: ' + why); };
+
+  // ---- a free-for-all: the whole table is in it, and the raided player defends
+  let t = raidTable(['Ann', 'Ben', 'Cy'], { raids: 'live' });
+  let s = t.s;
+  const A = t.who('Ann'), B = t.who('Ben'), C = t.who('Cy');
+  t.set(A, {}); t.set(B, { timber: 2, fish: 1 }); t.set(C, { stone: 1 });
+  t.raid(A);
+  assert(s.turn.step === 'skirmish' && s.duel === null, 'moving the fog onto a hut starts a live raid');
+  check.deepEqual(s.skirmish, { id: 1, leader: A, victim: B, cap: 1, sides: [[0], [1], [2]], lead: A, guard: B });
+  check.deepEqual(E.actors(s), [0, 1, 2]);
+  check.equal(s.log.slice(-1)[0].text, "Ann raids Ben's stores. The whole table lands on the island.");
+  check.equal(E.handSize(s.players[B].hand), 3); // nothing is taken before the raid is fought
+  checkInvariants(s);
+  const open = (i) => E.viewFor(s, i).skirmish;
+  assert(open(A).role === 'raid' && open(C).role === 'raid' && open(B).role === 'guard' && open(-1).role === null, 'everyone is told what they are there for');
+  check.deepEqual([open(A).you, open(B).you, open(C).you, open(-1).you], [A, B, C, -1]);
+  check.equal(bot.nextBotAction(s, t.rng), null); // the fight is not a move in the rules
+  refused(() => E.applyAction(s, A, { type: 'endTurn' }), 'ending the turn in the middle of a raid');
+  refused(() => E.applyAction(s, A, { type: 'duelPick', res: 'timber' }), 'a duel pick in a live raid');
+  refused(() => E.applyAction(s, B, { type: 'offerTrade', give: { timber: 1 }, want: { fish: 1 } }), 'trading in the middle of a raid');
+  refused(() => E.applyAction(s, A, { type: 'moveFog', hex: s.board.hexes.find((h) => h.id !== s.fog).id }), 'moving the fog again');
+  // everybody has a character: one nobody else has, unless they chose
+  check.deepEqual(s.players.map((p) => p.hero), ['reaver', 'runner', 'netcaster']);
+  check.equal(E.viewFor(s, C).players[A].hero, 'reaver'); // and everybody sees who fights as what
+  check.deepEqual(E.createGame([{ id: 'a', name: 'Ann', hero: 'smuggler' }, { id: 'b', name: 'Ben', hero: 'smuggler' }, { id: 'c', name: 'Cy', hero: 'toString' }], {}, mulberry32(3))
+    .players.map((p) => p.name + ' ' + p.hero).sort(), ['Ann smuggler', 'Ben smuggler', 'Cy reaver']);
+  // what the fight is about, as the arena wants it: the game steers for the bots
+  check.deepEqual(E.skirmishSetup(s), { id: 1, sides: [[0], [1], [2]], lead: A, guard: B, cap: 1, heroes: { 0: 'reaver', 1: 'runner', 2: 'netcaster' },
+    hand: { timber: 2, stone: 0, reed: 0, fish: 1, pearl: 0 }, resources: ['timber', 'stone', 'reed', 'fish', 'pearl'], auto: [0, 1, 2] });
+  s.players[B].bot = false;
+  check.deepEqual(E.skirmishSetup(s).auto, [0, 1, 2].filter((i) => i !== B));
+  s.players[B].bot = true;
+  delete s.players[C].hero; // a game from before there were characters: by seat
+  assert(E.heroOf(s, C) === arena.HERO_IDS[C] && E.skirmishSetup(s).heroes[C] === arena.HERO_IDS[C] && E.viewFor(s, A).players[C].hero === arena.HERO_IDS[C], 'a player without a character has one by their seat');
+  s.players[C].hero = 'netcaster';
+  // the fight is over: Cy, who did not move the fog, carried a fish to their own beach
+  assert(E.settleSkirmish(s, [{ pi: C, res: 'fish' }]) === true && s.skirmish === null && s.turn.step === 'main', 'the loot settles the raid and the turn goes on');
+  assert(s.players[C].hand.fish === 1 && s.players[A].hand.fish === 0 && s.players[B].hand.fish === 0 && s.players[B].hand.timber === 2, 'a card belongs to whoever carried it off');
+  check.equal(t.said(A), 'You raid Ben. Cy takes 1 fish.');
+  check.equal(t.said(B), 'Ann raids you. Cy takes 1 fish.');
+  check.equal(t.said(C), 'Ann raids Ben. You take 1 fish.');
+  check.equal(t.said(-1), 'Ann raids Ben. Cy takes 1 card.');
+  const seen = (i) => E.viewFor(s, i).lastSkirmish;
+  for (const i of [A, B, C]) check.deepEqual(seen(i).loot, [{ pi: C, res: 'fish' }]); // everybody was there and saw it
+  check.deepEqual(seen(-1).loot, [{ pi: C, res: null }]);
+  assert(seen(-1).taken === 1 && seen(A).taken === 1 && seen(A).role === 'raid' && seen(B).role === 'guard' && seen(-1).role === null, 'the outcome says how many cards went and what you were there for');
+  assert(!/fish/.test(JSON.stringify(seen(-1))) && !/1 fish/.test(JSON.stringify(E.viewFor(s, -1).log.slice(-1))), 'which card went is shown to somebody who only watches');
+  assert(E.settleSkirmish(s, [{ pi: A, res: 'timber' }]) === false && s.players[B].hand.timber === 2, 'a raid is settled once');
+  checkInvariants(s);
+
+  // ---- the loot is only ever what the raid allows and what is really there
+  t.set(A, {}); t.set(C, {}); t.set(B, { timber: 1, fish: 1 });
+  t.raid(A);
+  E.settleSkirmish(s, [{ pi: A, res: 'fish' }, { pi: C, res: 'timber' }]);
+  assert(s.players[A].hand.fish === 1 && E.handSize(s.players[A].hand) === 1 && E.handSize(s.players[C].hand) === 0, 'a hut loses 1 card at most');
+  check.equal(t.said(A), 'You raid Ben and take 1 fish.');
+  check.equal(t.said(B), 'Ann raids you and takes 1 fish.');
+  check.equal(t.said(C), 'Ann raids Ben and takes 1 fish.');
+  check.equal(t.said(-1), 'Ann raids Ben and takes 1 card.');
+  t.set(A, {}); t.set(C, {}); t.set(B, { timber: 1 });
+  t.raid(A);
+  E.settleSkirmish(s, ['timber', { pi: B, res: 'timber' }, { pi: 7, res: 'timber' }, { pi: -1, res: 'timber' }, { pi: String(A), res: 'timber' }, { pi: 0.5, res: 'timber' },
+    { pi: A, res: 'pearl' }, { pi: A, res: 'gold' }, { pi: A, res: '__proto__' }, { pi: A, res: 'constructor' }, { pi: A }, null, 7, [A, 'timber'], { pi: C, res: 'timber' }]);
+  assert(s.players[C].hand.timber === 1 && E.handSize(s.players[A].hand) === 0 && E.handSize(s.players[B].hand) === 0, 'only a raider carries a card off, and only one that is there');
+  for (const junk of [undefined, null, 'fish', { 0: { pi: A, res: 'fish' }, length: 1 }, 3, [[]], [{}]]) {
+    t.set(A, {}); t.set(B, { fish: 2 });
+    t.raid(A);
+    assert(E.settleSkirmish(s, junk) === true && s.turn.step === 'main' && E.handSize(s.players[A].hand) === 0 && s.players[B].hand.fish === 2, 'loot that is no list is no loot');
+  }
+  check.equal(t.said(A), 'Ben beats back your raid. Nothing is taken.');
+  check.equal(t.said(B), "You beat back Ann's raid. Nothing is taken.");
+  check.equal(t.said(C), "Ben beats back Ann's raid. Nothing is taken.");
+  check.equal(t.said(-1), "Ben beats back Ann's raid. Nothing is taken.");
+  assert(seen(A).taken === 0 && seen(A).loot.length === 0, 'a raid that was beaten back took nothing');
+  // a keep lets 2 cards go, to whoever carries them, but never more than the raided player holds
+  t.put(B, t.corner, 'keep');
+  t.set(A, {}); t.set(C, {}); t.set(B, { pearl: 1, fish: 2 });
+  t.raid(A);
+  check.equal(s.skirmish.cap, 2);
+  checkInvariants(s);
+  E.settleSkirmish(s, [{ pi: A, res: 'fish' }, { pi: C, res: 'fish' }, { pi: A, res: 'pearl' }]);
+  assert(s.players[A].hand.fish === 1 && s.players[C].hand.fish === 1 && s.players[B].hand.pearl === 1 && s.players[B].hand.fish === 0, 'a keep loses 2 cards at most');
+  check.equal(t.said(A), 'You raid Ben. You take 1 fish and Cy takes 1 fish.');
+  check.equal(t.said(C), 'Ann raids Ben. Ann takes 1 fish and you take 1 fish.');
+  check.equal(t.said(B), 'Ann raids you. Ann takes 1 fish and Cy takes 1 fish.');
+  check.equal(t.said(-1), 'Ann raids Ben. Ann takes 1 card and Cy takes 1 card.');
+  t.set(A, {}); t.set(B, { fish: 2 });
+  t.raid(A);
+  E.settleSkirmish(s, [{ pi: A, res: 'fish' }, { pi: A, res: 'fish' }]);
+  check.equal(t.said(A), 'You raid Ben and take 2 fish.');
+  check.equal(t.said(-1), 'Ann raids Ben and takes 2 cards.');
+  t.set(A, {}); t.set(B, { pearl: 1 });
+  t.raid(A);
+  check.equal(s.skirmish.cap, 1);
+  E.settleSkirmish(s, []);
+  t.set(B, {});
+  t.raid(A);
+  assert(s.turn.step === 'main' && s.skirmish === null, 'there is no raid on someone with no cards');
+  // a scout played before the roll: afterwards the turn goes back to the roll
+  t.set(B, { pearl: 1 });
+  s.turn.resume = 'roll';
+  t.raid(A);
+  E.settleSkirmish(s, [{ pi: A, res: 'pearl' }]);
+  assert(s.turn.step === 'roll' && s.turn.resume === 'main', 'the turn picks up where the fog interrupted it');
+  s.turn.step = 'main';
+  // a raid that has lost what it was about never holds the game up
+  t.set(B, { pearl: 1 });
+  t.raid(A);
+  s.skirmish = null;
+  check.equal(E.skirmishSetup(s), null);
+  assert(E.settleSkirmish(s, [{ pi: A, res: 'pearl' }]) === true && s.turn.step === 'main' && s.players[B].hand.pearl === 1, 'a live raid with nothing to fight over is closed');
+  checkInvariants(s);
+  // a raid that was saved before the whole table took part is fought by its two sides
+  t.set(A, {}); t.set(C, {}); t.set(B, { pearl: 2 });
+  t.raid(A);
+  s.skirmish = { id: s.skirmish.id, leader: A, victim: B, cap: 1, raiders: [A], guards: [B] };
+  check.deepEqual(E.actors(s), [A, B]);
+  check.deepEqual([E.skirmishSetup(s).sides, E.skirmishSetup(s).lead, E.skirmishSetup(s).guard], [[[A], [B]], 0, 1]);
+  assert(open(C).role === null && open(C).you === -1 && open(A).you === 0 && open(B).role === 'guard', 'in a raid from an older save the others watch');
+  E.settleSkirmish(s, [{ pi: C, res: 'pearl' }, { pi: A, res: 'pearl' }]);
+  assert(s.players[A].hand.pearl === 1 && s.players[C].hand.pearl === 0, 'and only who was in it takes a card');
+  check.equal(t.said(A), 'You raid Ben and take 1 pearl.');
+  check.equal(t.said(C), 'Ann raids Ben and takes 1 card.'); // which card, is for those who were in the fight
+  s.lastSkirmish = { id: 3, turn: 1, leader: A, victim: B, cap: 1, raiders: [A], guards: [B], cards: ['pearl'], taken: 1 };
+  check.deepEqual(seen(A).loot, [{ pi: A, res: 'pearl' }]);
+  check.deepEqual(seen(C).loot, [{ pi: A, res: null }]);
+
+  // ---- two players on the tile: the raider chooses, and is told what each raid could take
+  t.put(C, t.far, 'hut');
+  t.set(A, {}); t.set(B, { fish: 2 }); t.set(C, { stone: 2 });
+  t.raid(A);
+  assert(s.turn.step === 'raid' && s.skirmish === null, 'with two players on the tile the raider chooses');
+  check.deepEqual(E.viewFor(s, A).raidCaps, { [B]: 2, [C]: 1 });
+  E.applyAction(s, A, { type: 'raid', target: C }, t.rng);
+  assert(s.turn.step === 'skirmish' && s.skirmish.victim === C && s.skirmish.cap === 1 && s.turn.raidTargets.length === 0, 'choosing starts the raid');
+  check.deepEqual([s.skirmish.lead, s.skirmish.guard], [A, C]);
+  assert(open(B).role === 'raid' && open(C).role === 'guard', 'the player who was not chosen raids too');
+  checkInvariants(s);
+  E.settleSkirmish(s, [{ pi: B, res: 'stone' }]);
+  assert(s.players[B].hand.stone === 1 && s.players[C].hand.stone === 1 && s.players[B].hand.fish === 2 && E.handSize(s.players[A].hand) === 0, 'only the chosen player is raided');
+
+  // ---- a team game: the two teams fight, and a card belongs to the teammate who carried it
+  t = raidTable(['Ann', 'Ben', 'Cy', 'Dee'], { mode: '2v2', raids: 'live' }, [0, 1, 1, 0]);
+  s = t.s;
+  const [An, Be, Cy, De] = ['Ann', 'Ben', 'Cy', 'Dee'].map(t.who);
+  const sorted = (list) => list.slice().sort((a, b) => a - b);
+  t.set(An, {}); t.set(De, {}); t.set(Be, { timber: 1, fish: 1 }); t.set(Cy, { pearl: 4 });
+  t.raid(An);
+  check.equal(s.skirmish.sides.length, 2);
+  check.deepEqual(s.skirmish.sides[s.skirmish.lead], sorted([An, De]));
+  check.deepEqual(s.skirmish.sides[s.skirmish.guard], sorted([Be, Cy]));
+  check.deepEqual(sorted(E.actors(s)), [0, 1, 2, 3]);
+  check.equal(s.log.slice(-1)[0].text, "Ann raids Ben's stores. The whole table lands on the island.");
+  assert(E.viewFor(s, De).skirmish.role === 'raid' && E.viewFor(s, Cy).skirmish.role === 'guard' && E.viewFor(s, De).skirmish.you === s.skirmish.lead, 'teammates are on the same side');
+  check.deepEqual(E.skirmishSetup(s).hand, { timber: 1, stone: 0, reed: 0, fish: 1, pearl: 0 }); // only the raided player's cards are at stake
+  checkInvariants(s);
+  E.settleSkirmish(s, [{ pi: Cy, res: 'fish' }, { pi: An, res: 'pearl' }, { pi: De, res: 'timber' }, { pi: An, res: 'fish' }]);
+  assert(s.players[De].hand.timber === 1 && E.handSize(s.players[De].hand) === 1 && E.handSize(s.players[An].hand) === 0, 'the card goes to the teammate who carried it');
+  assert(s.players[Be].hand.fish === 1 && s.players[Cy].hand.pearl === 4 && E.handSize(s.players[Cy].hand) === 4, 'a defender takes nothing, and not a card of the teammate is touched');
+  check.equal(t.said(An), 'You raid Ben. Dee takes 1 timber.');
+  check.equal(t.said(De), 'Ann raids Ben. You take 1 timber.');
+  check.equal(t.said(Cy), 'Ann raids Ben. Dee takes 1 timber.');
+  check.equal(t.said(-1), 'Ann raids Ben. Dee takes 1 card.');
+  check.deepEqual(E.viewFor(s, Cy).lastSkirmish.loot, [{ pi: De, res: 'timber' }]);
+  check.deepEqual(E.viewFor(s, -1).lastSkirmish.loot, [{ pi: De, res: null }]);
+
+  // ---- three teams: the third one raids for itself
+  t = raidTable(['Ann', 'Ben', 'Cy', 'Dee', 'Eve', 'Fay'], { mode: '2v2v2', raids: 'live' }, [0, 1, 2, 0, 1, 2]);
+  s = t.s;
+  t.set(t.who('Ben'), { reed: 2 }); t.set(t.who('Fay'), {});
+  t.raid(t.who('Ann'));
+  check.equal(s.skirmish.sides.length, 3);
+  check.deepEqual(sorted(s.skirmish.sides.flat()), [0, 1, 2, 3, 4, 5]);
+  check.deepEqual(s.skirmish.sides[s.skirmish.guard], sorted([t.who('Ben'), t.who('Eve')]));
+  assert(E.viewFor(s, t.who('Cy')).skirmish.role === 'raid' && E.viewFor(s, t.who('Fay')).skirmish.role === 'raid' && E.viewFor(s, t.who('Eve')).skirmish.role === 'guard', 'a team that did not move the fog raids too');
+  assert(E.viewFor(s, t.who('Cy')).skirmish.you !== s.skirmish.lead && E.viewFor(s, t.who('Cy')).skirmish.you === E.viewFor(s, t.who('Fay')).skirmish.you, 'as a side of its own');
+  checkInvariants(s);
+  E.settleSkirmish(s, [{ pi: t.who('Eve'), res: 'reed' }, { pi: t.who('Fay'), res: 'reed' }]);
+  assert(s.players[t.who('Fay')].hand.reed === 1 && s.players[t.who('Ben')].hand.reed === 1, 'and keeps what it carries off');
+  check.equal(t.said(t.who('Fay')), 'Ann raids Ben. You take 1 reed.');
+
+  // ---- two players: the raider against the raided player
+  t = raidTable(['Ann', 'Ben'], { style: 'classic', raids: 'live' });
+  s = t.s;
+  t.set(t.who('Ben'), { wool: 2 });
+  t.raid(t.who('Ann'));
+  check.equal(s.log.slice(-1)[0].text, "Ann raids Ben's stores.");
+  check.deepEqual(E.skirmishSetup(s).resources, ['brick', 'lumber', 'ore', 'grain', 'wool']); // the other style has other stores
+  E.settleSkirmish(s, [{ pi: t.who('Ann'), res: 'timber' }, { pi: t.who('Ann'), res: 'wool' }]);
+  assert(s.players[t.who('Ann')].hand.wool === 1 && s.players[t.who('Ann')].hand.timber === undefined, 'a card of the other style is no loot');
+  checkInvariants(s);
+  console.log('Live raid scenario: sides, characters, stakes, loot and what each player is told behave.');
+}
+
+// Scripted check of the fight itself (public/arena.js): the island, walking,
+// taking a card and carrying it home, strikes, cards on the ground, the
+// beaches, the clock, every character, what each screen is shown, and how
+// fights come out when nobody steers.
+function arenaScenario() {
+  const R = ['timber', 'stone', 'reed', 'fish', 'pearl'];
+  const rng = mulberry32(77);
+  const TICK = 1 / 30;
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const sum = (o) => Object.values(o).reduce((a, b) => a + b, 0);
+  // Player 0 moved the fog and raids, player 1 defends. Neither of these
+  // characters changes how walking, striking or taking a card goes.
+  const PLAIN = { 0: 'fogwalker', 1: 'runner', 2: 'runner', 3: 'runner' };
+  const still = (sim) => { for (const f of sim.figures) arena.input(sim, f.pi, { x: f.x, y: f.y }); return sim; };
+  const fresh = (over) => arena.create({ id: 9, sides: [[0], [1]], lead: 0, guard: 1, heroes: PLAIN, cap: 1, hand: { timber: 1, fish: 2 }, resources: R, ready: 0, ...over }, rng);
+  // The same with every player holding their figure still, so that the game does not start steering them.
+  const make = (over) => still(fresh(over));
+  const three = (over) => make({ id: 5, sides: [[0], [1], [2]], hand: { fish: 2 }, ...over });
+  const teams = (over) => make({ id: 6, sides: [[0, 2], [1, 3]], hand: { fish: 2 }, ...over });
+  const duel = (a, b, over) => make({ heroes: { 0: a, 1: b }, hand: { fish: 3 }, ...over });
+  const run = (sim, secs, each) => { for (let n = Math.round(secs / TICK); n > 0 && !sim.over; n--) { arena.step(sim, TICK, rng); if (each) each(); } };
+  const until = (sim, cond) => { for (let n = 0; n < 1500 && !cond(); n++) arena.step(sim, TICK, rng); assert(cond(), 'something never happened in a fight'); };
+  const near = (a, b, eps = 0.02) => Math.abs(a - b) <= eps;
+  const n2 = (v) => Math.round(v * 100) / 100; // as a picture gives a place
+  const place = (f, x, y) => { f.x = f.tx = x; f.y = f.ty = y; };
+  const face = (f, x, y) => { f.dx = x; f.dy = y; };
+  const happened = (sim, ...e) => sim.events.some((x) => e.every((v, k) => x[k] === v));
+  const act = (sim, pi, what) => { arena.input(sim, pi, what); arena.step(sim, TICK, rng); };
+  const give = (sim, f, res) => { f.carry = res; sim.pool[res]--; };
+  const clearOfHuts = (f) => f.w.huts.concat(f.w.walls).every((o) => dist(f, o) >= o.r + arena.BODY - 1e-6);
+  // Open ground below the village: no store, hut or beach near. And a corner where a figure is out of the way.
+  const ground = (sim) => ({ x: sim.w.village.x, y: sim.w.village.y + 4 });
+  const park = (sim, f) => place(f, sim.w.c.x - 2, sim.w.c.y - (sim.w.R - arena.BEACH - 2));
+  // A spot this far from the middle of the island, on the way to a side's beach.
+  const shore = (sim, side, far) => ({ x: sim.w.c.x + Math.cos(sim.w.lands[side].a) * far, y: sim.w.c.y + Math.sin(sim.w.lands[side].a) * far });
+  const flag = (sim, view, i, name) => (arena.frame(sim, view).f[i][2] & arena.FLAG[name]) !== 0;
+
+  // ---- the island
+  for (const [count, sides, lead, guard] of [[2, 2, 0, 1], [3, 3, 2, 0], [4, 2, 1, 0], [6, 6, 3, 5], [6, 3, 0, 2]]) {
+    const w = arena.plan(count, sides, lead, guard);
+    const raiding = w.lands.map((l, s) => (l ? s : -1)).filter((s) => s >= 0);
+    assert(w.lands.length === sides && w.lands[guard] === null && raiding.length === sides - 1, 'every raiding side has a beach and the defenders have none');
+    assert(raiding.every((s) => arena.beachAt(w, w.lands[s].x, w.lands[s].y) === s), 'a landing place is not on its own beach');
+    assert(raiding.every((s) => s === lead || dist(w.lands[s], w.village) > dist(w.lands[lead], w.village) + 1), 'whoever moved the fog does not land nearest the village');
+    assert(arena.beachAt(w, w.village.x, w.village.y) === -1 && w.stores.length === 5 && w.stores.every((s) => arena.beachAt(w, s.x, s.y) === -1 && near(dist(s, w.village), 2.3, 1e-9)), 'the stores are not around the village');
+    assert(w.huts.every((o) => w.stores.every((s) => dist(o, s) > o.r + arena.STORE + arena.BODY) && raiding.every((s) => dist(o, w.lands[s]) > o.r + 2)
+      && dist(o, w.c) + o.r < w.R - arena.BEACH), 'a hut stands in a store, on a beach or on a landing place');
+    const seen = new Set();
+    let last = arena.beachAt(w, w.c.x + w.R - 0.5, w.c.y);
+    for (let d = 1; d <= 720; d++) { // all round the shore
+      const a = (d / 720) * 2 * Math.PI;
+      const s = arena.beachAt(w, w.c.x + Math.cos(a) * (w.R - 0.5), w.c.y + Math.sin(a) * (w.R - 0.5));
+      assert(s < 0 || last < 0 || s === last, 'two beaches touch');
+      if (s >= 0) seen.add(s);
+      last = s;
+    }
+    check.deepEqual([...seen].sort(), raiding);
+    assert(w.size === 2 * (w.R + arena.RIM) && w.c.x === w.size / 2, 'the island is not in the middle of its map');
+  }
+  assert(arena.plan(6, 6, 0, 1).R > arena.plan(2, 2, 0, 1).R && arena.plan(99, 2, 0, 1).R === arena.ISLAND.max, 'the island does not grow with the table');
+  for (const bad of [undefined, null, 7, 'toString', 'constructor', ['reaver'], {}]) assert(!arena.isHero(bad), 'that is no character');
+  assert(arena.HERO_IDS.length === 6 && arena.HERO_IDS.every((h) => arena.isHero(h) && arena.KIT[h].length === 2 && arena.WAIT[h].big > arena.WAIT[h].small
+    && ['passive', 'small', 'big'].every((k) => arena.HEROES[h][k].length === 2)), 'every character has a trait, a small ability and a big one');
+
+  // ---- the start, and the countdown
+  let sim = make({ ready: 1 });
+  let [r, g] = sim.figures;
+  let w = sim.w;
+  assert(r.pi === 0 && r.side === 0 && !r.guard && arena.atHome(r) && g.pi === 1 && g.side === 1 && g.guard && !arena.atHome(g) && near(dist(g, w.village), 0), 'raiders start on their beach, defenders in the village');
+  check.deepEqual(sim.pool, { timber: 1, stone: 0, reed: 0, fish: 2, pearl: 0 });
+  check.deepEqual(arena.planOf(arena.frame(sim, 0)), w); // a screen works out the same island
+  assert(arena.input(sim, 0, { x: w.village.x, y: w.village.y, strike: true, small: true, big: true }) === true && arena.input(sim, 7, { x: 5, y: 5 }) === false, 'only who is in the fight steers');
+  assert(!r.want && !r.want1 && !r.want2, 'nothing done during the countdown is saved up');
+  const y0 = r.y;
+  run(sim, 0.9);
+  assert(sim.t < 0 && r.y === y0 && arena.frame(sim, 0).ph === 0, 'nobody moves during the countdown');
+  run(sim, 0.2);
+  assert(sim.t > 0 && r.y < y0 && arena.frame(sim, 0).ph === 1, 'then the raid is on');
+  sim = make({ ready: 0.01 });
+  arena.step(sim, 0.05, rng);
+  assert(happened(sim, 'go'), 'the screens are told when it starts');
+
+  // ---- walking: at one speed, on the island, around the huts, and not onto somebody else's beach
+  sim = make();
+  [r, g] = sim.figures;
+  w = sim.w;
+  const P = ground(sim);
+  arena.input(sim, 0, { x: -3, y: 99 });
+  run(sim, 6);
+  assert(near(dist(r, w.c), w.R - arena.BODY) && r.x < w.c.x && r.y > w.c.y, 'a figure stays on the island');
+  place(r, P.x, P.y);
+  arena.input(sim, 0, { x: P.x - 6, y: P.y });
+  run(sim, 1);
+  assert(near(P.x - r.x, arena.SPEED, 0.03) && near(r.y, P.y), 'a figure walks at its own speed: ' + (P.x - r.x));
+  const hut = w.huts[4]; // the one above the village
+  place(r, hut.x - 3, hut.y + 0.2);
+  arena.input(sim, 0, { x: hut.x + 3, y: hut.y + 0.2 });
+  run(sim, 6, () => assert(clearOfHuts(r), 'a figure walked into a hut'));
+  assert(near(r.x, hut.x + 3, 0.05) && near(r.y, hut.y + 0.2, 0.05), 'a figure walks around a hut: ' + [r.x, r.y]);
+  arena.input(sim, 0, hut); // sent into the hut itself, it stops at the wall
+  run(sim, 3, () => assert(clearOfHuts(r), 'a figure walked into a hut'));
+  assert(near(dist(r, hut), hut.r + arena.BODY), 'a figure sent into a hut stops at its wall');
+  arena.input(sim, 1, w.lands[0]);
+  run(sim, 5, () => assert(arena.beachAt(w, g.x, g.y) === -1, 'a defender stepped on a beach'));
+  assert(near(dist(g, w.c), w.R - arena.BEACH, 0.01), 'a defender can come up to a beach and no further');
+  for (const bad of [{ x: NaN, y: 3 }, { x: 'a', y: 3 }, { x: Infinity, y: 3 }, {}, null]) {
+    const was = [g.tx, g.ty];
+    arena.input(sim, 1, bad);
+    check.deepEqual([g.tx, g.ty], was);
+  }
+
+  // ---- taking a card and carrying it home
+  sim = make();
+  [r, g] = sim.figures;
+  park(sim, g); // the defender keeps out of it
+  const fish = w.stores[3];
+  arena.input(sim, 0, fish);
+  until(sim, () => r.carry !== null);
+  assert(r.carry === 'fish' && sim.pool.fish === 1 && dist(r, fish) <= arena.STORE && happened(sim, 'grab', 0, 3), 'a raider who stands in a store takes a card from it');
+  sim = make();
+  [r, g] = sim.figures;
+  park(sim, g);
+  place(r, fish.x, fish.y + arena.STORE - 0.05);
+  run(sim, arena.GRAB - 0.1);
+  assert(r.carry === null && r.store === 3 && arena.frame(sim, 0).f[0][5] > 50, 'taking a card takes a moment');
+  run(sim, 0.2);
+  assert(r.carry === 'fish', 'and then it is taken');
+  run(sim, arena.GRAB + 0.3);
+  assert(sim.pool.fish === 1 && sim.pool.timber === 1 && r.carry === 'fish', 'one card at a time');
+  arena.input(sim, 0, shore(sim, 0, w.R - 1));
+  const top = { x: r.x, y: r.y };
+  run(sim, 0.5);
+  assert(near(dist(r, top), arena.LOADED * 0.5, 0.03), 'a raider with a card is slower');
+  until(sim, () => sim.over);
+  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish' }], why: 'full' });
+  assert(happened(sim, 'home', 0) && happened(sim, 'over', 'full') && arena.frame(sim, -1).ph === 2 && arena.frame(sim, -1).got === 1 && r.took === 1 && r.carry === null,
+    'a card that reaches the raider\'s own beach is theirs, and with that the raid on a hut is over');
+  const done = JSON.stringify(sim.figures);
+  assert(arena.input(sim, 0, { x: 1, y: 1 }) === false && arena.step(sim, 1, rng) === sim && JSON.stringify(sim.figures) === done, 'nothing moves once it is over');
+  // an empty store gives up whatever else there is
+  sim = make({ hand: { pearl: 1 } });
+  [r, g] = sim.figures;
+  park(sim, g);
+  place(r, w.stores[0].x, w.stores[0].y);
+  run(sim, arena.GRAB + 0.1);
+  assert(r.carry === 'pearl' && sim.pool.pearl === 0, 'an empty store gives up another card');
+  sim = make({ hand: {} });
+  arena.step(sim, TICK, rng);
+  assert(sim.over && sim.cap === 0 && !sim.loot.length, 'with nothing to take there is nothing to fight over');
+  // a keep: the raid goes on until the second card is home
+  sim = make({ cap: 2, hand: { fish: 3 } });
+  [r, g] = sim.figures;
+  park(sim, g);
+  for (const n of [1, 2]) {
+    assert(!sim.over, 'a raid for two cards ended after one');
+    give(sim, r, 'fish');
+    arena.step(sim, TICK, rng);
+    check.equal(sim.loot.length, n);
+  }
+  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish' }, { pi: 0, res: 'fish' }], why: 'full' });
+  check.equal(make({ cap: 2, hand: { fish: 1 } }).cap, 1); // never more than there is
+
+  // ---- strikes
+  sim = make();
+  [r, g] = sim.figures;
+  place(r, P.x, P.y); place(g, P.x + arena.REACH + 0.2, P.y);
+  act(sim, 1, { strike: true });
+  assert(happened(sim, 'miss', 1) && r.stun === 0 && g.cd > 0, 'a strike out of reach hits nobody, and still has to be waited out');
+  act(sim, 1, { strike: true });
+  assert(!sim.events.length && near(g.cd, arena.COOLDOWN - TICK), 'no second strike so soon');
+  run(sim, arena.COOLDOWN);
+  place(g, P.x + arena.REACH - 0.1, P.y);
+  act(sim, 1, { strike: true });
+  assert(near(r.stun, arena.STUN) && near(r.x, P.x - arena.KNOCK) && happened(sim, 'hit', 1, 0, 0), 'a strike in reach knocks a figure down and back');
+  arena.input(sim, 0, { x: P.x - 3, y: P.y, strike: true, small: true });
+  arena.step(sim, TICK, rng);
+  assert(near(r.x, P.x - arena.KNOCK) && g.stun === 0 && r.cd === 0 && r.a1 === 0, 'a figure that is down does not walk, strike or use an ability');
+  run(sim, arena.STUN + 0.1);
+  assert(r.stun === 0 && r.shield > 0 && r.x < P.x - arena.KNOCK - 0.1, 'it gets up again and walks on');
+  place(g, r.x + 0.5, r.y);
+  act(sim, 1, { strike: true });
+  assert(r.stun === 0 && happened(sim, 'miss', 1), 'and cannot be hit again at once');
+  run(sim, arena.COOLDOWN);
+  place(g, r.x + 0.5, r.y);
+  act(sim, 1, { strike: true });
+  assert(r.stun > 0, 'but a moment later it can');
+  // a card under one arm shortens the reach
+  sim = make();
+  [r, g] = sim.figures;
+  give(sim, r, 'fish');
+  place(r, P.x, P.y); place(g, P.x + (arena.SHORT + arena.REACH) / 2, P.y);
+  act(sim, 0, { strike: true });
+  assert(g.stun === 0 && happened(sim, 'miss', 0), 'a raider with a card does not reach as far');
+  act(sim, 1, { strike: true });
+  assert(r.stun > 0, 'as a defender does');
+  sim = make();
+  [r, g] = sim.figures;
+  give(sim, r, 'fish');
+  place(r, P.x, P.y); place(g, P.x + arena.SHORT - 0.1, P.y);
+  act(sim, 0, { strike: true });
+  assert(g.stun > 0 && r.carry === 'fish', 'but a raider with a card can strike');
+  // two who strike in the same moment both go down
+  sim = make();
+  [r, g] = sim.figures;
+  place(r, P.x, P.y); place(g, P.x + 0.9, P.y);
+  arena.input(sim, 0, { strike: true });
+  act(sim, 1, { strike: true });
+  assert(r.stun > 0 && g.stun > 0, 'two who strike in the same moment both go down');
+
+  // ---- a card that is dropped lies where it fell
+  sim = make();
+  [r, g] = sim.figures;
+  give(sim, r, 'fish');
+  place(r, P.x, P.y); place(g, P.x + 0.9, P.y);
+  act(sim, 1, { strike: true });
+  assert(r.carry === null && sim.pool.fish === 1 && sim.cards.length === 1 && near(sim.cards[0].x, P.x) && near(sim.cards[0].y, P.y) && sim.cards[0].res === 'fish'
+    && happened(sim, 'hit', 1, 0, 1), 'a raider who is hit drops the card where they stood');
+  check.deepEqual([arena.frame(sim, 0).c, arena.frame(sim, 1).c, arena.frame(sim, -1).c], [[[n2(P.x), n2(P.y), 4]], [[n2(P.x), n2(P.y), 4]], [[n2(P.x), n2(P.y), 9]]]); // which card it is, is not for somebody watching
+  arena.input(sim, 1, { x: P.x + 0.3, y: P.y });
+  run(sim, arena.LOOSE - 2 * TICK);
+  assert(sim.cards.length === 1 && dist(g, sim.cards[0]) < arena.PICK, 'a card that was dropped lies for a moment before anybody can take it');
+  until(sim, () => !sim.cards.length);
+  assert(sim.pool.fish === 2 && happened(sim, 'back', 1) && !g.carry && sim.t < arena.LOOSE + 0.2, 'a defender who reaches it puts it back in its store');
+
+  // ---- everybody against everybody: three sides
+  sim = three();
+  let c;
+  [r, g, c] = sim.figures;
+  w = sim.w;
+  const Q = ground(sim);
+  assert(arena.atHome(r) && arena.atHome(c) && c.pi === 2 && c.side === 2 && !c.guard && g.guard && dist(c, w.village) > dist(r, w.village) + 1, 'every raiding side lands on a beach of its own, the fog mover nearest the village');
+  place(c, Q.x, Q.y);
+  arena.input(sim, 2, w.lands[0]);
+  run(sim, 4, () => assert(arena.beachAt(w, c.x, c.y) !== 0, 'a raider stepped on somebody else\'s beach'));
+  assert(near(dist(c, w.c), w.R - arena.BEACH, 0.01), 'a raider can come up to another side\'s beach and no further');
+  park(sim, g);
+  place(r, Q.x, Q.y); place(c, Q.x + 0.9, Q.y);
+  act(sim, 2, { strike: true });
+  assert(r.stun > 0 && happened(sim, 'hit', 2, 0, 0), 'a raider can knock down a raider of another side');
+  // no more cards are out of the stores at once than the raid may take
+  sim = three();
+  [r, g, c] = sim.figures;
+  give(sim, r, 'fish');
+  place(r, Q.x, Q.y); place(g, Q.x + 0.9, Q.y); place(c, w.stores[3].x, w.stores[3].y);
+  run(sim, arena.GRAB + 0.3);
+  assert(c.carry === null && c.grab === 0 && c.store === 3 && sim.pool.fish === 1, 'while the one card is in somebody\'s hands, no other is taken');
+  act(sim, 1, { strike: true });
+  assert(r.carry === null && sim.cards.length === 1, 'the carrier was not hit');
+  run(sim, arena.STUN - 0.2);
+  assert(c.carry === null && c.grab === 0 && sim.cards.length === 1, 'nor while it lies on the ground');
+  arena.input(sim, 1, { x: Q.x, y: Q.y });
+  until(sim, () => !sim.cards.length);
+  assert(sim.pool.fish === 2 && happened(sim, 'back', 1), 'the defender did not put the card back');
+  until(sim, () => c.carry !== null);
+  assert(c.carry === 'fish' && sim.pool.fish === 1 && happened(sim, 'grab', 2, 3), 'once it is back, a card can be taken again');
+  // a card on the ground belongs to the raider who picks it up, and then to whoever gets it home
+  place(c, Q.x, Q.y); place(r, Q.x - 0.6, Q.y); place(g, Q.x + 0.9, Q.y);
+  r.stun = 0; r.shield = 0; g.cd = 0;
+  const struck = sim.t;
+  act(sim, 1, { strike: true });
+  assert(c.carry === null && c.stun > 0 && r.stun === 0 && r.carry === null && sim.cards.length === 1, 'the card did not fall next to the other raider');
+  until(sim, () => r.carry !== null);
+  assert(r.carry === 'fish' && !sim.cards.length && happened(sim, 'pick', 0) && sim.t - struck >= arena.LOOSE - 1e-9 && sim.t - struck < arena.LOOSE + 0.1, 'another raider who is by the card picks it up');
+  arena.input(sim, 0, shore(sim, 0, w.R - 1));
+  until(sim, () => sim.over);
+  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish' }], why: 'full' }); // it is theirs now
+  sim = three({ cap: 2 });
+  [r, g, c] = sim.figures;
+  park(sim, g);
+  sim.cards.push({ x: Q.x, y: Q.y, res: 'fish', t: 1 });
+  sim.pool.fish--;
+  place(r, Q.x, Q.y); place(c, Q.x + 0.3, Q.y);
+  r.stun = 0.5; c.root = 0.5;
+  run(sim, 0.4);
+  assert(sim.cards.length === 1, 'somebody who is down or in a net picks nothing up');
+  run(sim, 0.2);
+  assert(!sim.cards.length && r.carry === 'fish' && c.carry === null, 'the nearest raider picks a card up');
+  sim.cards.push({ x: r.x, y: r.y, res: 'fish', t: 1 });
+  sim.pool.fish--;
+  place(c, Q.x + 3, Q.y);
+  run(sim, 0.3);
+  assert(sim.cards.length === 1 && r.carry === 'fish', 'nobody carries two cards');
+
+  // ---- teams: two against two
+  sim = teams();
+  let [r1, r2, g1, g2] = sim.figures;
+  w = sim.w;
+  const T = ground(sim);
+  assert(r1.pi === 0 && r2.pi === 2 && g1.pi === 1 && g2.pi === 3 && r2.side === 0 && g2.guard && arena.atHome(r1) && arena.atHome(r2) && dist(r1, r2) > 1 && dist(g1, g2) > 1, 'teammates start side by side');
+  place(r1, T.x, T.y); place(r2, T.x + 0.5, T.y); place(g1, T.x + 1.1, T.y); park(sim, g2);
+  act(sim, 2, { strike: true });
+  assert(r1.stun === 0 && g1.stun > 0 && happened(sim, 'hit', r2.i, g1.i, 0), 'a strike never hits a teammate');
+  give(sim, r2, 'fish');
+  arena.input(sim, 2, shore(sim, 0, w.R - 1));
+  until(sim, () => sim.over);
+  check.deepEqual(arena.outcome(sim).loot, [{ pi: 2, res: 'fish' }]); // the card is the teammate's who carried it home
+
+  // ---- a beach is out of the fight
+  sim = duel('reaver', 'reaver');
+  [r, g] = sim.figures;
+  w = sim.w;
+  const edge = w.R - arena.BEACH;
+  place(r, shore(sim, 0, edge + 0.2).x, shore(sim, 0, edge + 0.2).y); place(g, shore(sim, 0, edge - 0.2).x, shore(sim, 0, edge - 0.2).y);
+  act(sim, 1, { strike: true });
+  assert(arena.atHome(r) && r.stun === 0 && happened(sim, 'miss', 1), 'nobody is hit on their own beach');
+  act(sim, 1, { big: true });
+  assert(r.stun === 0 && happened(sim, 'whirl', 1), 'nor by an ability');
+  run(sim, arena.COOLDOWN);
+  arena.input(sim, 0, { strike: true, small: true, big: true });
+  arena.step(sim, TICK, rng);
+  assert(g.stun === 0 && r.cd === 0 && r.a1 === 0 && r.a2 === 0 && !r.dash && !sim.events.length, 'and nobody strikes or uses an ability from it');
+
+  // ---- the clock
+  sim = make({ time: 2 });
+  [r, g] = sim.figures;
+  park(sim, g);
+  give(sim, r, 'fish');
+  place(r, P.x, P.y);
+  run(sim, 3);
+  assert(sim.over && near(sim.t, 2, TICK) && happened(sim, 'over', 'time'), 'the raid ends when time is up');
+  check.deepEqual(arena.outcome(sim), { loot: [], why: 'time' }); // a card that is not home is not loot
+  check.equal(make().time, arena.TIME);
+  check.equal(make({ ready: undefined }).t, -arena.READY);
+
+  // ---- a figure nobody steers is steered by the game
+  sim = fresh();
+  [r, g] = sim.figures;
+  arena.input(sim, 1, { x: g.x, y: g.y });
+  run(sim, arena.IDLE - 0.2);
+  assert(!r.auto && !g.auto && r.y === y0, 'a figure waits for its player at first');
+  run(sim, 1.5);
+  assert(r.auto && !g.auto && r.y < y0 && flag(sim, 0, 0, 'auto') && !flag(sim, 0, 1, 'auto'), 'then the game steers it');
+  arena.input(sim, 0, { strike: true });
+  const here = [r.x, r.y];
+  assert(!r.auto && r.tx === r.x && r.ty === r.y, 'until its player takes over');
+  run(sim, 0.5);
+  check.deepEqual([r.x, r.y], here); // and then it only goes where it is told
+  arena.away(sim, 1);
+  assert(g.auto, 'the game also steers for a player who has gone');
+  arena.input(sim, 1, { x: g.x, y: g.y });
+  assert(!g.auto, 'until they are back');
+  sim = fresh({ auto: [1] });
+  assert(!sim.figures[0].auto && sim.figures[1].auto, 'and for a bot from the start');
+
+  // ---- the characters
+  // Reaver: soon back up, a charge, and a whirl
+  sim = duel('reaver', 'runner');
+  [r, g] = sim.figures;
+  place(r, P.x, P.y); place(g, P.x + 0.9, P.y);
+  act(sim, 1, { strike: true });
+  assert(near(r.stun, arena.STUN / 2, 1e-9), 'a Reaver is knocked down for half as long');
+  sim = duel('reaver', 'runner');
+  [r, g] = sim.figures;
+  place(r, P.x - 3, P.y); place(g, P.x, P.y + 0.8); face(r, 1, 0);
+  act(sim, 0, { small: true });
+  assert(happened(sim, 'charge', 0) && r.dash && near(r.a1, arena.WAIT.reaver.small), 'a charge did not start');
+  act(sim, 0, { small: true });
+  assert(!happened(sim, 'charge', 0) && near(r.a1, arena.WAIT.reaver.small - TICK, 1e-6), 'an ability has to be waited for before it is used again');
+  until(sim, () => g.stun > 0 || !r.dash);
+  assert(g.stun > 0 && !r.dash && happened(sim, 'hit', 0, 1, 0) && near(dist(g, { x: P.x, y: P.y + 0.8 }), arena.CHARGE.knock, 0.01) && g.x > P.x + 1, 'a charge goes for the opponent ahead and throws them down');
+  const after = [r.x, r.y];
+  run(sim, 0.3);
+  check.deepEqual([r.x, r.y], after); // and the Reaver stays where the charge ended
+  sim = duel('reaver', 'runner');
+  [r, g] = sim.figures;
+  place(r, P.x - 2, P.y); place(g, P.x - 5, P.y); face(r, 1, 0);
+  act(sim, 0, { small: true });
+  run(sim, arena.CHARGE.time + 0.2);
+  assert(!r.dash && g.stun === 0 && near(r.x, P.x - 2 + arena.CHARGE.dist, 0.05) && near(r.y, P.y), 'with nobody ahead a charge goes straight on: ' + [r.x - P.x, r.y - P.y]);
+  sim = duel('reaver', 'runner');
+  [r, g] = sim.figures;
+  park(sim, g);
+  place(r, P.x - 2, P.y); face(r, 1, 0);
+  arena.input(sim, 0, { x: P.x + 5, y: P.y, small: true });
+  run(sim, arena.CHARGE.time + 0.5);
+  assert(r.x > P.x - 2 + arena.CHARGE.dist + 1, 'a Reaver who was on the way somewhere walks on after a charge');
+  sim = make({ sides: [[0, 2], [1, 3]], heroes: { 0: 'reaver', 1: 'runner', 2: 'runner', 3: 'warden' }, hand: { fish: 2 } });
+  [r1, r2, g1, g2] = sim.figures;
+  place(r1, T.x, T.y); place(r2, T.x + 1, T.y); place(g1, T.x - arena.WHIRL.range + 0.1, T.y); place(g2, T.x, T.y + arena.WHIRL.range + 0.3);
+  act(sim, 0, { big: true });
+  assert(happened(sim, 'whirl', 0) && g1.stun > 0 && near(g1.x, T.x - arena.WHIRL.range + 0.1 - arena.WHIRL.knock) && r2.stun === 0 && g2.stun === 0 && near(r1.a2, arena.WAIT.reaver.big),
+    'a whirl knocks down the opponents around the Reaver, and nobody else');
+
+  // Runner: light feet, a sprint, and slipping away
+  sim = duel('runner', 'netcaster');
+  [r, g] = sim.figures;
+  check.equal(arena.pace(r), arena.SPEED);
+  r.carry = 'fish';
+  assert(arena.pace(r) === arena.LIGHT && arena.LIGHT > arena.LOADED && arena.LIGHT < arena.SPEED && arena.pace({ ...r, hero: 'reaver' }) === arena.LOADED, 'a card hardly slows a Runner down');
+  r.carry = null;
+  place(r, P.x, P.y); park(sim, g);
+  arena.input(sim, 0, { x: P.x - 9, y: P.y, small: true });
+  run(sim, 1);
+  assert(happened(sim, 'sprint', 0) === false && near(P.x - r.x, arena.SPEED * arena.SPRINT.speed, 0.05), 'a sprint is not faster: ' + (P.x - r.x));
+  run(sim, arena.SPRINT.time - 1 + 0.1);
+  assert(r.haste === 0 && arena.pace(r) === arena.SPEED, 'and it does not pass');
+  sim = duel('runner', 'netcaster');
+  [r, g] = sim.figures;
+  place(r, P.x, P.y); place(g, P.x + 1, P.y);
+  r.root = 1; r.slow = 1;
+  act(sim, 0, { big: true });
+  assert(happened(sim, 'slip', 0) && r.root === 0 && r.slow === 0 && flag(sim, 1, 0, 'slip'), 'slipping away shakes off a net');
+  arena.input(sim, 1, { strike: true, small: true, big: true });
+  arena.step(sim, TICK, rng);
+  assert(r.stun === 0 && r.root === 0 && r.slow === 0 && happened(sim, 'miss', 1) && g.a1 === 0 && g.a2 === 0, 'and nothing touches a Runner who has slipped away');
+  run(sim, Math.max(arena.SLIP, arena.COOLDOWN) + 0.1);
+  act(sim, 1, { strike: true });
+  assert(r.stun > 0, 'but only for a moment');
+
+  // Netcaster: a long gaff, a net, and the riptide
+  sim = duel('runner', 'netcaster');
+  [r, g] = sim.figures;
+  place(r, P.x, P.y); place(g, P.x + arena.REACH + arena.GAFF - 0.1, P.y);
+  act(sim, 0, { strike: true });
+  assert(g.stun === 0, 'everybody reaches as far as the Netcaster');
+  act(sim, 1, { strike: true });
+  assert(r.stun > 0 && arena.reach(g) === arena.REACH + arena.GAFF, 'the Netcaster reaches farther');
+  sim = three({ heroes: { 0: 'runner', 1: 'netcaster', 2: 'runner' } });
+  [r, g, c] = sim.figures;
+  w = sim.w;
+  park(sim, r); park(sim, c);
+  place(g, Q.x, Q.y);
+  act(sim, 1, { small: true });
+  assert(!sim.events.length && g.a1 === 0, 'a net with nobody to catch is not thrown');
+  give(sim, c, 'fish');
+  place(r, Q.x + 2, Q.y); place(c, Q.x - arena.NET.range + 0.5, Q.y);
+  arena.input(sim, 0, { x: Q.x + 6, y: Q.y });
+  act(sim, 1, { small: true });
+  assert(happened(sim, 'net', 1, 2) && near(c.root, arena.NET.time) && r.root === 0 && near(g.a1, arena.WAIT.netcaster.small), 'a net goes for whoever carries a card');
+  sim = three({ heroes: { 0: 'runner', 1: 'netcaster', 2: 'runner' } });
+  [r, g, c] = sim.figures;
+  park(sim, c);
+  place(g, Q.x, Q.y); place(r, w.stores[3].x, w.stores[3].y);
+  assert(dist(r, g) < arena.NET.range, 'the store is too far for this check');
+  arena.input(sim, 0, { x: r.x - 4, y: r.y });
+  act(sim, 1, { small: true });
+  const held = [r.x, r.y];
+  run(sim, arena.NET.time - 0.1);
+  check.deepEqual([r.x, r.y], held); // whoever is in the net stays where they are
+  assert(r.carry === null && r.grab === 0 && flag(sim, 1, 0, 'root'), 'and takes no card, though they stand in a store');
+  run(sim, 0.5);
+  assert(r.root === 0 && r.x < held[0] - 0.5, 'until the net comes off');
+  sim = three({ heroes: { 0: 'runner', 1: 'netcaster', 2: 'runner' } });
+  [r, g, c] = sim.figures;
+  place(g, Q.x, Q.y); place(r, Q.x + arena.RIP.range + 0.5, Q.y); place(c, Q.x + arena.RIP.range + 0.5, Q.y + 1);
+  act(sim, 1, { big: true });
+  assert(!sim.events.length && g.a2 === 0, 'a riptide with nobody in it is not spent');
+  place(r, Q.x + 4.5, Q.y); place(c, Q.x - 1.5, Q.y);
+  act(sim, 1, { big: true });
+  assert(happened(sim, 'rip', 1) && near(r.x, Q.x + 4.5 - arena.RIP.pull, 0.07) && near(c.x, Q.x - 1, 0.07) && near(r.slow, arena.RIP.slow) && c.slow > 0 && r.stun === 0
+    && arena.pace(r) === arena.SPEED * arena.SLOW && near(g.a2, arena.WAIT.netcaster.big), 'the riptide drags every opponent nearby to the Netcaster, and slows them');
+
+  // Warden: a shield, a shove, and a barricade
+  sim = duel('warden', 'runner');
+  [r, g] = sim.figures;
+  w = sim.w;
+  give(sim, r, 'fish');
+  place(r, P.x, P.y); place(g, P.x + 0.9, P.y);
+  assert(flag(sim, 1, 0, 'block'), 'a Warden\'s shield is not shown');
+  act(sim, 1, { strike: true });
+  assert(r.stun === 0 && r.carry === 'fish' && r.x === P.x && happened(sim, 'block', 1, 0) && near(r.block, arena.BLOCK) && !flag(sim, 1, 0, 'block'), 'a Warden\'s shield stops a hit');
+  run(sim, arena.COOLDOWN);
+  act(sim, 1, { strike: true });
+  assert(r.stun > 0 && r.carry === null, 'but not the next one');
+  run(sim, arena.BLOCK);
+  assert(r.block === 0 && flag(sim, 1, 0, 'block'), 'until it is back');
+  sim = duel('runner', 'warden');
+  [r, g] = sim.figures;
+  place(g, w.stores[3].x + 0.5, w.stores[3].y); place(r, w.stores[3].x, w.stores[3].y);
+  run(sim, 0.5);
+  assert(r.grab > 0.4, 'the raider is not at the store');
+  const before = { x: r.x, y: r.y };
+  act(sim, 1, { small: true });
+  assert(happened(sim, 'shove', 1) && near(dist(r, before), arena.SHOVE.push, 0.12) && r.x < before.x && r.stun === 0 && r.grab === 0 && near(g.a1, arena.WAIT.warden.small), 'a shove throws an opponent back, out of the store');
+  place(r, g.x + arena.SHOVE.range + 0.3, g.y);
+  g.a1 = 0;
+  act(sim, 1, { small: true });
+  assert(!sim.events.length && g.a1 === 0, 'a shove with nobody near is not spent');
+  sim = duel('runner', 'warden');
+  [r, g] = sim.figures;
+  place(g, P.x, P.y); face(g, 0, -1);
+  place(r, P.x + 0.3, P.y + 0.2);
+  act(sim, 1, { big: true });
+  assert(happened(sim, 'wall', 1) && sim.w.walls.length === 1 && near(g.y, P.y - arena.WALL.r - arena.BODY) && g.x === P.x && g.ty === g.y
+    && near(dist(r, { x: P.x, y: P.y }), arena.WALL.r + arena.BODY), 'a barricade rises where the Warden stood, and everybody is outside it');
+  check.deepEqual(arena.frame(sim, 0).w, [[n2(P.x), n2(P.y)]]);
+  place(r, P.x - 3, P.y);
+  arena.input(sim, 0, { x: P.x + 3, y: P.y });
+  run(sim, 3, () => assert(dist(r, { x: P.x, y: P.y }) >= arena.WALL.r + arena.BODY - 1e-6, 'a figure walked through a barricade'));
+  assert(near(r.x, P.x + 3, 0.05), 'a figure walks around a barricade');
+  run(sim, arena.WALL.time - 3 + 0.1);
+  assert(!sim.w.walls.length && !arena.frame(sim, 0).w.length, 'a barricade does not stand for ever');
+  arena.input(sim, 0, { x: P.x, y: P.y });
+  run(sim, 2);
+  assert(near(r.x, P.x, 0.05), 'and then the way is free');
+
+  // Fogwalker: the veil, a step through the fog, and a fog bank
+  sim = three({ heroes: { 0: 'fogwalker', 1: 'runner', 2: 'runner' }, cap: 2 });
+  [r, g, c] = sim.figures;
+  w = sim.w;
+  place(r, Q.x, Q.y); place(g, Q.x + arena.VEIL + 0.5, Q.y); place(c, Q.x - arena.VEIL + 0.5, Q.y);
+  arena.step(sim, TICK, rng);
+  assert(arena.sees(sim, 0, r) && !arena.sees(sim, 1, r) && arena.sees(sim, 2, r) && arena.sees(sim, -1, r) && arena.sees(sim, 0, g) && arena.sees(sim, 2, g), 'a Fogwalker is seen from close by alone');
+  assert(arena.frame(sim, 1).f[0] === 0 && Array.isArray(arena.frame(sim, 2).f[0]) && Array.isArray(arena.frame(sim, 0).f[0]) && Array.isArray(arena.frame(sim, -1).f[0]) && arena.frame(sim, 1).f.length === 3,
+    'a Fogwalker who is not seen is left out of the picture');
+  place(c, Q.x - arena.VEIL - 0.5, Q.y);
+  assert(!arena.sees(sim, 2, r) && !arena.sees(sim, -1, r) && arena.frame(sim, -1).f[0] === 0, 'somebody watching sees a Fogwalker when an opponent does');
+  face(r, 0, -1);
+  act(sim, 0, { small: true });
+  assert(near(r.y, Q.y - arena.STEP) && r.x === Q.x && r.ty === r.y && near(r.a1, arena.WAIT.fogwalker.small)
+    && sim.events.some((e) => e[0] === 'step' && e[1] === 0 && near(e[2], Q.x) && near(e[3], Q.y)), 'a step through the fog carries a Fogwalker ahead, to stay');
+  assert(arena.frame(sim, 0).ev.some((e) => e[0] === 'step') && !arena.frame(sim, 1).ev.length && !arena.frame(sim, 2).ev.length && !arena.frame(sim, -1).ev.length, 'what a hidden Fogwalker does is told to nobody else');
+  r.stun = 0.3;
+  assert(arena.sees(sim, 1, r), 'a Fogwalker who is down is seen');
+  r.stun = 0;
+  r.carry = 'fish';
+  assert(arena.sees(sim, 1, r) && arena.frame(sim, 1).f[0][3] === 4, 'and so is one who carries a card');
+  r.carry = null;
+  r.grab = 0.2;
+  assert(arena.sees(sim, 2, r), 'or takes one');
+  r.grab = 0;
+  sim = three({ heroes: { 0: 'fogwalker', 1: 'runner', 2: 'runner' } });
+  [r, g, c] = sim.figures;
+  park(sim, c);
+  const hut2 = sim.w.huts[0];
+  place(r, hut2.x - 1.8, hut2.y); face(r, 1, 0);
+  act(sim, 0, { small: true });
+  assert(r.x > hut2.x && clearOfHuts(r), 'a step through the fog goes through a hut, and never ends in one');
+  sim = three({ heroes: { 0: 'fogwalker', 1: 'runner', 2: 'fogwalker' } });
+  [r, g, c] = sim.figures;
+  place(r, Q.x, Q.y); place(g, Q.x + arena.BANK.r - 0.3, Q.y); place(c, Q.x - arena.BANK.r - 0.5, Q.y);
+  act(sim, 0, { big: true });
+  assert(happened(sim, 'bank', 0) && sim.clouds.length === 1 && g.slow > 0 && g.blind > 0 && c.slow === 0 && r.slow === 0 && r.blind === 0 && arena.pace(g) === arena.SPEED * arena.SLOW, 'a fog bank slows the opponents in it, and nobody else');
+  check.deepEqual(arena.frame(sim, 1).k, [[n2(Q.x), n2(Q.y), 0]]);
+  place(r, g.x - 0.8, g.y);
+  act(sim, 1, { strike: true });
+  assert(r.stun === 0 && g.cd === 0 && flag(sim, 0, 1, 'blind') && flag(sim, 0, 1, 'slow'), 'and nobody in it strikes');
+  arena.input(sim, 1, { x: Q.x + arena.BANK.r + 3, y: Q.y });
+  run(sim, arena.BANK.time + 0.5);
+  assert(!sim.clouds.length && g.slow === 0 && g.blind === 0, 'a fog bank lifts again');
+
+  // Smuggler: quick hands, a snatch, and sand
+  sim = duel('smuggler', 'runner');
+  [r, g] = sim.figures;
+  w = sim.w;
+  park(sim, g);
+  place(r, w.stores[3].x, w.stores[3].y);
+  run(sim, arena.GRAB / 2 + 0.1);
+  assert(r.carry === 'fish', 'a Smuggler empties a store twice as fast');
+  sim = duel('smuggler', 'runner', { cap: 2 });
+  [r, g] = sim.figures;
+  park(sim, g);
+  sim.cards.push({ x: P.x, y: P.y, res: 'fish', t: 1 });
+  sim.pool.fish--;
+  place(r, P.x + arena.PICK * 2 - 0.1, P.y);
+  arena.step(sim, TICK, rng);
+  assert(r.carry === 'fish' && happened(sim, 'pick', 0), 'a Smuggler picks a card up from farther away');
+  sim = three({ heroes: { 0: 'smuggler', 1: 'smuggler', 2: 'runner' }, cap: 2 });
+  [r, g, c] = sim.figures;
+  w = sim.w;
+  park(sim, g);
+  place(r, Q.x, Q.y); place(c, Q.x + arena.SNATCH - 0.2, Q.y);
+  act(sim, 0, { small: true });
+  assert(!sim.events.length && r.a1 === 0, 'a snatch with nothing to take is not spent');
+  give(sim, c, 'fish');
+  act(sim, 0, { small: true });
+  assert(r.carry === 'fish' && c.carry === null && c.stun === 0 && happened(sim, 'snatch', 0, 2) && near(r.a1, arena.WAIT.smuggler.small), 'a Smuggler snatches the card out of an opponent\'s hands');
+  give(sim, c, 'fish');
+  r.a1 = 0;
+  act(sim, 0, { small: true });
+  assert(c.carry === 'fish' && r.a1 === 0, 'but not a second one');
+  place(g, c.x + 0.5, c.y);
+  act(sim, 1, { small: true });
+  assert(c.carry === null && g.carry === null && sim.pool.fish === 1 && happened(sim, 'snatch', 1, 2), 'a defending Smuggler snatches it back into the store');
+  sim = three({ heroes: { 0: 'smuggler', 1: 'reaver', 2: 'reaver' } });
+  [r, g, c] = sim.figures;
+  place(r, Q.x, Q.y); place(g, Q.x + 1, Q.y); place(c, Q.x - arena.SAND.range - 0.5, Q.y);
+  act(sim, 0, { big: true });
+  assert(happened(sim, 'sand', 0) && near(g.blind, arena.SAND.time) && near(g.mute, arena.SAND.time) && c.blind === 0 && flag(sim, 0, 1, 'mute') && flag(sim, 0, 1, 'blind'), 'sand is not thrown at the opponents around the Smuggler');
+  arena.input(sim, 1, { strike: true, small: true, big: true });
+  arena.step(sim, TICK, rng);
+  assert(r.stun === 0 && g.cd === 0 && g.a1 === 0 && g.a2 === 0 && !g.dash && !sim.events.length, 'with sand in their eyes nobody strikes or uses an ability');
+  run(sim, arena.SAND.time);
+  act(sim, 1, { big: true });
+  assert(r.stun > 0 && happened(sim, 'whirl', 1), 'until it is out');
+
+  // ---- what each screen is shown
+  sim = make({ cap: 2 });
+  [r, g] = sim.figures;
+  give(sim, r, 'fish');
+  place(r, P.x, P.y); place(g, P.x + 2, P.y);
+  arena.step(sim, TICK, rng);
+  const fr = arena.frame(sim, 0), fg = arena.frame(sim, 1), fw = arena.frame(sim, -1);
+  assert(fr.f[0][3] === 4 && fg.f[0][3] === 4 && fw.f[0][3] === 9 && fw.f[1][3] === 0, 'which card is carried is for those in the fight to see');
+  check.deepEqual(fg.pool, [1, 0, 0, 1, 0]);
+  assert(!('pool' in JSON.parse(JSON.stringify(fr))) && !('pool' in JSON.parse(JSON.stringify(fw))), 'what is left in the stores is for the defenders alone');
+  check.deepEqual([fr.id, fr.cap, fr.got, fr.ph, fr.lead, fr.guard, fr.n, fr.who, fr.f[0].slice(0, 2)], [9, 2, 0, 1, 0, 1, arena.TIME * 1000, [[0, 0, 4], [1, 1, 1]], [n2(P.x), n2(P.y)]]);
+  assert(fr.t === Math.round(sim.t * 1000) && JSON.stringify(fr).length < 300, 'a picture of the island is small: ' + JSON.stringify(fr).length);
+  const crowd = arena.create({ id: 1, sides: [[0], [1], [2], [3], [4], [5]], lead: 0, guard: 1, cap: 2, hand: { fish: 2 }, resources: R, ready: 0, auto: [0, 1, 2, 3, 4, 5] }, rng);
+  let most = 0;
+  while (!crowd.over) { arena.step(crowd, 1 / 15, rng); most = Math.max(most, JSON.stringify(arena.frame(crowd, 1)).length); }
+  assert(most < 900, 'a picture of six figures is small: ' + most);
+  check.deepEqual(crowd.figures.map((x) => x.hero), arena.HERO_IDS); // without a character of their own, everybody has one by their seat
+
+  // ---- whole fights with nobody steering: nothing breaks, and no side walks over the others
+  const fights = (sides, lead, guard, cap, n) => {
+    let cards = 0, back = 0, byLead = 0, time = 0;
+    for (let i = 0; i < n; i++) {
+      const hand = [{ timber: 2, stone: 2, reed: 2, fish: 2, pearl: 2 }, { fish: 3, pearl: 1 }, { timber: 1 }][i % 3];
+      const total = sum(hand);
+      const heroes = Object.fromEntries(sides.flat().map((pi) => [pi, arena.HERO_IDS[(pi * 5 + i) % 6]]));
+      const f = arena.create({ id: i, sides, lead, guard, heroes, auto: sides.flat(), cap, hand, resources: R, ready: 0 }, rng);
+      while (!f.over) {
+        arena.step(f, 1 / 15, rng);
+        const carried = f.figures.filter((x) => x.carry).length;
+        assert(sum(f.pool) + carried + f.cards.length + f.loot.length === total, 'a card appeared or vanished in a fight');
+        assert(Object.values(f.pool).every((v) => v >= 0) && carried + f.cards.length + f.loot.length <= f.cap, 'a fight took more than it may');
+        for (const x of f.figures) {
+          assert(Number.isFinite(x.x) && Number.isFinite(x.y) && dist(x, f.w.c) <= f.w.R - arena.BODY + 1e-6, 'a figure left the island');
+          assert(f.w.huts.every((o) => dist(x, o) >= o.r + arena.BODY - 1e-6), 'a figure stands in a hut');
+          assert([-1, x.side].includes(arena.beachAt(f.w, x.x, x.y)), 'a figure stands on somebody else\'s beach');
+          assert(!x.guard || !x.carry, 'a defender carries a card');
+        }
+        for (const e of f.events) if (['hit', 'block', 'net', 'snatch'].includes(e[0])) assert(f.figures[e[1]].side !== f.figures[e[2]].side, 'a figure went for its own side');
+        JSON.stringify(arena.frame(f, i % sides.length));
+      }
+      assert(f.t <= f.time + 0.1 && (f.why === 'full') === (f.loot.length === f.cap) && (f.why === 'time') === (f.loot.length < f.cap), 'a fight ended wrongly');
+      const left = { ...hand };
+      for (const l of f.loot) {
+        assert(left[l.res] > 0 && !sides[guard].includes(l.pi) && sides.flat().includes(l.pi), 'loot that was never in the stores, or that a defender carried off');
+        left[l.res]--;
+      }
+      cards += f.loot.length;
+      byLead += f.loot.filter((l) => sides[lead].includes(l.pi)).length;
+      time += f.t;
+      if (!f.loot.length) back++;
+    }
+    return { cards: cards / n, lead: byLead / n, back: back / n, time: time / n };
+  };
+  const solo = fights([[0], [1]], 0, 1, 1, 300), trio = fights([[0], [1], [2]], 2, 0, 1, 300), team = fights([[0, 2], [1, 3]], 1, 0, 1, 300), keep = fights([[0, 2], [1, 3]], 0, 1, 2, 300);
+  const six = fights([[0], [1], [2], [3], [4], [5]], 3, 5, 1, 200), pairs = fights([[0, 3], [1, 4], [2, 5]], 1, 2, 2, 200);
+  assert([solo, trio, team, six].every((x) => x.cards > 0.45 && x.cards < 0.97), 'fights between bots are lopsided: ' + JSON.stringify({ solo, trio, team, six }));
+  assert(keep.cards > team.cards + 0.3 && keep.cards < 1.95 && pairs.cards > 1 && pairs.cards < 1.95, 'a keep is not worth more to raid than a hut: ' + JSON.stringify({ team, keep, pairs }));
+  assert(trio.lead > (trio.cards - trio.lead) * 1.3 && pairs.lead > (pairs.cards - pairs.lead) * 1.1 && six.lead > (six.cards - six.lead) / 4, 'moving the fog is not worth it: ' + JSON.stringify({ trio, pairs, six }));
+  assert([solo, trio, team, keep, six, pairs].every((x) => x.time > 6 && x.time < 27), 'fights between bots are over at once, or never end: ' + JSON.stringify({ solo, trio, team, keep, six, pairs }));
+  // the same dice give the same fight
+  const again = () => JSON.stringify(arena.play({ id: 1, sides: [[0, 2], [1, 3]], lead: 0, guard: 1, cap: 2, hand: { fish: 2, reed: 1 }, resources: R }, mulberry32(5)));
+  check.equal(again(), again());
+  assert(JSON.parse(again()).over, 'a fight with nobody steering ends by itself');
+  console.log('Arena scenario: the island, stores, strikes, loose cards, beaches, the clock and all six characters behave. With nobody steering, a raid takes ' + solo.cards.toFixed(2)
+    + ' cards from a hut one against one, ' + team.cards.toFixed(2) + ' two against two (' + keep.cards.toFixed(2) + ' from a keep) and ' + trio.cards.toFixed(2)
+    + ' with three at the table, ' + trio.lead.toFixed(2) + ' of them to whoever moved the fog; ' + Math.round(team.back * 100) + '% are beaten back.');
+}
+
 check.equal(E.normalizeOptions().style, 'tidewrights');
 check.equal(E.normalizeOptions().mode, 'ffa');
 check.equal(E.normalizeOptions({ style: 'unknown', mode: 'unknown' }).style, 'tidewrights');
@@ -309,6 +1524,14 @@ check.equal(E.normalizeOptions({ mode: 'classic' }).style, 'classic'); // how ta
 check.equal(E.normalizeOptions({ mode: 'classic' }).mode, 'ffa');
 check.equal(E.normalizeOptions(E.normalizeOptions({ mode: 'classic' })).style, 'classic');
 check.equal(E.normalizeOptions({ teamTarget: 99 }).teamTarget, 24);
+check.equal(E.normalizeOptions().raids, 'live'); // raids are fought live unless the host says otherwise
+check.equal(E.normalizeOptions({ raids: 'duel' }).raids, 'duel');
+check.equal(E.normalizeOptions({ raids: 'plain' }).raids, 'plain');
+check.equal(E.normalizeOptions({ raids: 'toString' }).raids, 'live');
+check.equal(E.normalizeOptions({ raidDuels: true }).raids, 'duel'); // how tables said it before live raids
+check.equal(E.normalizeOptions({ raidDuels: false }).raids, 'plain');
+check.equal(E.normalizeOptions(E.normalizeOptions({ raidDuels: false })).raids, 'plain');
+check.equal(E.normalizeOptions({ raids: 'live', raidDuels: false }).raids, 'live');
 checkStyle('classic', ['brick', 'lumber', 'ore', 'grain', 'wool'], {
   walkway: { brick: 1, lumber: 1 }, hut: { brick: 1, lumber: 1, wool: 1, grain: 1 },
   keep: { ore: 3, grain: 2 }, lore: { ore: 1, wool: 1, grain: 1 },
@@ -319,15 +1542,23 @@ checkStyle('tidewrights', ['timber', 'stone', 'reed', 'fish', 'pearl'], {
 });
 tradeScenario();
 teamScenario();
+duelScenario();
+liveScenario();
+arenaScenario();
 
 const games = Number(process.argv[2]) || 300;
 const stats = {};
 let total = 0;
+let duels = 0;
 const started = Date.now();
 for (let g = 0; g < games; g++) {
   const n = 2 + (g % 5);
-  const options = { style: g % 8 < 4 ? 'classic' : 'tidewrights', target: [10, 10, 8, 12][g % 4], mapSize: ['auto', 'small', 'large'][g % 3], fairWinds: g % 7 !== 0 };
+  const options = { style: g % 8 < 4 ? 'classic' : 'tidewrights', target: [10, 10, 8, 12][g % 4], mapSize: ['auto', 'small', 'large'][g % 3], fairWinds: g % 7 !== 0, raids: ['live', 'plain', 'duel'][g % 3] };
+  const lives = liveRaids;
   const res = playGame(1000 + g, n, options);
+  if (options.raids === 'duel') duels += res.state.duelSeq;
+  assert(options.raids !== 'plain' || res.state.duelSeq === 0, 'a plain raid was fought');
+  assert(liveRaids - lives === (options.raids === 'live' ? res.state.duelSeq : 0), 'a raid was fought in the wrong way');
   if (options.target === 10) {
     (stats[n] = stats[n] || []).push(res.turns);
   }
@@ -344,12 +1575,15 @@ const teamStats = {};
 const teamGames = Math.max(8, Math.round(games / 3));
 for (let g = 0; g < teamGames; g++) {
   const mode = g % 2 ? '2v2v2' : '2v2';
-  const options = { style: g % 4 < 2 ? 'classic' : 'tidewrights', mode, teamTarget: [16, 16, 14, 20][g % 4], mapSize: ['auto', 'small', 'large'][g % 3], fairWinds: g % 5 !== 0 };
+  const options = { style: g % 4 < 2 ? 'classic' : 'tidewrights', mode, teamTarget: [16, 16, 14, 20][g % 4], mapSize: ['auto', 'small', 'large'][g % 3], fairWinds: g % 5 !== 0, raids: ['live', 'duel', 'plain', 'live', 'duel'][g % 5] };
   const res = playGame(5000 + g, mode === '2v2' ? 4 : 6, options);
+  if (options.raids === 'duel') duels += res.state.duelSeq;
   if (options.teamTarget === 16) (teamStats[mode] = teamStats[mode] || []).push(res.turns / res.state.players.length);
   total++;
 }
 console.log(teamGames + ' team games played without a rule violation.');
+assert(duels > 0 && liveRaids > 0, 'no raid was ever fought');
+console.log('  ' + liveRaids + ' raids were fought live along the way and ' + duels + ' as duels.');
 for (const mode of Object.keys(teamStats)) {
   const a = teamStats[mode].sort((x, y) => x - y);
   console.log('  ' + mode + ', first team to 16: ' + Math.round(a.reduce((x, y) => x + y, 0) / a.length) + ' rounds on average (' + Math.round(a[0]) + '-' + Math.round(a[a.length - 1]) + ')');
