@@ -1019,7 +1019,7 @@ const TideRaidView = (() => {
       }
 
       // who I am, between the thumbs
-      if (o.hero && !s.over && SW > 260) {
+      if (o.hero && !s.over && SW > 260 && (counting || s.total - s.left < 6000)) { // (at the start: after that it is in the way)
         const label = o.hero.name + ' \u00B7 ' + o.hero.passive;
         const tw = widthOf(o.hero.name) + 4 + widthOf(o.hero.passive);
         const x0 = mid - (tw + 22) / 2, y0 = B - 12;
