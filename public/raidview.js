@@ -554,7 +554,7 @@ const TideRaidView = (() => {
       camY = s.cam.y * U;
       camPX = Math.round(camX * k);
       camPY = Math.round(camY * k);
-      shake = Math.max(0, shake - dt * 22);
+      shake = calm ? 0 : Math.max(0, shake - dt * 22); // (no shaking with animations switched off)
       shx = shake > 0.1 ? Math.round(rnd(-1, 1) * shake * k * 0.5) : 0;
       shy = shake > 0.1 ? Math.round(rnd(-1, 1) * shake * k * 0.5) : 0;
       ctx.imageSmoothingEnabled = false;

@@ -88,15 +88,23 @@ steering a character on their own screen.
 - The raid ends when the cards it may take are home, or when time is up. A
   card that is not home by then stays with its owner.
 
-On a phone the left thumb walks and the right thumb fights: a stick appears
-wherever the left thumb is put down, and three round buttons on the right
-strike and use your two abilities. A button that is not ready fills up like a
-clock, with the seconds left in the middle. On a computer: the arrow keys or
-WASD to walk (or click where to go), Space to strike, Q and E for the
-abilities. The view follows your own figure, a small map shows the whole
-island, and an arrow at the edge of the screen points to where you want to
-be. A figure whose player does not touch it is steered by the game, as the
+On a phone the left thumb walks and the right thumb fights: a stick at the
+bottom left, which moves under the thumb wherever it is put down, and three
+round buttons on the right that strike and use your two abilities. A button
+that is not ready fills up like a clock, with the seconds left in the middle,
+and blinks when it can be used again. On a computer: the arrow keys or WASD to
+walk (or click where to go), Space to strike, Q and E for the abilities. The
+view follows your own figure, a small map shows the whole island, and an arrow
+at the edge of the screen points to where you want to be when that is off the
+screen. A figure whose player does not touch it is steered by the game, as the
 bots' figures are.
+
+A raid is drawn as pixel art, in the style of Kenney's
+[Tiny Dungeon](https://kenney.nl/assets/tiny-dungeon): the characters, their
+weapons and the chests are tiles of that pack, and the island, the cards, the
+icons, the effects and the writing are drawn to match. Everything is shown in
+whole screen pixels, so it stays crisp on any screen. With animations switched
+off in the Menu the screen does not shake and fewer sparks fly.
 
 Everybody fights as one of six **characters**, picked in the lobby (the host
 picks for the bots) and kept for the whole game. Each has a trait that is
@@ -246,6 +254,9 @@ only. The server limits how many tables and requests one visitor can make.
   building or player card explains it.
 - Someone taking too long? Tap their player card (or the Nudge button that shows
   up after 20 seconds) to buzz their phone.
+- On a phone the game is played sideways. A phone that is held upright is
+  asked to turn; added to the home screen, the game opens full screen and
+  stays sideways.
 - Animations are on by default and can be switched off in the Menu.
 - If the game feels slow on a device, add `&perf=1` to the table's address. A small
   meter shows the frames drawn per second, with two buttons to switch the glass
@@ -266,6 +277,12 @@ only. The server limits how many tables and requests one visitor can make.
   and the teams, shared by the game and the browser
 - `public/arena.js` - the whole fight of a live raid (the island, the six
   characters, the figures the game steers), shared by the server and the browser
+- `public/pixels.js` - the pixel art of a live raid that is our own (cards,
+  icons, huts, boats, effects, a small font, and the painter of the island)
+- `public/raidview.js` - draws a live raid on one canvas: the island, the
+  figures and their animations, the effects, and the clock, loot and small map
+- `public/tiny-dungeon.png` - the sprite sheet of Kenney's Tiny Dungeon (CC0,
+  see `public/tiny-dungeon-license.txt`)
 - `public/` - the page players see (`index.html`, `style.css`, `client.js`,
   `qr.js` for the invite QR code, and `dice3d.js` for the 3D dice)
 - `public/vendor/` - three.js and cannon-es (both MIT), copied in as files so
@@ -273,9 +290,17 @@ only. The server limits how many tables and requests one visitor can make.
 - `render.yaml`, `Dockerfile` - hosting
 - `test/simulate.js` - plays hundreds of bot games to check the rules, and
   thousands of raids
+- `test/pixels.js` - checks that every picture of a live raid builds, and that
+  every character has a body, a weapon and an icon for each ability
 - `test/dice.js` - throws the 3D dice hundreds of times and checks they land on
   the numbers asked for
 - `test/server.js` - starts the server and checks codes, rejoining, recovery,
   the raid clock and live raids
 
 Run all the tests with `npm test`.
+
+## Credits
+
+The characters, weapons and chests of a live raid are from
+[Tiny Dungeon](https://kenney.nl/assets/tiny-dungeon) by Kenney
+(www.kenney.nl), released under Creative Commons Zero (CC0).
