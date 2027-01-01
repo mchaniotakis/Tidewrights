@@ -750,24 +750,39 @@ html.noblur * { backdrop-filter: none !important; -webkit-backdrop-filter: none 
 /* ---------------------------------------------------------- live raids: the island, the figures and the three buttons */
 /* --u is one pace of the island in pixels (set by the page to fit the screen) */
 #arena {
-  position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; --u: 30px;
-  padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l);
+  position: fixed; inset: 0; z-index: 60; overflow: hidden; --u: 30px;
+  --pl: calc(12px + var(--safe-l)); --pr: calc(12px + var(--safe-r)); --pt: calc(8px + var(--safe-t)); --pb: calc(12px + var(--safe-b));
   background: #0a2230; touch-action: none; animation: fade .18s ease-out;
 }
-.ar-head { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 12px 8px; background: var(--panel); border-bottom: 1px solid var(--line); }
-.ar-title { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 1.05rem; }
-.ar-title > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ar-title > .ic { width: 24px; height: 24px; flex: none; }
-.ar-clock .track i { transition: none; }
-.ar-loot { display: flex; gap: 4px; flex: none; }
-.ar-loot i { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 9px; border: 2px dashed var(--line); opacity: .6; }
-.ar-loot i .ic { width: 17px; height: 17px; }
-.ar-loot i.on { border: 2px solid var(--accent); background: rgba(255,200,87,.2); color: var(--accent); opacity: 1; animation: pop .3s cubic-bezier(.2,1.5,.4,1); }
-/* the window onto the island: the sea shows wherever the island is not */
+/* the island fills the screen: the sea shows wherever the island is not */
 .ar-view {
-  position: relative; flex: 1; min-height: 0; min-width: 0; overflow: hidden; cursor: crosshair;
+  position: absolute; inset: 0; overflow: hidden; cursor: crosshair;
   background: radial-gradient(120% 90% at 50% 40%, #1f6a86, #15506a 70%, #0f3f55);
 }
+/* along the top: whose raid it is, the clock, what has been carried off and the small map */
+.ar-top {
+  position: absolute; z-index: 7; left: var(--pl); right: var(--pr); top: var(--pt); pointer-events: none;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: start; gap: 8px;
+}
+.ar-title {
+  justify-self: start; max-width: 100%; display: flex; align-items: center; gap: 6px; padding: 4px 11px 4px 6px; border-radius: 99px;
+  background: rgba(8,22,29,.8); border: 1px solid rgba(243,234,210,.22); font-weight: 800; font-size: .86rem;
+}
+.ar-title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ar-title > .ic { width: 20px; height: 20px; flex: none; }
+.ar-clock {
+  flex-direction: column; align-items: stretch; gap: 3px; min-width: 96px; padding: 3px 10px 6px; border-radius: 12px;
+  background: rgba(8,22,29,.8); border: 1px solid rgba(243,234,210,.22);
+}
+.ar-clock b { min-width: 0; text-align: center; font-size: 1.4rem; line-height: 1.05; }
+.ar-clock .track { flex: none; height: 6px; }
+.ar-clock .track i { transition: none; }
+.ar-side { justify-self: end; display: flex; align-items: flex-start; gap: 8px; }
+.ar-side .x-btn { pointer-events: auto; }
+.ar-loot { display: flex; gap: 4px; flex: none; padding: 4px; border-radius: 12px; background: rgba(8,22,29,.8); border: 1px solid rgba(243,234,210,.22); }
+.ar-loot i { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; border: 2px dashed var(--line); opacity: .6; }
+.ar-loot i .ic { width: 16px; height: 16px; }
+.ar-loot i.on { border: 2px solid var(--accent); background: rgba(255,200,87,.2); color: var(--accent); opacity: 1; animation: pop .3s cubic-bezier(.2,1.5,.4,1); }
 #arena.watching .ar-view { cursor: default; }
 .ar-world { position: absolute; left: 0; top: 0; width: calc(var(--u) * var(--size)); height: calc(var(--u) * var(--size)); transform-origin: 0 0; will-change: transform; }
 .ar-ground { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
@@ -910,7 +925,7 @@ html.calm .ar-fx.pow, html.calm .ar-fx.plus, html.calm .ar-fx.word { animation: 
 @keyframes ar-spin { to { transform: rotate(360deg); } }
 /* over the island: the small map, what to do, the way to it */
 .ar-map {
-  position: absolute; z-index: 7; right: 8px; top: 8px; width: 92px; height: 92px; pointer-events: none; border-radius: 50%;
+  flex: none; width: 84px; height: 84px; pointer-events: none; border-radius: 50%;
   background: rgba(8,22,29,.7); border: 1.5px solid rgba(243,234,210,.35); box-shadow: 0 3px 10px rgba(0,0,0,.4);
 }
 .ar-map .land { fill: #2f6f53; stroke: #d9c48d; stroke-width: .7; }
@@ -922,10 +937,9 @@ html.calm .ar-fx.pow, html.calm .ar-fx.plus, html.calm .ar-fx.word { animation: 
 .ar-map .card { fill: var(--accent); stroke: #0a1a21; stroke-width: .25; }
 #arena.far .ar-map { opacity: 0; }
 .ar-goal {
-  position: absolute; z-index: 6; left: 50%; top: 8px; transform: translateX(-50%); max-width: calc(100% - 124px); margin-left: -50px; pointer-events: none;
-  padding: 5px 11px; border-radius: 12px; background: rgba(8,22,29,.8); border: 1px solid rgba(243,234,210,.22); font-size: .84rem; font-weight: 700; line-height: 1.25; text-align: center;
+  position: absolute; z-index: 6; left: 50%; top: calc(var(--pt) + 58px); transform: translateX(-50%); width: max-content; max-width: min(430px, calc(100% - 220px)); pointer-events: none;
+  padding: 4px 11px; border-radius: 12px; background: rgba(8,22,29,.8); border: 1px solid rgba(243,234,210,.22); font-size: .84rem; font-weight: 700; line-height: 1.25; text-align: center;
 }
-#arena.watching .ar-goal { margin-left: 0; max-width: calc(100% - 24px); }
 .ar-goal.off { display: none; }
 .ar-point { position: absolute; z-index: 6; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
 .ar-point i {
@@ -953,56 +967,72 @@ html.calm .ar-fx.pow, html.calm .ar-fx.plus, html.calm .ar-fx.word { animation: 
 .ar-took .bundle .ic { width: 30px; height: 30px; }
 @keyframes ar-count { from { transform: translate(-50%, -50%) scale(1.7); opacity: 0; } }
 .ar-how {
-  position: absolute; z-index: 6; left: 6%; right: 6%; bottom: 14px; text-align: center; pointer-events: none; font-size: .86rem; font-weight: 750; line-height: 1.3;
+  position: absolute; z-index: 6; left: 50%; bottom: calc(var(--pb) + 40px); transform: translateX(-50%); width: max-content; max-width: calc(100% - 420px); text-align: center; pointer-events: none; font-size: .86rem; font-weight: 750; line-height: 1.3;
   color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.85), 0 0 10px rgba(0,0,0,.5); transition: opacity .35s;
 }
 .ar-how.off { opacity: 0; }
-/* below the island: who I am, and the three buttons */
-.ar-foot { flex: none; display: flex; flex-direction: column; gap: 7px; padding: 8px 10px 10px; background: var(--panel); border-top: 1px solid var(--line); }
-.ar-me { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: .78rem; color: var(--muted); }
-.ar-me .dot { flex: none; width: 22px; height: 22px; display: grid; place-items: center; }
-.ar-me .dot .ic { width: 15px; height: 15px; }
-.ar-me b { color: var(--text); flex: none; }
-.ar-me span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ar-btns { display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: 8px; }
+/* the left thumb: a stick to walk with. It rests in the corner and jumps to wherever the thumb is put down. */
+.ar-stick {
+  position: absolute; z-index: 7; left: calc(var(--pl) + 22px); bottom: calc(var(--pb) + 16px); width: 124px; height: 124px; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(rgba(8,22,29,.16), rgba(8,22,29,.42)); border: 2px solid rgba(243,234,210,.3); opacity: .6; transition: opacity .15s;
+}
+.ar-stick i {
+  position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff6dd, #d9cba6); border: 2px solid #0a1a21; box-shadow: 0 3px 0 rgba(0,0,0,.35);
+}
+.ar-stick.on { opacity: 1; }
+@media (hover: hover) and (pointer: fine) { .ar-stick { display: none; } }
+/* the right thumb: the strike in the corner, the two abilities in an arc around it */
+.ar-pad { position: absolute; z-index: 7; right: var(--pr); bottom: var(--pb); width: 196px; height: 178px; pointer-events: none; }
 .ar-btn {
-  position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; height: 62px; padding: 0 4px; border-radius: 16px; touch-action: none;
-  background: #e9dfc6; color: #2a1c00; font-weight: 850; font-size: .95rem; line-height: 1.1; text-align: center; box-shadow: 0 4px 0 #8f8566;
+  position: absolute; pointer-events: auto; overflow: hidden; touch-action: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0;
+  width: 68px; height: 68px; border-radius: 50%; padding: 0 4px; background: #e9dfc6; color: #2a1c00; border: 2px solid #0a1a21; box-shadow: 0 4px 0 rgba(0,0,0,.45);
+  font-weight: 850; font-size: .6rem; line-height: 1.05; letter-spacing: .02em; text-align: center; text-transform: uppercase;
 }
-.ar-btn:active { transform: translateY(2px); box-shadow: 0 2px 0 #8f8566; }
+.ar-btn:active { transform: translateY(2px); box-shadow: 0 2px 0 rgba(0,0,0,.45); }
 .ar-btn > * { position: relative; }
-.ar-btn > i { position: absolute; inset: 0; background: rgba(20,14,0,.55); transform-origin: 0 50%; transform: scaleX(0); }
-.ar-btn small { font-size: .62rem; font-weight: 800; opacity: .6; letter-spacing: .06em; }
-.ar-btn.big { background: #ffb36b; box-shadow: 0 4px 0 #a86a2c; }
-.ar-btn.big:active { box-shadow: 0 2px 0 #a86a2c; }
-.ar-btn.strike { flex-direction: row; gap: 8px; background: var(--accent); color: var(--accent-ink); font-size: 1.15rem; letter-spacing: .04em; text-transform: uppercase; box-shadow: 0 4px 0 #a87a14; }
-.ar-btn.strike:active { box-shadow: 0 2px 0 #a87a14; }
-.ar-btn.strike .ic { width: 26px; height: 26px; }
-.ar-btn.strike small { display: none; }
-/* waiting to be ready again: the seconds left are shown in the corner */
-.ar-btn[data-n]:not([data-n=""])::after {
-  content: attr(data-n) " s"; position: absolute; right: 7px; top: 5px; padding: 0 5px; border-radius: 99px; background: rgba(8,22,29,.85); color: #fff; font-size: .72rem; font-weight: 800;
-}
-.ar-btn.wait, .ar-btn.down, .ar-btn.beach, .ar-btn.blind, .ar-btn.off { background: var(--panel2); color: var(--muted); box-shadow: 0 4px 0 #0a1e27; }
-.ar-btn.strike.wait, .ar-btn.strike.down, .ar-btn.strike.beach, .ar-btn.strike.blind { font-size: .95rem; }
-.ar-btn.wait .ic, .ar-btn.down .ic, .ar-btn.beach .ic, .ar-btn.blind .ic { opacity: .4; }
+.ar-btn .ic { width: 24px; height: 24px; margin-bottom: 1px; }
+.ar-btn span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ar-btn small { position: absolute; top: 5px; left: 50%; transform: translateX(-50%); font-size: .55rem; font-weight: 800; opacity: .55; letter-spacing: .06em; text-transform: none; }
+/* waiting to be ready again: the button fills up like a clock, with the seconds left in the middle */
+.ar-btn > i { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(transparent calc(100% - var(--p, 0) * 1%), rgba(10,16,22,.72) 0); }
+.ar-btn > b { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; font-size: 1.5rem; font-weight: 900; text-shadow: 0 2px 0 #0a1a21; letter-spacing: 0; }
+.ar-btn > b:empty { display: none; }
+.ar-btn.strike { right: 0; bottom: 0; width: 92px; height: 92px; background: var(--accent); color: var(--accent-ink); font-size: .74rem; }
+.ar-btn.strike .ic { width: 34px; height: 34px; }
+.ar-btn.small { right: 104px; bottom: 4px; }
+.ar-btn.big { right: 62px; bottom: 100px; background: #ffb36b; }
+.ar-btn.wait, .ar-btn.down, .ar-btn.beach, .ar-btn.blind, .ar-btn.off { background: var(--panel2); color: var(--muted); }
+.ar-btn.wait .ic, .ar-btn.down .ic, .ar-btn.beach .ic, .ar-btn.blind .ic, .ar-btn.off .ic { opacity: .4; }
 .ar-btn.cool { filter: saturate(.55); }
 .ar-btn.hit { animation: ar-hit .25s ease-out; }
 .ar-btn.no { animation: ar-no .22s; }
 @keyframes ar-hit { from { transform: scale(.9); filter: brightness(1.5); } }
 @keyframes ar-no { 25%, 75% { transform: translateX(-5px); } 50% { transform: translateX(5px); } }
-@media (hover: none) { .ar-btn.small small, .ar-btn.big small { display: none; } }
-/* a phone on its side, or any low window: the island in the middle, the buttons beside it */
-@media (orientation: landscape) and (max-height: 560px) {
-  #arena { flex-direction: row; }
-  .ar-head { width: 168px; border-bottom: 0; border-right: 1px solid var(--line); justify-content: center; }
-  .ar-title { flex-wrap: wrap; }
-  .ar-title > span { flex-basis: 60%; white-space: normal; }
-  .ar-foot { width: 150px; border-top: 0; border-left: 1px solid var(--line); justify-content: center; }
+@media (hover: none) { .ar-btn small { display: none; } }
+/* between the two thumbs: which character I am, and what is always true of it */
+.ar-me {
+  position: absolute; z-index: 6; left: 50%; bottom: var(--pb); transform: translateX(-50%); max-width: calc(100% - 440px); pointer-events: none;
+  display: flex; align-items: center; gap: 7px; padding: 3px 11px 3px 4px; border-radius: 99px; background: rgba(8,22,29,.8); border: 1px solid rgba(243,234,210,.22); font-size: .76rem; color: var(--muted);
+}
+.ar-me .dot { flex: none; width: 22px; height: 22px; display: grid; place-items: center; }
+.ar-me .dot .ic { width: 15px; height: 15px; }
+.ar-me b { color: var(--text); flex: none; }
+.ar-me span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a phone held upright: the title goes above the clock, and only the thumbs are at the bottom */
+@media (max-width: 620px) {
+  .ar-top { grid-template-columns: auto minmax(0, 1fr); }
+  .ar-title { grid-column: 1 / -1; }
+  .ar-goal { top: auto; bottom: calc(var(--pb) + 196px); max-width: calc(100% - 24px); }
+  .ar-me, .ar-how { bottom: auto; top: calc(var(--pt) + 132px); max-width: calc(100% - 24px); }
   .ar-me span:last-child { display: none; }
-  .ar-btns { grid-template-columns: 1fr; }
-  .ar-btn { height: 54px; }
-  .ar-btn.strike { order: 3; height: 76px; }
+  .ar-how { top: calc(var(--pt) + 166px); }
+}
+/* a low screen: everything a little smaller */
+@media (max-height: 350px) {
+  .ar-stick { width: 108px; height: 108px; bottom: calc(var(--pb) + 6px); }
+  .ar-pad { transform: scale(.88); transform-origin: 100% 100%; }
+  .ar-map { width: 70px; height: 70px; }
 }
 /* the lobby: choosing a character */
 .tag.hero { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--text); }

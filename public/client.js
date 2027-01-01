@@ -2641,41 +2641,47 @@ function openArena(g, f) {
     beaches('beach'),
     sv('circle', { cx: w.village.x, cy: w.village.y, r: 2.9, class: 'village' }),
     figs.map((x) => x.dot));
+  const keys = window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches; // a computer: say which keys
   const view = h('div', { class: 'ar-view' }, world,
-    me >= 0 && map,
     h('div', { class: 'ar-point', hidden: true }, h('i'), h('b')),
-    h('div', { class: 'ar-goal' }),
-    h('div', { class: 'ar-count' }),
-    // how to steer, shown until the player has done it
-    me >= 0 && h('div', { class: 'ar-how', text: window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches
-      ? 'Click where to go, or hold the arrow keys \u00B7 Space strikes, Q and E are your abilities'
-      : 'Touch the island where you want to go, or keep your finger down to keep walking' }));
-  const head = h('div', { class: 'ar-head' },
-    h('div', { class: 'ar-title' }, ic('fog'), h('span', { text: title }),
+    h('div', { class: 'ar-count' }));
+  // Along the top: whose raid it is, the clock, what has been carried off and the small map.
+  const top = h('div', { class: 'ar-top' },
+    h('div', { class: 'ar-title' }, ic('fog'), h('span', { text: title })),
+    h('div', { class: 'duel-clock ar-clock' }, h('b'), h('div', { class: 'track' }, h('i'))),
+    h('div', { class: 'ar-side' },
       h('div', { class: 'ar-loot', title: 'Cards carried off, of the ' + f.cap + ' this raid can take' }, Array.from({ length: f.cap }, () => h('i', null, ic('cards')))),
-      me < 0 && h('button', { class: 'x-btn', 'aria-label': 'Back to the map', text: '\u00D7', onclick: closeArena })),
-    h('div', { class: 'duel-clock ar-clock' }, h('div', { class: 'track' }, h('i')), h('b')));
-  const button = (cls, icon, label, sub) => h('button', { class: 'ar-btn ' + cls + ' wait' }, h('i'), icon, h('span', { text: label }), h('small', { text: sub || '' }));
+      me >= 0 && map,
+      me < 0 && h('button', { class: 'x-btn', 'aria-label': 'Back to the map', text: '\u00D7', onclick: closeArena })));
+  // How to steer, shown until the player has done it.
+  const how = me >= 0 && h('div', { class: 'ar-how', text: keys
+    ? 'Arrow keys or WASD walk \u00B7 Space strikes \u00B7 Q and E are your abilities'
+    : 'Left thumb walks \u00B7 right thumb strikes' });
+  // The left thumb has a stick to walk with, the right thumb the strike and the two abilities.
+  const button = (cls, icon, label, key) => h('button', { class: 'ar-btn ' + cls + ' wait', 'aria-label': label },
+    h('i'), icon, h('span', { text: label }), h('small', { text: key }), h('b'));
   const btn = me < 0 ? null : {
-    small: button('small', null, kit.small[0], 'Q'),
-    strike: button('strike', ic('strike', null, '#2a1c00'), 'Get ready'),
-    big: button('big', null, kit.big[0], 'E'),
+    small: button('small', heroIcon(hero, '#2a1c00'), kit.small[0], 'Q'),
+    big: button('big', heroIcon(hero, '#2a1c00'), kit.big[0], 'E'),
+    strike: button('strike', ic('strike', null, '#2a1c00'), 'Get ready', 'Space'),
   };
-  const foot = me < 0 ? null : h('div', { class: 'ar-foot' },
-    h('div', { class: 'ar-me' }, h('span', { class: 'dot', style: 'background:' + colorOf(g.players[g.you]) }, heroIcon(hero, inkOn(g.players[g.you]))),
-      h('b', { text: kit.name }), h('span', { text: kit.passive[0] + ': ' + kit.passive[1] })),
-    h('div', { class: 'ar-btns' }, btn.small, btn.strike, btn.big));
+  const stick = me < 0 ? null : h('div', { class: 'ar-stick' }, h('i'));
+  const pad = me < 0 ? null : h('div', { class: 'ar-pad' }, btn.small, btn.big, btn.strike);
+  const who = me < 0 ? null : h('div', { class: 'ar-me' },
+    h('span', { class: 'dot', style: 'background:' + colorOf(g.players[g.you]) }, heroIcon(hero, inkOn(g.players[g.you]))),
+    h('b', { text: kit.name }), h('span', { text: kit.passive[0] + ': ' + kit.passive[1] }));
   box.textContent = '';
   box.className = me < 0 ? 'watching' : guard ? 'guarding' : 'raiding';
-  append(box, [head, view, foot]);
+  append(box, [view, top, h('div', { class: 'ar-goal' }), how, stick, pad, who]);
   box.hidden = false;
   box.oncontextmenu = (e) => e.preventDefault();
   box.onpointerdown = null;
   const mine = me < 0 ? null : f.f[me] || [w.c.x, w.c.y];
   ar = {
     id: f.id, box, view, world, w, figs, me, side, guard, hero, who: f.who, first, players: g.players,
-    stores: [...world.querySelectorAll('.ar-store')], reach: $('.ar-reach', world), count: $('.ar-count', view), how: $('.ar-how', view),
-    goal: $('.ar-goal', view), point: $('.ar-point', view), map, clock: $('.ar-clock', head), loot: $('.ar-loot', head), btn,
+    stores: [...world.querySelectorAll('.ar-store')], reach: $('.ar-reach', world), count: $('.ar-count', view), how,
+    goal: $('.ar-goal', box), point: $('.ar-point', view), map, clock: $('.ar-clock', top), loot: $('.ar-loot', top), btn,
+    stick: { el: stick, id: null, ox: 0, oy: 0, dx: 0, dy: 0, rest: null }, // the thumb stick: which finger holds it, where it was put down, which way it leans
     cards: [], walls: [], clouds: [], dots: [],
     u: 30, fit: 1, z: 1, vw: 0, vh: 0, left: 0, top: 0, cam: { x: w.c.x, y: w.c.y }, cx: w.c.x, cy: w.c.y, frames: [], lags: [], shown: {}, tick: 0,
     fig: me < 0 ? null : { x: mine[0], y: mine[1], tx: mine[0], ty: mine[1], dx: 0, dy: 1, carry: null, side, hero, w, haste: 0, slow: 0, root: 0 },
@@ -2690,19 +2696,29 @@ function openArena(g, f) {
     ar.cam.y = mine[1];
     const to = (e) => { ar.ptrAt = { x: e.clientX, y: e.clientY }; };
     view.addEventListener('pointerdown', (e) => {
-      if (!ar || e.button > 0) return;
+      if (!ar || ar.over || e.button > 0) return;
+      e.preventDefault();
+      try { view.setPointerCapture(e.pointerId); } catch (err) { /* not every browser can */ }
+      if (e.pointerType !== 'mouse') { // a thumb on the left half takes the stick
+        if (ar.stick.id === null && e.clientX < ar.left + ar.vw * 0.55) stickDown(e);
+        return;
+      }
       ar.ptr = e.pointerId;
       ar.ptrSince = performance.now();
-      try { view.setPointerCapture(e.pointerId); } catch (err) { /* not every browser can */ }
       to(e);
       arenaPoint(true);
-      e.preventDefault();
     });
-    view.addEventListener('pointermove', (e) => { if (ar && ar.ptr === e.pointerId) to(e); });
+    view.addEventListener('pointermove', (e) => {
+      if (!ar) return;
+      if (ar.stick.id === e.pointerId) stickLean(e);
+      else if (ar.ptr === e.pointerId) to(e);
+    });
     const up = (e) => {
-      if (!ar || ar.ptr !== e.pointerId) return;
+      if (!ar) return;
+      if (ar.stick.id === e.pointerId) return stickUp();
+      if (ar.ptr !== e.pointerId) return;
       to(e);
-      if (e.type === 'pointerup') arenaPoint(true); // it walks on to where the finger was, and stops there
+      if (e.type === 'pointerup') arenaPoint(true); // it walks on to where the pointer was, and stops there
       ar.ptr = null;
     };
     view.addEventListener('pointerup', up);
@@ -2774,6 +2790,43 @@ function arenaPost(query) {
   const timer = ctl && setTimeout(() => ctl.abort(), 2500);
   return fetch('/arena?c=' + encodeURIComponent(streamId) + '&i=' + ar.id + query, { method: 'POST', cache: 'no-store', signal: ctl ? ctl.signal : undefined })
     .catch(() => null).then((r) => { clearTimeout(timer); return r; });
+}
+// The thumb stick. It is put down wherever the thumb lands on the left half of
+// the screen, and leads the figure for as long as it leans.
+const STICK_REACH = 46; // how far the knob travels, in pixels
+function stickDown(e) {
+  const st = ar.stick;
+  st.id = e.pointerId;
+  st.ox = clamp(e.clientX, ar.left + 66, ar.left + ar.vw - 66);
+  st.oy = clamp(e.clientY, ar.top + 66, ar.top + ar.vh - 66);
+  st.el.classList.add('on');
+  stickLean(e);
+}
+function stickLean(e) {
+  const st = ar.stick;
+  let dx = e.clientX - st.ox, dy = e.clientY - st.oy;
+  const d = Math.hypot(dx, dy);
+  const lean = d > STICK_REACH * 0.24;
+  st.dx = lean ? dx / d : 0;
+  st.dy = lean ? dy / d : 0;
+  if (d > STICK_REACH) { dx *= STICK_REACH / d; dy *= STICK_REACH / d; }
+  if (!st.rest) { const r = st.el.getBoundingClientRect(); st.rest = { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
+  st.el.style.transform = 'translate(' + (st.ox - st.rest.x).toFixed(1) + 'px,' + (st.oy - st.rest.y).toFixed(1) + 'px)';
+  st.el.firstChild.style.transform = 'translate(' + dx.toFixed(1) + 'px,' + dy.toFixed(1) + 'px)';
+}
+function stickUp() {
+  const st = ar.stick;
+  const led = st.dx || st.dy;
+  st.id = null;
+  st.dx = 0;
+  st.dy = 0;
+  st.rest = null;
+  if (st.el) {
+    st.el.classList.remove('on');
+    st.el.style.transform = '';
+    st.el.firstChild.style.transform = '';
+  }
+  if (led && arenaLive()) arenaAim(ar.fig.x, ar.fig.y); // let go: stop here
 }
 // One "go there" is on its way at a time, and no more than a dozen a second:
 // the newest waits its turn, so a slow connection is never flooded.
@@ -2894,10 +2947,11 @@ function arenaMine(now, dt, f) {
   me.slow = sf[2] & F.slow ? 1 : 0;
   me.root = sf[2] & F.root ? 1 : 0;
   me.w.walls = f.w.map((o) => ({ x: o[0], y: o[1], r: A.WALL.r }));
-  if (ar.keys.size && f.ph !== 2) {
-    let dx = 0, dy = 0;
-    for (const k of ar.keys) { dx += AR_KEYS[k][0]; dy += AR_KEYS[k][1]; }
-    if (dx || dy) arenaAim(me.x + dx * 3, me.y + dy * 3);
+  if (f.ph !== 2) { // the keys or the stick lead it on: always a few paces ahead of where it is
+    let dx = ar.stick.dx, dy = ar.stick.dy;
+    if (!dx && !dy) for (const k of ar.keys) { dx += AR_KEYS[k][0]; dy += AR_KEYS[k][1]; }
+    const d = Math.hypot(dx, dy);
+    if (d > 0) arenaAim(me.x + (dx / d) * 3, me.y + (dy / d) * 3);
   }
   // The game is steering it (I have been away, or have not touched it yet).
   if ((sf[2] & F.auto) && now - ar.lastInput > 1000) ar.mine = false;
@@ -2947,7 +3001,7 @@ function arenaGoal(f, sf) {
   const F = A.FLAG;
   const name = (i) => ar.figs[i].name;
   if (f.ph === 0) return ar.guard ? 'They are coming for your stores. Get ready!' : 'Get ready: take a card, and carry it to your beach.';
-  if ((sf[2] & F.auto) && !ar.mine) return 'The game is steering your figure. Touch the island to take over.';
+  if ((sf[2] & F.auto) && !ar.mine) return 'The game is steering your figure. Walk to take over.';
   if (sf[2] & F.down) return 'Knocked down!';
   if (sf[2] & F.root) return 'Caught in a net!';
   const carriers = f.f.map((x, i) => (x && x[3] ? i : -1)).filter((i) => i >= 0);
@@ -3070,9 +3124,9 @@ function arenaDraw() {
   }
   if (f.got !== sh.got) { sh.got = f.got; [...ar.loot.children].forEach((el, i) => el.classList.toggle('on', i < f.got)); }
   const left = clamp(f.n - Math.max(0, clock), 0, f.n);
-  ar.clock.firstChild.firstChild.style.transform = 'scaleX(' + (f.n ? left / f.n : 0).toFixed(3) + ')';
+  ar.clock.lastChild.firstChild.style.transform = 'scaleX(' + (f.n ? left / f.n : 0).toFixed(3) + ')';
   const secs = Math.ceil(left / 1000);
-  if (secs !== sh.secs) { sh.secs = secs; ar.clock.lastChild.textContent = secs; ar.clock.classList.toggle('low', left <= 8000); }
+  if (secs !== sh.secs) { sh.secs = secs; ar.clock.firstChild.textContent = secs; ar.clock.classList.toggle('low', left <= 8000); }
   if (!ar.over) {
     const count = clock < 0 ? String(Math.ceil(-clock / 1000)) : clock < 700 ? 'Go!' : '';
     if (count !== sh.count) {
@@ -3093,10 +3147,10 @@ function arenaDraw() {
   if (state !== sh.state) {
     sh.state = state;
     ar.btn.strike.className = 'ar-btn strike ' + state;
-    ar.btn.strike.children[2].textContent = { wait: f.ph === 2 ? 'Over' : 'Get ready', down: 'Down!', beach: 'Safe', blind: 'Blinded', cool: 'Strike', ready: 'Strike' }[state];
+    $('span', ar.btn.strike).textContent = { wait: f.ph === 2 ? 'Over' : 'Get ready', down: 'Down!', beach: 'Safe', blind: 'Blinded', cool: 'Strike', ready: 'Strike' }[state];
     ar.reach.classList.toggle('ready', state === 'ready');
   }
-  ar.btn.strike.firstChild.style.transform = 'scaleX(' + (state === 'cool' ? clamp((ar.cdEnds - now) / (A.COOLDOWN * 1000), 0, 1) : 0).toFixed(2) + ')';
+  ar.btn.strike.style.setProperty('--p', (state === 'cool' ? clamp((ar.cdEnds - now) / (A.COOLDOWN * 1000), 0, 1) * 100 : 0).toFixed(0));
   [ar.btn.small, ar.btn.big].forEach((el, slot) => {
     const total = A.WAIT[ar.hero][slot ? 'big' : 'small'] * 1000;
     const wait = Math.max(0, ar.wait[slot] - now);
@@ -3106,9 +3160,9 @@ function arenaDraw() {
     if (key !== sh['ab' + slot]) {
       sh['ab' + slot] = key;
       el.className = 'ar-btn ' + (slot ? 'big ' : 'small ') + s + (el.classList.contains('hit') ? ' hit' : '');
-      el.dataset.n = label;
+      el.lastChild.textContent = label;
     }
-    el.firstChild.style.transform = 'scaleX(' + (wait > 0 ? clamp(wait / total, 0, 1) : 0).toFixed(2) + ')';
+    el.style.setProperty('--p', (wait > 0 ? clamp(wait / total, 0, 1) * 100 : 0).toFixed(0));
     // Asked for, and the server did not start it: there was nobody to use it on.
     if (ar.asked[slot] && now - ar.asked[slot] > 450) { ar.asked[slot] = 0; if (!wait) arenaNo(el); }
   });
@@ -3212,6 +3266,7 @@ function arenaOver(f) {
   ar.over = f;
   ar.keys.clear();
   ar.ptr = null;
+  stickUp();
   const mine = ar.me >= 0 && f.f[ar.me] ? f.f.reduce((n, x, i) => n + (x && f.who[i][1] === ar.side ? x[9] : 0), 0) : 0;
   const won = ar.me < 0 ? null : ar.guard ? f.got === 0 : mine > 0;
   if (won === true) tone([523, 659, 784], 0.1);
@@ -3733,8 +3788,12 @@ function init() {
     }
   });
   document.addEventListener('keyup', (e) => { arenaKey(e, false); });
-  window.addEventListener('blur', () => { if (ar && ar.keys.size) { ar.keys.clear(); if (arenaLive()) arenaAim(ar.fig.x, ar.fig.y); } });
-  window.addEventListener('resize', () => { if (ar) arenaFit(); });
+  window.addEventListener('blur', () => {
+    if (!ar) return;
+    if (ar.stick.id !== null) stickUp();
+    if (ar.keys.size) { ar.keys.clear(); if (arenaLive()) arenaAim(ar.fig.x, ar.fig.y); }
+  });
+  window.addEventListener('resize', () => { if (ar) { ar.stick.rest = null; arenaFit(); } });
   $('#home-new').addEventListener('click', createTable);
   $('#home-join').addEventListener('click', joinByCode);
   $('#home-code').addEventListener('keydown', (e) => { if (e.key === 'Enter') joinByCode(); });
