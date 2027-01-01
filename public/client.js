@@ -1157,15 +1157,19 @@ function renderGone() {
 function heroPicker(selected, onPick) {
   return h('div', { class: 'heroes' }, A.HERO_IDS.map((id) => h('button', {
     class: 'hero' + (id === selected ? ' sel' : ''), 'aria-pressed': String(id === selected), onclick: () => onPick(id),
-  }, heroIcon(id), h('span', { text: A.HEROES[id].name }))));
+  }, heroIcon(id, 2), h('span', { text: A.HEROES[id].name }))));
 }
 function heroCard(id) {
-  const x = A.HEROES[id], wait = A.WAIT[id];
-  const row = (tag, what, secs) => h('div', { class: 'ability' }, h('span', { class: 'tag' + (secs ? ' gold' : ''), text: tag }),
-    h('div', null, h('b', { text: what[0] }), secs ? h('small', { text: ' \u00B7 every ' + secs + ' seconds' }) : null, h('div', { class: 'hint', text: what[1] })));
+  const x = A.HEROES[id], wait = A.WAIT[id], kit = A.KIT[id], gear = TidePixels.GEAR[id];
+  // Each line has the picture its button has in a raid: the weapon for what is always so, then the two abilities.
+  const row = (pic, tag, what, secs) => h('div', { class: 'ability' },
+    h('span', { class: 'ability-pic' + (secs ? '' : ' plain') }, pic),
+    h('div', null, h('b', { text: what[0] }), h('small', { text: ' \u00B7 ' + (secs ? tag + ', every ' + secs + ' seconds' : tag) }), h('div', { class: 'hint', text: what[1] })));
   return h('div', { class: 'hero-card' },
-    h('div', { class: 'hero-line' }, heroIcon(id), h('b', { text: x.name }), h('span', { text: x.line })),
-    row('Always', x.passive), row('Small', x.small, wait.small), row('Big', x.big, wait.big));
+    h('div', { class: 'hero-line' }, heroIcon(id, 3), h('div', null, h('b', { text: x.name }), h('span', { text: x.line }))),
+    row(heroIcon(gear.weapon, 2), 'always', x.passive),
+    row(pixIcon(TidePixels.ABILITY_ICON[kit[0]]), 'small', x.small, wait.small),
+    row(pixIcon(TidePixels.ABILITY_ICON[kit[1]]), 'big', x.big, wait.big));
 }
 
 function renderLobby() {
@@ -2577,7 +2581,19 @@ function onArena(f, at) {
   if (f.ev && f.ev.length) setTimeout(() => { if (ar && ar.id === f.id && !ar.over) arenaEvents(f); }, AR_DELAY);
 }
 
-const heroIcon = (id, color) => ic('h-' + id, null, color);
+// A character's picture: its tile of the sprite sheet, enlarged by whole pixels.
+function heroIcon(id, size = 1) {
+  const n = TidePixels.TILES[id] || 0, x = (n % 12) * 16, y = Math.floor(n / 12) * 16;
+  return h('span', {
+    class: 'spr', 'aria-hidden': 'true',
+    style: 'width:' + 16 * size + 'px;height:' + 16 * size + 'px;background-size:' + 192 * size + 'px ' + 176 * size + 'px;background-position:' + -x * size + 'px ' + -y * size + 'px',
+  });
+}
+// One of our own small pictures (an ability's icon, say), enlarged by whole pixels.
+function pixIcon(name, size = 2) {
+  const b = TidePixels.art(name);
+  return h('img', { class: 'px', alt: '', src: TideRaidView.url(name), width: b.w * size, height: b.h * size });
+}
 const inkOn = (p) => (p.color === 'white' || p.color === 'orange' ? '#2a2f38' : '#f6f2e6');
 
 function openArena(g, f) {
@@ -2976,6 +2992,13 @@ function arenaPaint(el, o) {
   const key = JSON.stringify(o) + ar.px;
   if (el.dataset.k === key) return;
   el.dataset.k = key;
+  // An ability that can be used again says so with a blink.
+  if (el.dataset.s === 'cool' && o.state === 'ready' && o.tone !== 'strike') {
+    el.classList.remove('up');
+    void el.offsetWidth;
+    el.classList.add('up');
+  }
+  el.dataset.s = o.state;
   const c = el.firstChild, size = TideRaidView.button(c, o);
   c.style.width = (size.w * ar.px).toFixed(2) + 'px';
   c.style.height = (size.h * ar.px).toFixed(2) + 'px';

@@ -783,6 +783,8 @@ html.noblur * { backdrop-filter: none !important; -webkit-backdrop-filter: none 
 .ar-btn.big { right: 34px; bottom: 116px; }
 .ar-btn.hit canvas { animation: ar-hit .25s steps(3); }
 .ar-btn.no canvas { animation: ar-no .22s steps(4); }
+.ar-btn.up canvas { animation: ar-up .42s steps(5); }
+@keyframes ar-up { 0% { transform: scale(1.18); filter: brightness(2); } 60% { transform: scale(1.06); filter: brightness(1.3); } }
 @keyframes ar-hit { from { transform: scale(.9); filter: brightness(1.6); } }
 @keyframes ar-no { 25%, 75% { transform: translateX(-6px); } 50% { transform: translateX(6px); } }
 #arena.over .ar-stick, #arena.over .ar-pad { opacity: 0; transition: opacity .3s; pointer-events: none; }
@@ -792,22 +794,28 @@ html.noblur * { backdrop-filter: none !important; -webkit-backdrop-filter: none 
   .ar-stick { left: calc(var(--pl) + 4px); bottom: calc(var(--pb) + 8px); }
 }
 /* the lobby: choosing a character */
-.tag.hero { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--text); }
-.tag.hero .ic { width: 13px; height: 13px; }
+.tag.hero { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--text); padding-top: 1px; padding-bottom: 1px; }
 button.tag.hero { border-color: var(--muted); }
+/* Pixel art, shown in whole pixels: a tile of the sprite sheet, or one of our own small pictures. */
+.spr { display: inline-block; flex: none; background: url(tiny-dungeon.png) no-repeat; image-rendering: pixelated; }
+img.px { display: block; flex: none; image-rendering: pixelated; }
 .heroes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .heroes .hero {
-  display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 42px; padding: 6px 4px; border-radius: 10px;
+  display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 46px; padding: 4px 4px 6px; border-radius: 10px;
   background: #0a1e27; border: 1px solid var(--line); color: var(--muted); font-size: .86rem; font-weight: 700;
 }
-.heroes .hero .ic { width: 17px; height: 17px; flex: none; }
+.heroes .hero .spr { margin-top: -4px; }
 .heroes .hero.sel { background: var(--accent); color: var(--accent-ink); border-color: #ffe09a; }
-.hero-card { display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; border-radius: 12px; background: #0a1e27; border: 1px solid var(--line); }
+.hero-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 12px; background: #0a1e27; border: 1px solid var(--line); }
 .hero-card + .hero-card { margin-top: 8px; }
-.hero-line { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: .88rem; }
-.hero-line .ic { width: 18px; height: 18px; color: var(--accent); flex: none; }
-.hero-line b { color: var(--text); }
-.ability { display: flex; align-items: flex-start; gap: 9px; font-size: .9rem; }
-.ability .tag { flex: none; min-width: 58px; text-align: center; margin-top: 1px; }
+.hero-line { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: .88rem; }
+.hero-line .spr { margin: -6px 0 0 -2px; }
+.hero-line b { display: block; color: var(--text); font-size: 1rem; }
+.ability { display: flex; align-items: flex-start; gap: 10px; font-size: .9rem; }
+.ability-pic {
+  flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%;
+  background: #2f6fb0; border: 2px solid #12202b; box-shadow: inset 0 -3px 0 rgba(0, 0, 0, .25), inset 0 2px 0 rgba(255, 255, 255, .22);
+}
+.ability-pic.plain { background: #3a4466; }
 .ability small { color: var(--muted); }
 .ability .hint { color: var(--muted); font-size: .82rem; line-height: 1.3; }

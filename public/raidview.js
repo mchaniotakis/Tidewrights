@@ -129,7 +129,7 @@ const TideRaidView = (() => {
     const stores = w.stores.map(() => ({ shake: -9, open: -9 }));
     const stowed = w.lands.map(() => -9); // when a card last landed in each side's boat
     const gulls = [];                     // they cross the island now and then
-    let gullIn = 1.5 + Math.random() * 3, hurt = 0;
+    let gullIn = 1.5 + Math.random() * 3, hurt = 0, whole = true; // whole: all of the island is on the screen
     let countShown = '', countAt = 0, overAt = 0, cheered = 0, gotShown = 0, gotAt = -9, mapPic = null, mapKey = '', firstT = null;
     const confetti = [];                  // it falls over the screen when I have won
 
@@ -547,7 +547,9 @@ const TideRaidView = (() => {
       calm = !!s.calm;
       const me = o.me >= 0 ? s.figs[o.me] : null;
       const kFar = Math.max(1, Math.floor(Math.min(W / (w.size * U), H / (w.size * U))));
-      k = o.watching ? Math.max(1, kFar) : Math.max(1, Math.round(kFar + (Math.max(K, kFar) - kFar) * clamp(s.cam.z, 0, 1)));
+      // somebody watching sees more of the island than a player does, but not from so far that nothing can be made out
+      k = o.watching ? Math.max(1, kFar, Math.round(K * 0.55)) : Math.max(1, Math.round(kFar + (Math.max(K, kFar) - kFar) * clamp(s.cam.z, 0, 1)));
+      whole = k <= kFar;
       camX = s.cam.x * U;
       camY = s.cam.y * U;
       camPX = Math.round(camX * k);
@@ -935,16 +937,19 @@ const TideRaidView = (() => {
 
       // what has been carried off, of what the raid may take
       if (s.got !== gotShown) { if (s.got > gotShown) gotAt = t; gotShown = s.got; }
-      const showMap = !o.watching && s.cam.z > 0.8;
+      const showMap = o.watching ? !whole : s.cam.z > 0.8;
       const mapSize = 38;
-      let lx = R - (showMap ? mapSize + 4 : 0) - s.cap * 12 - 2;
-      panel(lx - 2, T, s.cap * 12 + 4, 16);
+      let lx = R - (showMap ? mapSize + 4 : 0) - s.cap * 12 - 2, ly = T;
+      // on a narrow screen it would lie on the clock: then it goes under the small map
+      const crowded = showMap && lx - 2 < mid + cw / 2 + 3;
+      if (crowded) { lx = R - s.cap * 12 - 2; ly = T + mapSize + 3; }
+      panel(lx - 2, ly, s.cap * 12 + 4, 16);
       for (let i = 0; i < s.cap; i++) {
         const on = i < s.got, pop = on && i === s.got - 1 && t - gotAt < 0.25 ? 2 : 1;
         const c = on ? pic('cardBack') : pic('cardSlot');
         const ww = c.width * hk * pop, hh = c.height * hk * pop;
         ctx.globalAlpha = on ? 1 : 0.55;
-        ctx.drawImage(c, hx(lx + i * 12 + 5) - Math.round(ww / 2), hx(T + 8) - Math.round(hh / 2), ww, hh);
+        ctx.drawImage(c, hx(lx + i * 12 + 5) - Math.round(ww / 2), hx(ly + 8) - Math.round(hh / 2), ww, hh);
         ctx.globalAlpha = 1;
       }
 
@@ -985,11 +990,14 @@ const TideRaidView = (() => {
 
       // what to do right now
       if (s.goal && !s.over) {
-        const max = Math.min(SW - safe.l - safe.r - 16, 210);
+        // under the clock, and clear of the small map: beside it where the screen is narrow
+        const right = showMap ? R - mapSize - 5 : R - 1, half = Math.min(105, right - mid, mid - L - 1);
+        let gm = mid, max = half * 2 - 8;
+        if (half < 62) { gm = Math.round((L + right) / 2); max = right - L - 10; }
         const lines = wrap(s.goal, max);
         const gw = Math.max(...lines.map((l) => widthOf(l))) + 8, gy = T + 23;
-        panel(mid - gw / 2, gy, gw, lines.length * 7 + 3, 0.78);
-        lines.forEach((l, i) => write(l, mid - widthOf(l) / 2, gy + 2 + i * 7, P.w));
+        panel(gm - gw / 2, gy, gw, lines.length * 7 + 3, 0.78);
+        lines.forEach((l, i) => write(l, gm - widthOf(l) / 2, gy + 2 + i * 7, P.w));
       }
 
       // the countdown
