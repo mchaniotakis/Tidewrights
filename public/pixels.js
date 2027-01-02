@@ -135,6 +135,10 @@ const TidePixels = (() => {
     heartOff: ['.kk...kk.', 'kddk.kddk', 'kdnnkdnnk', 'kdnnnnnnk', '.kdnnnnk.', '..kdnnk..', '...kdk...', '....k....'],
     pip: ['.k.k.', 'kRkrk', 'krrrk', '.krk.', '..k..'],
     pipOff: ['.k.k.', 'kdkdk', 'kdddk', '.kdk.', '..k..'],
+    // what a character has learned from Training cards: a star for each (big by the player's own hearts, small under a name)
+    starBig: ['....k....', '...kYk...', 'kkkkYkkkk', 'kYYYYYYYk', '.kYYYYYk.', '.kYYyYYk.', 'kYYk.kYYk', 'kkk...kkk'],
+    starPip: ['..k..', 'kkYkk', 'kYYYk', '.kYk.', '.k.k.'],
+    hourglass: ['kkkkkkk', 'kWWWWWk', '.kYYYk.', '..kYk..', '...k...', '..kWk..', '.kWYWk.', 'kYYYYYk', 'kkkkkkk'],
     // the stores are shut
     lock: ['..kkk..', '.klllk.', '.kl.lk.', 'kkkkkkk', 'kYYYYYk', 'kYykyYk', 'kyyyyyk', 'kkkkkkk'],
     // a wreck, small, for the list of what the sea brings

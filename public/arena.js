@@ -26,7 +26,8 @@
 // what is near them.
 //
 // Every character has a trait of its own and two abilities, a small one and a
-// big one (see HEROES).
+// big one (see HEROES). During the game a character can be trained, which
+// makes it stronger in every raid that follows (see TRAINING).
 //
 // This file is the whole fight and nothing else: no clock, no network. The
 // server calls step() several times a second with the time that has passed and
@@ -84,6 +85,14 @@ const TideArena = (() => {
   const SNATCH = 2;
   const SAND = { range: 3, time: 2.5 };
 
+  // What training does. Each of the three can be learned once (see "Training" in game/engine.js).
+  const DRILL = 0.75;              // a drilled character waits this share of the time for its abilities
+  // A character that has mastered its trait: the Knight's shield is back after so many seconds, the Wizard is
+  // seen from this near only, the Druid's strike reaches this much farther, the Thief needs this share of the
+  // time at a store and picks up from this many times as far, and the Barbarian lies for this share of the time.
+  // (The Ranger walks as fast with a card as without one.)
+  const MASTER = { block: 3, veil: 2.5, gaff: 0.9, grab: 1 / 3, pick: 2.6, stun: 0.25 };
+
   // Seconds before an ability can be used again: the small one and the big one.
   const WAIT = {
     knight: { small: 5, big: 22 }, wizard: { small: 7, big: 22 }, druid: { small: 6, big: 16 },
@@ -96,41 +105,62 @@ const TideArena = (() => {
     knight: {
       name: 'Knight', line: 'Hard to move, and in the way',
       passive: ['Shield', 'Your shield stops one hit every ' + BLOCK + ' seconds.'],
+      master: 'Your shield stops one hit every ' + MASTER.block + ' seconds.',
       small: ['Bash', 'Throw back every opponent next to you with your shield.'],
       big: ['Wall', 'A stone wall rises where you stand. Nobody can pass it.'],
     },
     wizard: {
       name: 'Wizard', line: 'Never where you expect',
       passive: ['Cloak', 'Opponents see you only from close by, or when you carry a card.'],
+      master: 'Opponents see you only when they are almost next to you, or when you carry a card.',
       small: ['Blink', 'Jump a few paces ahead, through anything.'],
       big: ['Mist', 'A cloud of mist settles where you stand. Opponents in it are slow and cannot strike.'],
     },
     druid: {
       name: 'Druid', line: 'Holds opponents where they stand',
       passive: ['Long staff', 'Your strike reaches farther.'],
+      master: 'Your strike reaches farther still.',
       small: ['Roots', 'An opponent nearby cannot move or take a card for a moment.'],
       big: ['Vines', 'Drag every opponent nearby to you, and slow them.'],
     },
     thief: {
       name: 'Thief', line: 'The quickest hands on the island',
       passive: ['Quick hands', 'You empty a store twice as fast, and pick up loose cards from farther away.'],
+      master: 'You empty a store three times as fast, and pick up loose cards from farther still.',
       small: ['Snatch', 'Take the card out of the hands of an opponent next to you.'],
       big: ['Smoke', 'A smoke bomb: for a moment the opponents around you cannot strike or use abilities.'],
     },
     barbarian: {
       name: 'Barbarian', line: 'Hits hard and is soon back up',
       passive: ['Tough', 'You are knocked down for half as long.'],
+      master: 'You are back on your feet almost at once.',
       small: ['Charge', 'Dash at an opponent ahead of you and knock them down.'],
       big: ['Whirl', 'Swing your axe all around: every opponent next to you is knocked down.'],
     },
     ranger: {
       name: 'Ranger', line: 'The fastest feet on the island',
       passive: ['Light feet', 'A card hardly slows you down.'],
+      master: 'A card does not slow you down at all.',
       small: ['Sprint', 'Run much faster for a moment.'],
       big: ['Dodge', 'For a moment nothing can touch you.'],
     },
   };
   const HERO_IDS = Object.keys(HEROES);
+  // What a character can learn during the game, for every raid after it: [name, what it does].
+  // (What mastery does depends on the character: see `master` above, and trainText.)
+  const TRAINING = {
+    heart: ['Stout heart', 'You have ' + (HEARTS + 1) + ' hearts instead of ' + HEARTS + '.'],
+    drill: ['Drill', 'Your two abilities are ready a quarter sooner.'],
+    trait: ['Mastery', 'Your character\'s own trait grows stronger.'],
+  };
+  const TRAIN_IDS = Object.keys(TRAINING);
+  // What a character has learned, as a list of those names with no stranger and no name twice. (Anything may come in.)
+  const trainList = (list) => TRAIN_IDS.filter((k) => Array.isArray(list) && list.includes(k));
+  // The same as one number, for the screens: 1 for the heart, 2 for the drill, 4 for the trait. And back.
+  const trainMask = (list) => trainList(list).reduce((m, k) => m | (1 << TRAIN_IDS.indexOf(k)), 0);
+  const trainOf = (mask) => TRAIN_IDS.filter((k, i) => (mask >> i) & 1);
+  // What one of the three does for this character, in a line.
+  const trainText = (hero, k) => (k === 'trait' && HEROES[hero] ? HEROES[hero].passive[0] + ': ' + HEROES[hero].master : TRAINING[k] ? TRAINING[k][1] : '');
   // Whether this names a character. (Anything may come in from a screen or an old save.)
   const isHero = (id) => typeof id === 'string' && HERO_IDS.includes(id);
   // The characters had other names once, and a table saved then still means the
@@ -258,10 +288,17 @@ const TideArena = (() => {
     f.ty = p.y;
   }
 
+  // Whether a figure has learned this (see TRAINING).
+  const knows = (f, k) => !!(f.up && f.up[k]);
+  // The hits it takes, how long it waits for an ability, and how long it needs at a store or a wreck.
+  const heartsOf = (f) => HEARTS + (knows(f, 'heart') ? 1 : 0);
+  const waitOf = (f, slot) => WAIT[f.hero][slot ? 'big' : 'small'] * (knows(f, 'drill') ? DRILL : 1);
+  const grabTime = (f) => GRAB * (f.hero === 'thief' ? (knows(f, 'trait') ? MASTER.grab : 0.5) : 1);
+
   // How fast a figure walks right now.
   function pace(f) {
     if (f.root > 0) return 0;
-    let v = !f.carry ? SPEED : f.hero === 'ranger' ? LIGHT : LOADED;
+    let v = !f.carry ? SPEED : f.hero === 'ranger' ? (knows(f, 'trait') ? SPEED : LIGHT) : LOADED;
     if (f.haste > 0) v *= SPRINT.speed;
     if (f.slow > 0) v *= SLOW;
     return v;
@@ -360,6 +397,7 @@ const TideArena = (() => {
     };
     const auto = setup.auto || [];
     const heroes = setup.heroes || {};
+    const trained = setup.trained || {};
     sides.forEach((players, s) => {
       const guard = s === setup.guard;
       const home = (!guard && w.lands[s]) || w.village;
@@ -373,9 +411,10 @@ const TideArena = (() => {
         sim.figures.push({
           i: sim.figures.length, pi, side: s, guard, w,
           hero: heroId(heroes[pi]) || HERO_IDS[pi % HERO_IDS.length],
+          up: Object.fromEntries(trainList(trained[pi]).map((t) => [t, true])), // what it has learned
           x, y, tx: x, ty: y, dx: fx, dy: fy,
           hx: x, hy: y,            // where it landed: it is carried back there when it has no heart left
-          hearts: HEARTS, away: 0, // hits it can still take, and the seconds it is out of the fight for
+          hearts: HEARTS + (trainList(trained[pi]).includes('heart') ? 1 : 0), away: 0, // hits it can still take, and the seconds it is out of the fight for
           stun: 0, shield: 0, cd: 0, a1: 0, a2: 0,
           haste: 0, slip: 0, root: 0, slow: 0, blind: 0, mute: 0, block: 0, dash: null,
           carry: null, sea: false, // the card it carries, and whether that is out of a wreck
@@ -416,7 +455,7 @@ const TideArena = (() => {
     if (f) f.auto = true;
   }
 
-  const reach = (f) => (f.carry ? SHORT : REACH) + (f.hero === 'druid' ? GAFF : 0);
+  const reach = (f) => (f.carry ? SHORT : REACH) + (f.hero === 'druid' ? (knows(f, 'trait') ? MASTER.gaff : GAFF) : 0);
   const canStrike = (f) => f.stun <= 0 && f.cd <= 0 && f.blind <= 0 && !atHome(f);
   const canBeHit = (f) => f.stun <= 0 && f.shield <= 0 && f.slip <= 0 && !atHome(f);
   const open = (f) => f.slip <= 0 && f.away <= 0 && !atHome(f); // whom an ability can reach
@@ -442,7 +481,7 @@ const TideArena = (() => {
     const near = (r) => sim.figures.some((v) => (side < 0 ? v.side !== o.side : v.side === side) && dist(v, o) <= r);
     if (side >= 0 && foggy(sim) && !near(FOG.see)) return false;
     if (o.hero !== 'wizard' || o.carry || o.grab > 0 || o.stun > 0) return true;
-    return near(VEIL);
+    return near(knows(o, 'trait') ? MASTER.veil : VEIL);
   }
   // The same for something that lies on the ground.
   const seesSpot = (sim, side, p) => side < 0 || !foggy(sim) || sim.figures.some((v) => v.side === side && dist(v, p) <= FOG.see);
@@ -458,13 +497,13 @@ const TideArena = (() => {
   // f hits o: with a strike, a charge or a whirl. (ux, uy) is the way o is thrown.
   function hit(sim, f, o, knock, ux, uy) {
     if (o.hero === 'knight' && o.block <= 0) {
-      o.block = BLOCK;
+      o.block = knows(o, 'trait') ? MASTER.block : BLOCK;
       sim.events.push(['block', f.i, o.i]);
       return;
     }
     o.hearts = Math.max(0, o.hearts - 1);
     const gone = o.hearts === 0; // no heart left: it is carried back to where it landed
-    o.stun = gone ? AWAY : STUN * (o.hero === 'barbarian' ? 0.5 : 1);
+    o.stun = gone ? AWAY : STUN * (o.hero === 'barbarian' ? (knows(o, 'trait') ? MASTER.stun : 0.5) : 1);
     o.away = gone ? AWAY : 0;
     o.store = -1;
     o.grab = 0;
@@ -887,7 +926,7 @@ const TideArena = (() => {
         f.away = Math.max(0, f.away - dt);
         f.stun = f.away || 1e-9; // (on its feet again in the lines below, with the moment's grace everybody gets)
         if (lying && f.away <= AWAY - LIE) { f.x = f.hx; f.y = f.hy; f.tx = f.x; f.ty = f.y; }
-        if (f.away === 0) { f.hearts = HEARTS; sim.events.push(['in', f.i]); }
+        if (f.away === 0) { f.hearts = heartsOf(f); sim.events.push(['in', f.i]); }
       }
       if (f.stun > 0) {
         f.stun = Math.max(0, f.stun - dt);
@@ -917,7 +956,7 @@ const TideArena = (() => {
         if (!f[key]) continue;
         f[key] = false;
         if (f.stun > 0 || f.mute > 0 || f[cd] > 0 || atHome(f)) continue;
-        if (ABILITY[KIT[f.hero][slot]](sim, f, rng)) f[cd] = WAIT[f.hero][slot ? 'big' : 'small'];
+        if (ABILITY[KIT[f.hero][slot]](sim, f, rng)) f[cd] = waitOf(f, slot);
       }
     }
 
@@ -956,7 +995,7 @@ const TideArena = (() => {
       for (const f of sim.figures) {
         if (f.stun > 0 || f.root > 0 || f.dash || (f.carry && !(f.guard && !c.sea))) continue;
         const d = dist(f, c);
-        if (d <= PICK * (f.hero === 'thief' ? 2 : 1) && d < best) { best = d; who = f; }
+        if (d <= PICK * (f.hero === 'thief' ? (knows(f, 'trait') ? MASTER.pick : 2) : 1) && d < best) { best = d; who = f; }
       }
       if (!who) continue;
       sim.cards.splice(k, 1);
@@ -995,7 +1034,7 @@ const TideArena = (() => {
       if (f.store !== k) { f.store = k; f.grab = 0; }
       if (k < 5 && !stocked(sim)) { f.grab = 0; continue; }
       f.grab += dt;
-      if (f.grab < GRAB * (f.hero === 'thief' ? 0.5 : 1)) continue;
+      if (f.grab < grabTime(f)) continue;
       let got;
       if (k >= 5) {
         got = sim.wrecks[k - 5].cards.shift();
@@ -1051,10 +1090,10 @@ const TideArena = (() => {
       fog: Math.round(sim.fogAt * 1000),   // and when the fog rolls in
       lead: sim.lead,
       guard: sim.guard,
-      who: sim.figures.map((f) => [f.pi, f.side, HERO_IDS.indexOf(f.hero)]),
+      who: sim.figures.map((f) => [f.pi, f.side, HERO_IDS.indexOf(f.hero), trainMask(Object.keys(f.up))]), // (the last: what it has learned)
       f: sim.figures.map((f) => (!sim.over && !sees(sim, view, f) ? 0 : [ // (once it is over, everybody sees how it stands)
         n(f.x), n(f.y), flagsOf(f), f.carry ? card(f.carry) : 0, f.store,
-        Math.round(clamp(f.grab / (GRAB * (f.hero === 'thief' ? 0.5 : 1)), 0, 1) * 100),
+        Math.round(clamp(f.grab / grabTime(f), 0, 1) * 100),
         Math.round(f.cd * 100), Math.round(f.a1 * 10), Math.round(f.a2 * 10), f.took,
         f.hearts, f.hauled, Math.ceil(f.away * 10),
       ])),
@@ -1090,6 +1129,7 @@ const TideArena = (() => {
     HEARTS, AWAY, LIE, STORES, WRECKS, WRECK_LEAST, DRIFT, DROP, FOG,
     CHARGE, WHIRL, SPRINT, SLIP, GAFF, NET, RIP, SLOW, BLOCK, SHOVE, WALL, STEP, BANK, VEIL, SNATCH, SAND,
     HEROES, HERO_IDS, isHero, heroId, KIT, WAIT, FLAG,
+    DRILL, MASTER, TRAINING, TRAIN_IDS, trainList, trainMask, trainOf, trainText, knows, heartsOf, waitOf, grabTime,
     plan, planOf, beachAt, atHome, homePoint, create, input, away, step, frame, outcome, move, settle, aim, landed, pace, reach, sees, play,
   };
 })();

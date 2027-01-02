@@ -5,7 +5,7 @@
 
 const { generateBoard, shuffle } = require('./board');
 const styles = require('../public/styles');
-const { HERO_IDS, heroId, WRECKS } = require('../public/arena');
+const { HERO_IDS, heroId, WRECKS, HEROES, TRAINING, TRAIN_IDS, trainList } = require('../public/arena');
 // Saves from before teams existed kept the style under "mode".
 const rulesFor = (state) => styles.get(state.options.style || state.options.mode);
 
@@ -14,7 +14,9 @@ const STOREHOUSE = 8; // cards that survive a fog roll (+1 per keep)
 const WAYFINDER_MIN = 5;
 const FOGWARDEN_MIN = 3;
 const TILES_BY_PLAYERS = { 2: 17, 3: 20, 4: 23, 5: 27, 6: 31 };
-const LORE_TYPES = ['scout', 'bounty', 'surveyor', 'toll', 'heirloom'];
+const LORE_TYPES = ['scout', 'bounty', 'surveyor', 'toll', 'heirloom', 'training'];
+// Training cards are in the deck only where raids are fought live: so many of them, at a table of up to four and at a bigger one.
+const TRAINING_CARDS = { few: 5, many: 7 };
 
 class GameError extends Error {}
 const fail = (msg) => { throw new GameError(msg); };
@@ -54,11 +56,12 @@ const goal = (state) => (teamsOn(state) ? state.options.teamTarget : state.optio
 
 // ---------------------------------------------------------------- creation
 
-function buildDeck(nPlayers, rng) {
+function buildDeck(nPlayers, rng, live) {
   const big = nPlayers >= 5;
   const counts = big
     ? { scout: 17, heirloom: 5, bounty: 3, surveyor: 3, toll: 3 }
     : { scout: 12, heirloom: 4, bounty: 2, surveyor: 2, toll: 2 };
+  if (live) counts.training = big ? TRAINING_CARDS.many : TRAINING_CARDS.few; // (they do nothing without a fight)
   const deck = [];
   for (const t of Object.keys(counts)) for (let i = 0; i < counts[t]; i++) deck.push(t);
   return shuffle(deck, rng);
@@ -122,6 +125,7 @@ function createGame(defs, options, rng = Math.random) {
     hero: heroId(defs[i].hero), // the character they fight live raids as
     hand: emptyHand(styles.get(opts.style)),
     lore: [],
+    trained: [], // what their character has learned from Training cards, for every live raid after it
     scouts: 0,
     pieces: { ...PIECES },
   }));
@@ -145,7 +149,7 @@ function createGame(defs, options, rng = Math.random) {
     tradeSeq: 0,
     titles: { wayfinder: null, fogwarden: null },
     chains: players.map(() => 0),
-    deck: buildDeck(n, rng),
+    deck: buildDeck(n, rng, opts.raids === 'live'),
     duel: null, // the raid being fought right now (see "raid duels")
     duelSeq: 0, // raids fought so far, duels and live raids alike
     lastDuel: null, // how the last one went, for everyone to see
@@ -558,6 +562,8 @@ function settleDuel(state, rng = Math.random) {
 // The character a player fights as. In a game from before there were
 // characters everybody has one by their seat.
 const heroOf = (state, pi) => heroId(state.players[pi].hero) || HERO_IDS[pi % HERO_IDS.length];
+// What a player's character has learned. (A game from before Training cards has nothing of the kind.)
+const trainedOf = (state, pi) => trainList(state.players[pi].trained);
 
 // Who fights together: the teams, or everybody for themselves.
 function fightSides(state) {
@@ -584,6 +590,7 @@ function skirmishSetup(state) {
     id: k.id, sides: k.sides.map((x) => x.slice()), lead: k.lead, guard: k.guard, cap: k.cap,
     time: raidTime(state), wreck: Array.isArray(k.wreck) ? k.wreck.slice() : [],
     heroes: Object.fromEntries(all.map((i) => [i, heroOf(state, i)])),
+    trained: Object.fromEntries(all.map((i) => [i, trainedOf(state, i)])),
     hand: { ...state.players[k.victim].hand }, resources: rulesFor(state).resources.slice(),
     auto: all.filter((i) => state.players[i].bot),
   };
@@ -934,6 +941,17 @@ const ACTIONS = {
         total += n;
       });
       log(state, pi, nm(state, pi) + ' plays Toll on ' + a.res + ' and collects ' + total + '.');
+    } else if (a.card === 'training') {
+      // The character learns one of three things, each once, and has it in every live raid from now on.
+      const done = trainedOf(state, pi);
+      if (done.length >= TRAIN_IDS.length) fail('Your character has nothing left to learn.');
+      if (!TRAIN_IDS.includes(a.skill)) fail('Pick what your character should learn.');
+      if (done.includes(a.skill)) fail('Your character has learned that already.');
+      p.lore.splice(idx, 1);
+      t.lorePlayed = true;
+      p.trained = done.concat(a.skill);
+      const hero = HEROES[heroOf(state, pi)];
+      log(state, pi, nm(state, pi) + ' trains the ' + hero.name + ': ' + TRAINING[a.skill][0] + (a.skill === 'trait' ? ' of the ' + hero.passive[0].toLowerCase() : '') + '.');
     }
   },
 
@@ -1144,6 +1162,7 @@ function viewFor(state, pi) {
         id: p.id,
         team: teamOf(state, i),
         hero: heroOf(state, i),
+        trained: trainedOf(state, i), // what their character has learned: everybody saw the card played
         cards: handSize(p.hand),
         loreCount: p.lore.length,
         scouts: p.scouts,
@@ -1183,7 +1202,7 @@ function viewFor(state, pi) {
 
 module.exports = {
   rulesFor, PIECES, LORE_TYPES, GameError,
-  createGame, applyAction, viewFor, normalizeOptions, raidMode, raidTime, RAID_TIMES, settleDuel, skirmishSetup, settleSkirmish, heroOf,
+  createGame, applyAction, viewFor, normalizeOptions, raidMode, raidTime, RAID_TIMES, settleDuel, skirmishSetup, settleSkirmish, heroOf, trainedOf, TRAINING_CARDS,
   teamOf, teamsOn, allied, mates, goal, standing,
   currentPlayer, actors, score, hints, handSize, canAfford, bankRate, storehouseCap,
   canPlaceHut, canPlaceWalkway, legalHuts, legalWalkways, setupWalkways, ownHuts, longestChain,

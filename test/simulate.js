@@ -40,6 +40,17 @@ function checkInvariants(state) {
     assert(state.chains[i] === E.longestChain(state, i), 'stale chain length');
   });
   assert(state.board.hexes[state.fog], 'fog is off the map');
+  // What the characters have learned: each of the three things once at most, only where raids are fought live, and everybody is shown it.
+  state.players.forEach((p, i) => {
+    const t = p.trained || [];
+    assert(Array.isArray(t) && t.length <= arena.TRAIN_IDS.length && new Set(t).size === t.length && t.every((k) => arena.TRAIN_IDS.includes(k)), 'a character has learned something twice, or something there is not');
+    assert(!t.length || E.raidMode(state) === 'live', 'a character has trained in a game without live raids');
+    for (const v of [-1, 0, state.players.length - 1]) check.deepEqual(E.viewFor(state, v).players[i].trained, E.trainedOf(state, i));
+  });
+  if (state.deckSize0 !== undefined) { // (a game the tests dealt themselves: no Training card is ever lost or made)
+    const held = state.deck.filter((c) => c === 'training').length + state.players.reduce((n, p) => n + p.lore.filter((c) => c.type === 'training').length + (p.trained || []).length, 0);
+    assert(held === state.deckSize0, 'a Training card was lost or made: ' + held + ' of ' + state.deckSize0);
+  }
   // A view must never leak an opponent's hand; teammates play with open hands.
   const view = E.viewFor(state, 0);
   if (state.phase !== 'over') view.players.forEach((p, i) => {
@@ -96,6 +107,7 @@ function checkInvariants(state) {
 // A live raid has no move in the rules: whoever runs the game fights it out and
 // reports the loot. Here the figures steer themselves. Returns whether one was fought.
 let liveRaids = 0, liveLoot = 0;
+let trainings = 0; // things the bots' characters learned in the whole games
 function fightOut(state, rng) {
   if (state.phase !== 'play' || state.turn.step !== 'skirmish') return false;
   checkInvariants(state);
@@ -122,6 +134,8 @@ function playGame(seed, nPlayers, options) {
   const defs = [];
   for (let i = 0; i < nPlayers; i++) defs.push({ id: 's' + i, name: 'Bot' + (i + 1), color: 'c' + i, bot: true });
   const state = E.createGame(defs, options, rng);
+  state.deckSize0 = state.deck.filter((c) => c === 'training').length;
+  assert(state.deckSize0 === (E.raidMode(state) !== 'live' ? 0 : nPlayers >= 5 ? E.TRAINING_CARDS.many : E.TRAINING_CARDS.few), 'the deck has the wrong number of Training cards');
   let steps = 0;
   while (state.phase !== 'over') {
     if (fightOut(state, rng)) continue;
@@ -136,6 +150,7 @@ function playGame(seed, nPlayers, options) {
     assert(steps < 60000, 'game did not finish (turn ' + (state.turn && state.turn.number) + ')');
   }
   checkInvariants(state);
+  trainings += state.players.reduce((n, p) => n + (p.trained || []).length, 0);
   return { turns: state.turn.number, steps, state };
 }
 
@@ -154,7 +169,7 @@ function fuzz(seed, style, mode) {
     if (rng() < 0.5) {
       const before = JSON.stringify(state);
       const action = { type: pick(types), v: pick(junk), e: pick(junk), hex: pick(junk), target: pick(junk), res: pick(junk),
-        kind: pick(['walkway', 'hut', 'keep', 'x']), card: pick(['scout', 'bounty', 'toll', 'surveyor', 'heirloom', 'x']),
+        kind: pick(['walkway', 'hut', 'keep', 'x']), card: pick(['scout', 'bounty', 'toll', 'surveyor', 'heirloom', 'training', 'x']), skill: pick(['heart', 'drill', 'trait', 'x', ...junk]),
         cards: pick(junk), give: pick(junk), want: pick(junk), with: pick(junk), to: pick([0, 1, 2, 3, ...junk]), accept: rng() < 0.5,
         slot: pick([0, 1, ...junk]) };
       if (rng() < 0.2) action.cards = { [E.rulesFor(state).resources[0]]: 1 };
@@ -181,7 +196,7 @@ function tradeScenario() {
   const rng = mulberry32(99);
   const defs = [0, 1, 2].map((i) => ({ id: 's' + i, name: 'P' + i, color: 'c' + i, bot: true }));
   const s = E.createGame(defs, {}, rng);
-  while (s.phase === 'setup' || s.turn.step !== 'main') { const n = bot.nextBotAction(s, rng); E.applyAction(s, n.pi, n.action, rng); }
+  while (s.phase === 'setup' || s.turn.step !== 'main') { if (fightOut(s, rng)) continue; const n = bot.nextBotAction(s, rng); E.applyAction(s, n.pi, n.action, rng); }
   const A = s.turn.player, B = (A + 1) % 3, C = (A + 2) % 3;
   const set = (i, h) => { s.players[i].hand = { timber: 0, stone: 0, reed: 0, fish: 0, pearl: 0, ...h }; };
   const refused = (fn, why) => { try { fn(); } catch (e) { if (e instanceof E.GameError) return; throw e; } throw new Error('ASSERT: should be refused: ' + why); };
@@ -290,7 +305,7 @@ function teamScenario() {
   check.equal(s.players[who('Ann')].team, 1);
   check.equal(s.players[who('Ben')].team, 0);
   assert(E.allied(s, who('Ann'), who('Dee')) && E.allied(s, who('Ben'), who('Cy')) && !E.allied(s, who('Ann'), who('Ben')), 'teams follow the seats');
-  while (s.phase === 'setup' || s.turn.step !== 'main') { const n = bot.nextBotAction(s, rng); E.applyAction(s, n.pi, n.action, rng); }
+  while (s.phase === 'setup' || s.turn.step !== 'main') { if (fightOut(s, rng)) continue; const n = bot.nextBotAction(s, rng); E.applyAction(s, n.pi, n.action, rng); }
   checkInvariants(s);
   const A = s.turn.player, M = E.mates(s, A)[0], X = (A + 1) % 4, Y = E.mates(s, X)[0];
   const set = (i, h) => { s.players[i].hand = { timber: 0, stone: 0, reed: 0, fish: 0, pearl: 0, ...h }; };
@@ -393,6 +408,111 @@ function raidTable(names, options, teams) {
   s.turn = { player: who('Ann'), number: 1, step: 'main', dice: null, lorePlayed: false, free: 0, discards: {}, raidTargets: [], resume: 'main' };
   t.put(who('Ben'), corner, 'hut');
   return t;
+}
+
+// Scripted check of Training cards: where they are dealt, what playing one
+// takes, that each thing is learned once, who is told, and that a raid hears of it.
+function trainingScenario() {
+  const rng = mulberry32(61);
+  const defs = (n) => Array.from({ length: n }, (_, i) => ({ id: 's' + i, name: ['Ann', 'Ben', 'Cy', 'Dee', 'Eve', 'Flo'][i], bot: true, hero: arena.HERO_IDS[i] }));
+  const count = (g) => g.deck.filter((c) => c === 'training').length;
+  // ---- the deck: Training cards only where raids are fought live, and more of them at a big table
+  for (const [n, raids, cards, all] of [[2, 'live', 5, 27], [4, 'live', 5, 27], [5, 'live', 7, 38], [6, 'live', 7, 38], [4, 'duel', 0, 22], [4, 'plain', 0, 22], [6, 'duel', 0, 31]]) {
+    const g = E.createGame(defs(n), { raids }, rng);
+    check.deepEqual([count(g), g.deck.length], [cards, all]);
+    assert(g.players.every((p) => Array.isArray(p.trained) && p.trained.length === 0), 'a character starts with something learned');
+  }
+  check.deepEqual([E.TRAINING_CARDS.few, E.TRAINING_CARDS.many, arena.TRAIN_IDS], [5, 7, ['heart', 'drill', 'trait']]);
+  assert(E.LORE_TYPES.includes('training'), 'Training is not a lore card');
+
+  // ---- playing one
+  const s = E.createGame(defs(3), { raids: 'live' }, rng);
+  const A = s.players.findIndex((p) => p.name === 'Ann'), B = s.players.findIndex((p) => p.name === 'Ben');
+  s.phase = 'play';
+  const turn = (pi, step, number) => { s.turn = { player: pi, number, step, dice: step === 'roll' ? null : [3, 4], lorePlayed: false, free: 0, discards: {}, raidTargets: [], resume: 'main' }; };
+  const learn = (pi, skill) => E.applyAction(s, pi, { type: 'playLore', card: 'training', skill }, rng);
+  const refused = (fn, text) => check.throws(fn, (e) => e instanceof E.GameError && e.message === text);
+  const said = () => s.log[s.log.length - 1].text;
+  turn(A, 'main', 5);
+  refused(() => learn(A, 'heart'), 'You do not have that card.');
+  s.players[A].lore.push({ type: 'training', turn: 5 });
+  refused(() => learn(A, 'heart'), 'You cannot play a card on the turn you bought it.');
+  for (let k = 0; k < 4; k++) s.players[A].lore.push({ type: 'training', turn: 1 });
+  refused(() => E.applyAction(s, A, { type: 'playLore', card: 'training' }, rng), 'Pick what your character should learn.');
+  for (const junk of ['wings', 'constructor', '__proto__', 0, null, ['heart'], { heart: 1 }]) refused(() => learn(A, junk), 'Pick what your character should learn.');
+  refused(() => learn(B, 'heart'), 'It is not your turn.');
+  turn(A, 'roll', 5);
+  refused(() => learn(A, 'heart'), 'Roll the dice first. Only a scout can go out before the roll.');
+  turn(A, 'main', 5);
+  const cards = s.players[A].lore.length;
+  learn(A, 'trait');
+  check.deepEqual([s.players[A].trained, s.players[A].lore.length, s.turn.lorePlayed, said()], [['trait'], cards - 1, true, 'Ann trains the Knight: Mastery of the shield.']);
+  refused(() => learn(A, 'heart'), 'You can play only one lore card per turn.');
+  turn(A, 'main', 7);
+  refused(() => learn(A, 'trait'), 'Your character has learned that already.');
+  learn(A, 'heart');
+  check.deepEqual([s.players[A].trained, said()], [['trait', 'heart'], 'Ann trains the Knight: Stout heart.']);
+  turn(A, 'main', 9);
+  learn(A, 'drill');
+  check.deepEqual([E.trainedOf(s, A), said()], [['heart', 'drill', 'trait'], 'Ann trains the Knight: Drill.']); // (always told in the same order)
+  turn(A, 'main', 11);
+  for (const k of arena.TRAIN_IDS) refused(() => learn(A, k), 'Your character has nothing left to learn.');
+  assert(s.players[A].lore.filter((c) => c.type === 'training').length === 2 && !s.turn.lorePlayed, 'a Training card that could not be played is gone');
+  // everybody is told, a watcher too; the cards in a hand stay secret
+  for (const v of [A, B, -1]) check.deepEqual(E.viewFor(s, v).players.map((p) => p.trained), s.players.map((p, i) => (i === A ? ['heart', 'drill', 'trait'] : [])));
+  assert(E.viewFor(s, B).players[A].lore === undefined && E.viewFor(s, B).players[A].loreCount === s.players[A].lore.length, 'the cards in a hand are shown to an opponent');
+  // another character's mastery is of its own trait
+  turn(B, 'main', 12);
+  s.players[B].lore.push({ type: 'training', turn: 1 });
+  learn(B, 'trait');
+  assert(said() === 'Ben trains the Wizard: Mastery of the cloak.', 'the table is not told what was learned: ' + said());
+
+  // ---- a raid hears of it
+  const tile = s.board.hexes.find((h) => h.id !== s.fog);
+  s.buildings[tile.verts[0]] = { owner: B, kind: 'hut' };
+  s.players[B].pieces.hut--;
+  s.players[B].hand = { ...s.players[B].hand, fish: 3 };
+  turn(A, 'fog', 13);
+  E.applyAction(s, A, { type: 'moveFog', hex: tile.id }, rng);
+  assert(s.turn.step === 'skirmish', 'no raid came of it');
+  const setup = E.skirmishSetup(s);
+  check.deepEqual(setup.trained, Object.fromEntries(s.players.map((p, i) => [i, i === A ? ['heart', 'drill', 'trait'] : i === B ? ['trait'] : []])));
+  const sim = arena.create(setup, rng);
+  const fa = sim.figures.find((f) => f.pi === A), fb = sim.figures.find((f) => f.pi === B), fc = sim.figures.find((f) => f.pi !== A && f.pi !== B);
+  check.deepEqual([fa.hearts, fb.hearts, fc.hearts, fa.up, fb.up, fc.up], [arena.HEARTS + 1, arena.HEARTS, arena.HEARTS, { heart: true, drill: true, trait: true }, { trait: true }, {}]);
+  check.deepEqual(arena.frame(sim, -1).who.map((x) => [x[0], x[3]]).sort(), [[A, 7], [B, 4], [3 - A - B, 0]].sort());
+  fightOut(s, rng);
+  check.deepEqual(E.trainedOf(s, A), ['heart', 'drill', 'trait']); // and it stays learned after the raid
+
+  // ---- a game from before there was training: nothing is learned, and nothing breaks
+  const old = E.createGame(defs(3), { raids: 'live' }, rng);
+  for (const p of old.players) delete p.trained;
+  old.deck = old.deck.filter((c) => c !== 'training');
+  check.deepEqual([E.trainedOf(old, 0), E.viewFor(old, 1).players.map((p) => p.trained)], [[], [[], [], []]]);
+  old.players[1].trained = ['heart', 'heart', 'wings', 'trait']; // and whatever a save says is read with care
+  check.deepEqual(E.trainedOf(old, 1), ['heart', 'trait']);
+
+  // ---- where raids are not fought live there is no such card, and one that turned up would do nothing
+  const duel = E.createGame(defs(3), { raids: 'duel' }, rng);
+  assert(count(duel) === 0, 'a game of duels has Training cards');
+
+  // ---- a bot trains as soon as it can: the heart, then its trait, then the drill
+  const b = E.createGame(defs(3), { raids: 'live' }, rng);
+  while (b.phase === 'setup' || b.turn.step !== 'main') { if (fightOut(b, rng)) continue; const n = bot.nextBotAction(b, rng); E.applyAction(b, n.pi, n.action, rng); }
+  const me = b.turn.player;
+  for (const want of [['heart'], ['heart', 'trait'], ['heart', 'drill', 'trait']]) {
+    b.players[me].lore.push({ type: 'training', turn: 0 }, { type: 'scout', turn: 0 });
+    b.turn.lorePlayed = false;
+    const n = bot.nextBotAction(b, rng);
+    check.deepEqual([n.pi, n.action.type, n.action.card], [me, 'playLore', 'training']);
+    E.applyAction(b, n.pi, n.action, rng);
+    check.deepEqual(E.trainedOf(b, me), want);
+  }
+  b.players[me].lore.push({ type: 'training', turn: 0 });
+  b.turn.lorePlayed = false;
+  const next = bot.nextBotAction(b, rng);
+  assert(!(next.action.type === 'playLore' && next.action.card === 'training'), 'a bot plays a Training card with nothing left to learn');
+  console.log('Training scenario: the cards in the deck, what is learned and when, what the table is told and what a raid is given behave.');
 }
 
 // Scripted check of raid duels: strikes and guards, what each side is shown,
@@ -703,7 +823,7 @@ function liveScenario() {
     .players.map((p) => p.name + ' ' + p.hero).sort(), ['Ann knight', 'Ben thief', 'Cy ranger']);
   // what the fight is about, as the arena wants it: the game steers for the bots
   check.deepEqual(E.skirmishSetup(s), { id: 1, sides: [[0], [1], [2]], lead: A, guard: B, cap: 1, heroes: { 0: 'knight', 1: 'wizard', 2: 'druid' },
-    hand: { timber: 2, stone: 0, reed: 0, fish: 1, pearl: 0 }, resources: ['timber', 'stone', 'reed', 'fish', 'pearl'], auto: [0, 1, 2], time: 60, wreck: adrift });
+    hand: { timber: 2, stone: 0, reed: 0, fish: 1, pearl: 0 }, resources: ['timber', 'stone', 'reed', 'fish', 'pearl'], auto: [0, 1, 2], time: 60, wreck: adrift, trained: { 0: [], 1: [], 2: [] } });
   assert(E.skirmishSetup(s).wreck !== adrift, 'the fight gets its own list of what the sea brings');
   // how long it is fought for is the table's choice; a game from before there was one keeps its half minute
   check.deepEqual([30, 45, 60, 90, 20, '45', undefined].map((raidTime) => E.normalizeOptions({ raidTime }).raidTime), [30, 45, 60, 90, 60, 60, 60]);
@@ -1705,6 +1825,123 @@ function arenaScenario() {
   act(sim, 1, { big: true });
   assert(r.stun > 0 && happened(sim, 'whirl', 1), 'until it is out');
 
+  // ---- training: what a character has learned
+  // nothing, unless the game says so; and whatever it says is read with care
+  sim = make();
+  assert(sim.figures.every((f) => f.hearts === arena.HEARTS && Object.keys(f.up).length === 0 && arena.heartsOf(f) === arena.HEARTS), 'a character knows something nobody taught it');
+  sim = make({ trained: { 0: ['heart', 'heart', 'wings', 'constructor'], 1: 'heart', 7: ['heart'] } });
+  [r, g] = sim.figures;
+  check.deepEqual([r.up, r.hearts, g.up, g.hearts], [{ heart: true }, arena.HEARTS + 1, {}, arena.HEARTS]);
+  check.deepEqual([arena.TRAIN_IDS, arena.trainList(['trait', 'x', 'heart', 'heart']), arena.trainList('heart'), arena.trainList(), arena.trainMask(['drill', 'heart']), arena.trainMask(['trait']), arena.trainMask(), arena.trainOf(5), arena.trainOf(0), arena.trainOf(7)],
+    [['heart', 'drill', 'trait'], ['heart', 'trait'], [], [], 3, 4, 0, ['heart', 'trait'], [], ['heart', 'drill', 'trait']]);
+  for (const id of arena.HERO_IDS) {
+    const h = arena.HEROES[id];
+    assert(typeof h.master === 'string' && h.master.length > 10 && h.master !== h.passive[1] && arena.trainText(id, 'trait') === h.passive[0] + ': ' + h.master, 'the ' + id + ' has no mastery to read about');
+    assert(arena.trainText(id, 'heart') === arena.TRAINING.heart[1] && arena.trainText(id, 'drill') === arena.TRAINING.drill[1] && arena.trainText(id, 'wings') === '', 'what an upgrade does is not told');
+  }
+  // Stout heart: a third heart, also after coming back
+  sim = make({ trained: { 0: ['heart'] } });
+  [r, g] = sim.figures;
+  check.deepEqual([r.hearts, g.hearts, arena.frame(sim, 0).f[0][10], arena.frame(sim, 0).f[1][10]], [arena.HEARTS + 1, arena.HEARTS, arena.HEARTS + 1, arena.HEARTS]);
+  for (let left = arena.HEARTS; left > 0; left--) {
+    place(r, P.x, P.y); place(g, P.x + 0.9, P.y);
+    act(sim, 1, { strike: true });
+    assert(r.hearts === left && r.away === 0 && !happened(sim, 'out'), 'a stout heart takes one hit more');
+    run(sim, arena.STUN + arena.COOLDOWN + arena.SHIELD);
+  }
+  place(r, P.x, P.y); place(g, P.x + 0.9, P.y);
+  act(sim, 1, { strike: true });
+  assert(r.hearts === 0 && r.away > 0 && happened(sim, 'out', 0, 1), 'and then it is carried off like anybody');
+  until(sim, () => r.away === 0);
+  assert(r.hearts === arena.HEARTS + 1 && arena.frame(sim, 0).f[0][10] === arena.HEARTS + 1, 'and comes back with all three');
+  // Drill: both abilities are ready sooner, and a strike is not
+  assert(arena.DRILL > 0.5 && arena.DRILL < 1, 'a drill is worth nothing, or too much');
+  sim = duel('barbarian', 'ranger', { trained: { 0: ['drill'] } });
+  [r, g] = sim.figures;
+  check.deepEqual([arena.waitOf(r, 0), arena.waitOf(r, 1), arena.waitOf(g, 0), arena.waitOf(g, 1)], [arena.WAIT.barbarian.small * arena.DRILL, arena.WAIT.barbarian.big * arena.DRILL, arena.WAIT.ranger.small, arena.WAIT.ranger.big]);
+  park(sim, g);
+  place(r, P.x - 2, P.y); face(r, 1, 0);
+  act(sim, 0, { small: true });
+  assert(happened(sim, 'charge', 0) && near(r.a1, arena.WAIT.barbarian.small * arena.DRILL), 'a drilled character does not wait less for its small ability');
+  run(sim, arena.CHARGE.time + 0.3);
+  place(g, r.x + 1, r.y);
+  act(sim, 0, { big: true });
+  assert(happened(sim, 'whirl', 0) && near(r.a2, arena.WAIT.barbarian.big * arena.DRILL), 'nor for its big one');
+  until(sim, () => r.a1 === 0);
+  assert(r.a2 > 0 && near(sim.t, arena.WAIT.barbarian.small * arena.DRILL + TICK, 3 * TICK), 'the wait is over when it says');
+  sim = duel('barbarian', 'ranger', { trained: { 0: ['drill'] } });
+  [r, g] = sim.figures;
+  park(sim, g);
+  place(r, P.x, P.y);
+  act(sim, 0, { strike: true });
+  act(sim, 0, { strike: true });
+  assert(near(r.cd, arena.COOLDOWN - TICK), 'a drill makes strikes come sooner');
+  // Mastery of the Knight's shield: back in half the time
+  assert(arena.MASTER.block < arena.BLOCK && arena.MASTER.veil < arena.VEIL && arena.MASTER.gaff > arena.GAFF && arena.MASTER.grab < 0.5 && arena.MASTER.pick > 2 && arena.MASTER.stun < 0.5, 'a mastered trait is no better than the trait');
+  sim = duel('knight', 'ranger', { trained: { 0: ['trait'] } });
+  [r, g] = sim.figures;
+  place(r, P.x, P.y); place(g, P.x + 0.9, P.y);
+  act(sim, 1, { strike: true });
+  assert(r.stun === 0 && happened(sim, 'block', 1, 0) && near(r.block, arena.MASTER.block), 'a master\'s shield is not back sooner');
+  run(sim, arena.MASTER.block + 0.1);
+  assert(r.block === 0 && flag(sim, 1, 0, 'block'), 'it is not back when it should be');
+  g.cd = 0;
+  act(sim, 1, { strike: true });
+  assert(r.stun === 0 && r.hearts === arena.HEARTS && happened(sim, 'block', 1, 0), 'and does not stop the next hit');
+  // of the Wizard's cloak: seen from nearer still, but a card gives them away as ever
+  sim = three({ heroes: { 0: 'wizard', 1: 'ranger', 2: 'ranger' }, cap: 2, trained: { 0: ['trait'] } });
+  [r, g, c] = sim.figures;
+  place(r, Q.x, Q.y); place(g, Q.x + arena.VEIL - 0.5, Q.y); place(c, Q.x - arena.MASTER.veil + 0.3, Q.y);
+  arena.step(sim, TICK, rng);
+  assert(!arena.sees(sim, 1, r) && arena.sees(sim, 2, r) && arena.sees(sim, -1, r) && arena.frame(sim, 1).f[0] === 0, 'a master of the cloak is seen from as far as any Wizard');
+  place(c, Q.x - arena.MASTER.veil - 0.3, Q.y);
+  assert(!arena.sees(sim, 2, r) && !arena.sees(sim, -1, r), 'or is not hidden at all');
+  give(sim, r, 'fish');
+  assert(arena.sees(sim, 1, r) && arena.sees(sim, 2, r), 'a card under the arm does not give a master away');
+  // of the Druid's staff: farther still, with a card too
+  sim = duel('ranger', 'druid', { trained: { 1: ['trait'] } });
+  [r, g] = sim.figures;
+  place(r, P.x, P.y); place(g, P.x + arena.REACH + arena.MASTER.gaff - 0.1, P.y);
+  act(sim, 1, { strike: true });
+  assert(r.stun > 0 && arena.reach(g) === arena.REACH + arena.MASTER.gaff && arena.reach({ ...g, carry: 'fish' }) === arena.SHORT + arena.MASTER.gaff && arena.reach(r) === arena.REACH, 'a master of the staff reaches no farther');
+  // of the Thief's quick hands: a store in a third of the time, and loose cards from farther
+  for (const [trained, got] of [[{ 0: ['trait'] }, 'fish'], [{}, null]]) {
+    sim = duel('thief', 'ranger', { trained });
+    [r, g] = sim.figures;
+    park(sim, g);
+    place(r, sim.w.stores[3].x, sim.w.stores[3].y);
+    run(sim, arena.GRAB * arena.MASTER.grab + 0.1);
+    assert(r.carry === got, 'a master Thief empties a store no faster than any Thief, or any Thief as fast as a master');
+    sim = duel('thief', 'ranger', { cap: 2, trained });
+    [r, g] = sim.figures;
+    park(sim, g);
+    sim.cards.push({ x: P.x, y: P.y, res: 'fish', t: 1 });
+    sim.pool.fish--;
+    place(r, P.x + arena.PICK * arena.MASTER.pick - 0.1, P.y);
+    arena.step(sim, TICK, rng);
+    assert(r.carry === got, 'a master Thief picks a card up from no farther than any Thief, or any Thief from as far');
+  }
+  // of the Barbarian's thick skin: up almost at once
+  sim = duel('barbarian', 'ranger', { trained: { 0: ['trait'] } });
+  [r, g] = sim.figures;
+  place(r, P.x, P.y); place(g, P.x + 0.9, P.y);
+  act(sim, 1, { strike: true });
+  assert(near(r.stun, arena.STUN * arena.MASTER.stun, 1e-9) && r.hearts === arena.HEARTS - 1, 'a master Barbarian lies as long as any');
+  // of the Ranger's light feet: a card does not slow them at all
+  sim = duel('ranger', 'ranger', { trained: { 0: ['trait'] } });
+  [r, g] = sim.figures;
+  r.carry = g.carry = 'fish';
+  check.deepEqual([arena.pace(r), arena.pace(g)], [arena.SPEED, arena.LIGHT]);
+  // a trait is the character's own: mastery of one does nothing for another
+  sim = duel('ranger', 'knight', { trained: { 0: ['trait'], 1: ['heart', 'drill'] } });
+  [r, g] = sim.figures;
+  place(g, P.x, P.y); place(r, P.x + 0.9, P.y);
+  act(sim, 0, { strike: true });
+  assert(near(g.block, arena.BLOCK) && arena.reach(r) === arena.REACH && arena.grabTime(r) === arena.GRAB && arena.grabTime(g) === arena.GRAB, 'mastery changed something that is not the character\'s own trait');
+  // everybody's picture says who has learned what
+  check.deepEqual(arena.frame(sim, 0).who, [[0, 0, arena.HERO_IDS.indexOf('ranger'), 4], [1, 1, arena.HERO_IDS.indexOf('knight'), 3]]);
+  check.deepEqual(arena.frame(sim, -1).who, arena.frame(sim, 1).who);
+
   // ---- what each screen is shown
   sim = make({ cap: 2 });
   [r, g] = sim.figures;
@@ -1715,7 +1952,7 @@ function arenaScenario() {
   assert(fr.f[0][3] === 4 && fg.f[0][3] === 4 && fw.f[0][3] === 9 && fw.f[1][3] === 0, 'which card is carried is for those in the fight to see');
   check.deepEqual(fg.pool, [1, 0, 0, 1, 0]);
   assert(!('pool' in JSON.parse(JSON.stringify(fr))) && !('pool' in JSON.parse(JSON.stringify(fw))), 'what is left in the stores is for the defenders alone');
-  check.deepEqual([fr.id, fr.cap, fr.got, fr.ph, fr.lead, fr.guard, fr.n, fr.who, fr.f[0].slice(0, 2)], [9, 2, 0, 1, 0, 1, arena.TIME * 1000, [[0, 0, arena.HERO_IDS.indexOf('wizard')], [1, 1, arena.HERO_IDS.indexOf('ranger')]], [n2(P.x), n2(P.y)]]);
+  check.deepEqual([fr.id, fr.cap, fr.got, fr.ph, fr.lead, fr.guard, fr.n, fr.who, fr.f[0].slice(0, 2)], [9, 2, 0, 1, 0, 1, arena.TIME * 1000, [[0, 0, arena.HERO_IDS.indexOf('wizard'), 0], [1, 1, arena.HERO_IDS.indexOf('ranger'), 0]], [n2(P.x), n2(P.y)]]);
   assert(fr.t === Math.round(sim.t * 1000) && JSON.stringify(fr).length < 300, 'a picture of the island is small: ' + JSON.stringify(fr).length);
   const crowd = arena.create({ id: 1, sides: [[0], [1], [2], [3], [4], [5]], lead: 0, guard: 1, cap: 2, hand: { fish: 2 }, resources: R, ready: 0, auto: [0, 1, 2, 3, 4, 5] }, rng);
   let most = 0;
@@ -1724,14 +1961,16 @@ function arenaScenario() {
   check.deepEqual(crowd.figures.map((x) => x.hero), arena.HERO_IDS); // without a character of their own, everybody has one by their seat
 
   // ---- whole fights with nobody steering: nothing breaks, and no side walks over the others
-  const fights = (sides, lead, guard, cap, n) => {
+  // (train: every figure has learned something or other, a different lot in each fight)
+  const fights = (sides, lead, guard, cap, n, train) => {
     let cards = 0, back = 0, byLead = 0, time = 0, sea = 0, seaGuard = 0, outs = 0, late = 0;
     for (let i = 0; i < n; i++) {
       const hand = [{ timber: 2, stone: 2, reed: 2, fish: 2, pearl: 2 }, { fish: 3, pearl: 1 }, { timber: 1 }][i % 3];
       const total = sum(hand);
       const heroes = Object.fromEntries(sides.flat().map((pi) => [pi, arena.HERO_IDS[(pi * 5 + i) % 6]]));
       const wreck = [R[i % 5], R[(i * 3 + 1) % 5]];
-      const f = arena.create({ id: i, sides, lead, guard, heroes, auto: sides.flat(), cap, hand, resources: R, ready: 0, wreck }, rng);
+      const trained = train ? Object.fromEntries(sides.flat().map((pi) => [pi, arena.trainOf((i * 3 + pi * 5 + 1) % 8)])) : undefined;
+      const f = arena.create({ id: i, sides, lead, guard, heroes, auto: sides.flat(), cap, hand, resources: R, ready: 0, wreck, trained }, rng);
       while (!f.over) {
         arena.step(f, 1 / 15, rng);
         const held = (of) => f.figures.filter((x) => x.carry && !!x.sea === of).length + f.cards.filter((x) => !!x.sea === of).length;
@@ -1744,7 +1983,7 @@ function arenaScenario() {
           assert(f.w.huts.every((o) => dist(x, o) >= o.r + arena.BODY - 1e-6), 'a figure stands in a hut');
           assert([-1, x.side].includes(arena.beachAt(f.w, x.x, x.y)), 'a figure stands on somebody else\'s beach');
           assert(!x.guard || !x.carry || x.sea, 'a defender carries a card of the stores');
-          assert(x.hearts >= 0 && x.hearts <= arena.HEARTS && (x.away > 0) === (x.hearts === 0), 'a figure has no heart and fights on');
+          assert(x.hearts >= 0 && x.hearts <= arena.heartsOf(x) && arena.heartsOf(x) === arena.HEARTS + (train && trained[x.pi].includes('heart') ? 1 : 0) && (x.away > 0) === (x.hearts === 0), 'a figure has no heart and fights on, or more hearts than it may');
         }
         for (const e of f.events) {
           if (['hit', 'block', 'net', 'snatch'].includes(e[0])) assert(f.figures[e[1]].side !== f.figures[e[2]].side, 'a figure went for its own side');
@@ -1788,6 +2027,10 @@ function arenaScenario() {
   const share = (x, sides) => x.seaGuard / (arena.WRECKS.length / sides);
   assert(Object.values(all).every((x) => x.sea > 1.8) && [[solo, 2], [trio, 3], [team, 2], [keep, 2], [six, 6], [pairs, 3]].every(([x, sides]) => share(x, sides) > 0.6 && share(x, sides) < 1.5), 'the wrecks go to one side: ' + told);
   assert(Object.values(all).every((x) => x.outs > 0.8 && x.outs < 4.5), 'nobody ever loses their hearts, or everybody all the time: ' + told);
+  // trained characters, all mixed up: the same rules hold, and a raid is neither a walkover nor hopeless
+  const schooled = { solo: fights([[0], [1]], 0, 1, 1, 150, true), trio: fights([[0], [1], [2]], 2, 0, 1, 150, true), keep: fights([[0, 2], [1, 3]], 0, 1, 2, 150, true), six: fights([[0], [1], [2], [3], [4], [5]], 3, 5, 1, 100, true) };
+  const schooledTold = JSON.stringify(schooled, (k, v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v));
+  assert([schooled.solo, schooled.trio, schooled.six].every((x) => x.cards > 0.45 && x.cards <= 1) && schooled.keep.cards > 1 && Object.values(schooled).every((x) => x.back < 0.3 && x.time > 40 && x.sea > 1.8 && x.outs > 0.5 && x.outs < 4.5), 'training breaks the fights between bots: ' + schooledTold);
   // the same dice give the same fight
   const again = () => JSON.stringify(arena.play({ id: 1, sides: [[0, 2], [1, 3]], lead: 0, guard: 1, cap: 2, hand: { fish: 2, reed: 1 }, resources: R }, mulberry32(5)));
   check.equal(again(), again());
@@ -1796,7 +2039,7 @@ function arenaScenario() {
     + Math.round(team.time) + ' seconds and takes ' + solo.cards.toFixed(2)
     + ' cards from a hut one against one, ' + team.cards.toFixed(2) + ' two against two (' + keep.cards.toFixed(2) + ' from a keep) and ' + trio.cards.toFixed(2)
     + ' with three at the table, ' + trio.lead.toFixed(2) + ' of them to whoever moved the fog; ' + Math.round(team.back * 100) + '% are beaten back. Of the 2 cards out of the wrecks, '
-    + solo.seaGuard.toFixed(2) + ' go to the defender one against one and ' + trio.seaGuard.toFixed(2) + ' with three at the table; a figure loses all its hearts ' + team.outs.toFixed(1) + ' times in a raid.');
+    + solo.seaGuard.toFixed(2) + ' go to the defender one against one and ' + trio.seaGuard.toFixed(2) + ' with three at the table; a figure loses all its hearts ' + team.outs.toFixed(1) + ' times in a raid (' + schooled.trio.outs.toFixed(1) + ' where the characters have trained).');
 }
 
 check.equal(E.normalizeOptions().style, 'tidewrights');
@@ -1825,6 +2068,7 @@ checkStyle('tidewrights', ['timber', 'stone', 'reed', 'fish', 'pearl'], {
 });
 tradeScenario();
 teamScenario();
+trainingScenario();
 duelScenario();
 liveScenario();
 arenaScenario();
@@ -1866,7 +2110,8 @@ for (let g = 0; g < teamGames; g++) {
 }
 console.log(teamGames + ' team games played without a rule violation.');
 assert(duels > 0 && liveRaids > 0, 'no raid was ever fought');
-console.log('  ' + liveRaids + ' raids were fought live along the way and ' + duels + ' as duels.');
+assert(trainings > 0, 'no bot ever trained its character');
+console.log('  ' + liveRaids + ' raids were fought live along the way and ' + duels + ' as duels. The bots\' characters learned ' + trainings + ' things.');
 for (const mode of Object.keys(teamStats)) {
   const a = teamStats[mode].sort((x, y) => x - y);
   console.log('  ' + mode + ', first team to 16: ' + Math.round(a.reduce((x, y) => x + y, 0) / a.length) + ' rounds on average (' + Math.round(a[0]) + '-' + Math.round(a[a.length - 1]) + ')');

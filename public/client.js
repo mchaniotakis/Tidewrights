@@ -17,7 +17,10 @@ const LORE = {
   surveyor: { name: 'Surveyor', icon: 'surveyor', get text() { return `Build 2 ${rules.terms.walkways} for free this turn.`; } },
   toll: { name: 'Toll', icon: 'toll', get text() { return 'Name a resource. Every ' + (teamPlay() ? 'opponent' : 'other player') + ' hands you up to 2 of it.'; } },
   heirloom: { name: 'Heirloom', icon: 'heirloom', text: 'Worth 1 renown. It stays secret until the game ends and never needs to be played.' },
+  training: { name: 'Training', icon: 'training', text: 'Your character learns one thing for the rest of the game, and is stronger for it in every raid: a third heart, abilities that are ready sooner, or mastery of its own trait. Each can be learned once.' },
 };
+// The cards a game has: Training only where raids are fought live.
+const loreTypes = (live) => Object.keys(LORE).filter((t) => t !== 'training' || live);
 const BUILD = ['walkway', 'hut', 'keep', 'lore'];
 // How many seconds a live raid is fought for at this table. (A game from before that could be chosen has half a minute.)
 const raidSecs = () => (S.skirmishTime > 0 ? Math.round(S.skirmishTime / 1000) : S.game ? S.game.options.raidTime || 30 : S.options.raidTime || 60);
@@ -1162,17 +1165,39 @@ function heroPicker(selected, onPick) {
     class: 'hero' + (id === selected ? ' sel' : ''), 'aria-pressed': String(id === selected), onclick: () => onPick(id),
   }, heroIcon(id, 2), h('span', { text: A.HEROES[id].name }))));
 }
-function heroCard(id) {
+// The picture of one of the three things a character can learn.
+function trainIcon(hero, k) {
+  return k === 'heart' ? pixIcon('heart') : k === 'drill' ? pixIcon('hourglass') : heroIcon(TidePixels.GEAR[hero].weapon, 2);
+}
+// The three things a character can learn, each with what it does for this character. What it has learned
+// is marked. With `onPick` the others are buttons (and `picked` is the one chosen).
+function trainRows(hero, done, picked, onPick) {
+  return h('div', { class: 'train-list' + (onPick ? ' pick' : '') }, A.TRAIN_IDS.map((k) => {
+    const has = done.includes(k);
+    const inside = [h('span', { class: 'ability-pic plain' }, trainIcon(hero, k)),
+      h('div', null, h('b', { text: A.TRAINING[k][0] }), has && h('small', { text: ' \u00B7 learned' }), h('div', { class: 'hint', text: A.trainText(hero, k) }))];
+    return onPick && !has
+      ? h('button', { class: 'train ability' + (picked === k ? ' sel' : ''), 'aria-pressed': String(picked === k), onclick: () => onPick(k) }, inside)
+      : h('div', { class: 'train ability' + (has ? ' has' : ' not') }, inside);
+  }));
+}
+// `trained`: what this character has learned in the game so far (in a game: without it the card says nothing of training).
+function heroCard(id, trained) {
   const x = A.HEROES[id], wait = A.WAIT[id], kit = A.KIT[id], gear = TidePixels.GEAR[id];
+  const quick = trained && trained.includes('drill') ? A.DRILL : 1, secs = (n) => Math.round(n * quick * 10) / 10;
+  const mastered = trained && trained.includes('trait');
   // Each line has the picture its button has in a raid: the weapon for what is always so, then the two abilities.
   const row = (pic, tag, what, secs) => h('div', { class: 'ability' },
     h('span', { class: 'ability-pic' + (secs ? '' : ' plain') }, pic),
     h('div', null, h('b', { text: what[0] }), h('small', { text: ' \u00B7 ' + (secs ? tag + ', every ' + secs + ' seconds' : tag) }), h('div', { class: 'hint', text: what[1] })));
   return h('div', { class: 'hero-card' },
     h('div', { class: 'hero-line' }, heroIcon(id, 3), h('div', null, h('b', { text: x.name }), h('span', { text: x.line }))),
-    row(heroIcon(gear.weapon, 2), 'always', x.passive),
-    row(pixIcon(TidePixels.ABILITY_ICON[kit[0]]), 'small', x.small, wait.small),
-    row(pixIcon(TidePixels.ABILITY_ICON[kit[1]]), 'big', x.big, wait.big));
+    row(heroIcon(gear.weapon, 2), mastered ? 'always, mastered' : 'always', mastered ? [x.passive[0], x.master] : x.passive),
+    row(pixIcon(TidePixels.ABILITY_ICON[kit[0]]), 'small', x.small, secs(wait.small)),
+    row(pixIcon(TidePixels.ABILITY_ICON[kit[1]]), 'big', x.big, secs(wait.big)),
+    trained && h('div', { class: 'trained' }, h('b', { text: 'Training ' }),
+      A.TRAIN_IDS.map((k, i) => h('span', { class: 'train-star' + (i < trained.length ? ' on' : '') }, '\u2605')), // a star for each thing learned, of three
+      h('span', { class: 'hint', text: trained.length ? ' ' + listText(trained.map((k) => A.TRAINING[k][0])) : ' nothing learned yet' })));
 }
 
 function renderLobby() {
@@ -2138,6 +2163,7 @@ function loreBlock(g, card) {
   const lore = g.players[me].lore || [];
   if (!lore.some((c) => c.type === card && c.turn < t.number)) return 'You bought this card this turn. You can play it from your next turn.';
   if (card === 'surveyor' && !g.hints.walkways.length) return `There is nowhere to build a ${rules.terms.walkway} right now.`;
+  if (card === 'training' && (g.players[me].trained || []).length >= A.TRAIN_IDS.length) return 'Your character has nothing left to learn.';
   return null;
 }
 
@@ -2645,17 +2671,19 @@ function openArena(g, f) {
     sideNames: w.lands.map((l, s) => f.who.filter((x) => x[1] === s).map(nameOf).join(' & ')),
     figs: f.who.map((x, i) => {
       const p = g.players[x[0]];
-      return { hero: heroOf(i), color: colorOf(p), ink: inkOn(p), name: p.name, side: x[1], ally: side >= 0 && x[1] === side && i !== me };
+      const up = A.trainOf(x[3] || 0); // what this figure has learned: a heart more, and a star for each
+      return { hero: heroOf(i), color: colorOf(p), ink: inkOn(p), name: p.name, side: x[1], ally: side >= 0 && x[1] === side && i !== me, maxHearts: A.HEARTS + (up.includes('heart') ? 1 : 0), stars: up.length };
     }),
     resources: rules.resources, storeColors: rules.resources.map((r) => rules.terrain[rules.terrainByResource[r]].a),
-    title, short, hero: hero && { id: hero, name: kit.name, passive: kit.passive[0], text: kit.passive[1] },
+    title, short, hero: hero && { id: hero, name: kit.name, passive: kit.passive[0], text: A.trainOf((f.who[me] || [])[3] || 0).includes('trait') ? kit.master : kit.passive[1] },
   });
   const mine = me < 0 ? null : f.f[me] || [w.c.x, w.c.y];
   ar = {
     id: f.id, box, view, probe, pix, w, me, side, guard, hero, kit, who: f.who, first, players: g.players, names: f.who.map(nameOf), touch, btn, px: 3,
     stick: { el: stick, id: null, ox: 0, oy: 0, dx: 0, dy: 0, rest: null }, // the thumb stick: which finger holds it, where it was put down, which way it leans
     vw: 0, vh: 0, left: 0, top: 0, cam: { x: w.c.x, y: w.c.y }, zoomed: true, frames: [], lags: [],
-    fig: me < 0 ? null : { x: mine[0], y: mine[1], tx: mine[0], ty: mine[1], dx: 0, dy: 1, carry: null, side, hero, w, haste: 0, slow: 0, root: 0 },
+    fig: me < 0 ? null : { x: mine[0], y: mine[1], tx: mine[0], ty: mine[1], dx: 0, dy: 1, carry: null, side, hero, w, haste: 0, slow: 0, root: 0,
+      up: Object.fromEntries(A.trainOf(f.who[me][3] || 0).map((k) => [k, true])) }, // (what I have learned: it changes how far I reach and how fast I am)
     mine: false,    // I have steered my figure (until then, and when I am away, the server's word is shown as it is)
     hist: [],       // where my figure was shown in the last moments
     dash: null,     // where my figure was when its charge began, while it lasts
@@ -3117,7 +3145,7 @@ function arenaDraw() {
     p: state === 'cool' ? Math.ceil(clamp((ar.cdEnds - now) / (A.COOLDOWN * 1000), 0, 1) * 16) / 16 : 0,
   });
   [ar.btn.small, ar.btn.big].forEach((el, slot) => {
-    const total = A.WAIT[ar.hero][slot ? 'big' : 'small'] * 1000;
+    const total = A.waitOf(ar.fig, slot) * 1000;
     const wait = Math.max(0, ar.wait[slot] - now);
     arenaPaint(el, {
       tone: slot ? 'big' : 'small', size: 22, width: 28, icon: { art: X.ABILITY_ICON[A.KIT[ar.hero][slot]] }, key: ar.touch ? '' : slot ? 'E' : 'Q',
@@ -3247,7 +3275,8 @@ function modalLore(g, card) {
   const info = LORE[card];
   const block = loreBlock(g, card);
   const pick = S.ui.pick;
-  const body = [h('p', { text: info.text })];
+  // (Training, when it can be played: the choices say it all, and a phone held sideways has no room for more)
+  const body = card === 'training' && !block ? [] : [h('p', { text: info.text })];
   const play = async (extra) => {
     if (await act({ type: 'playLore', card, ...extra })) { S.ui.pick = []; closeModal(); }
   };
@@ -3265,6 +3294,11 @@ function modalLore(g, card) {
     body.push(h('h3', { text: 'Which resource?' }));
     body.push(resGrid({ selected: (r) => pick[0] === r, onPick: (r) => { S.ui.pick = [r]; renderModal(); } }));
     body.push(h('button', { class: 'btn primary big', text: pick[0] ? 'Collect ' + pick[0] : 'Pick a resource', disabled: !pick[0], onclick: () => play({ res: pick[0] }) }));
+  } else if (card === 'training') {
+    const p = g.players[g.you], done = p.trained || [];
+    body.push(h('h3', { text: 'Your ' + A.HEROES[p.hero].name + ' learns one thing, for every raid in this game' }));
+    body.push(trainRows(p.hero, done, pick[0], (k) => { S.ui.pick = [k]; renderModal(); }));
+    body.push(h('button', { class: 'btn primary big', text: pick[0] ? 'Learn ' + A.TRAINING[pick[0]][0] : 'Pick one', disabled: !pick[0], onclick: () => play({ skill: pick[0] }) }));
   } else {
     body.push(h('button', { class: 'btn primary big', text: 'Play ' + info.name, onclick: () => play({}) }));
   }
@@ -3466,7 +3500,14 @@ function modalRules() {
         li('On a phone your left thumb walks with the stick, and the three buttons under your right thumb are your strike and your two abilities. On a computer the arrow keys or W, A, S and D walk (or click where to go), and the space bar, Q and E do the rest. The game steers for a bot, and for a player who is away.')),
       h('h3', { text: 'Characters' }),
       h('p', { text: 'Everybody chooses a character before the game starts. Each has a trait that is always on, a small ability and a big one that takes longer to be ready again.' }),
-      A.HERO_IDS.map((id) => heroCard(id))],
+      A.HERO_IDS.map((id) => heroCard(id)),
+      h('h3', { text: 'Training' }),
+      h('p', { text: `A Training card from the ${rules.terms.lore} deck makes your character stronger in every raid for the rest of the game. Each time you play one, your character learns one of three things, and each can be learned once. Everybody sees who has trained: a star under the name for each.` }),
+      h('ul', null,
+        li(h('b', { text: A.TRAINING.heart[0] + ': ' }), A.TRAINING.heart[1]),
+        li(h('b', { text: A.TRAINING.drill[0] + ': ' }), A.TRAINING.drill[1]),
+        li(h('b', { text: A.TRAINING.trait[0] + ': ' }), 'your character\'s own trait grows stronger.',
+          h('ul', null, A.HERO_IDS.map((id) => li(h('b', { text: A.HEROES[id].name + ': ' }), A.HEROES[id].master)))))],
     duels && [h('h3', { text: 'Raids' }),
       h('ul', null,
         li('A raid is fought over the five stores of whoever is raided, one store for each resource.'),
@@ -3486,7 +3527,7 @@ function modalRules() {
       li(h('b', { text: 'Wayfinder: ' }), `the longest unbroken chain of ${rules.terms.walkways}, at least 5 long. An opponent building on a corner cuts the chain.`),
       li(h('b', { text: 'Fogwarden: ' }), 'the most scouts sent out, at least 3.')),
     h('h3', { text: `${capitalize(rules.terms.lore)} cards` }),
-    h('ul', null, Object.keys(LORE).map((t) => li(h('b', { text: LORE[t].name + ': ' }), LORE[t].text))),
+    h('ul', null, loreTypes(live).map((t) => li(h('b', { text: LORE[t].name + ': ' }), LORE[t].text))),
     h('p', { class: 'muted small-text', text: `You cannot play a ${rules.terms.lore} card on the turn you buy it.` })));
 }
 
@@ -3625,7 +3666,7 @@ function modalPlayer(g, i) {
       h('span', { class: 'qty' }, ic('lore'), p.loreCount + ' ' + rules.terms.lore + (p.loreCount === 1 ? ' card' : ' cards')),
       h('span', { class: 'qty' }, ic('scout'), p.scouts + ' scouts (3 for Fogwarden)'),
       h('span', { class: 'qty' }, ic('chain'), 'chain of ' + p.chain + ' (5 for Wayfinder)')),
-    g.options.raids === 'live' && A.isHero(p.hero) && [h('h3', { text: (mine ? 'You fight' : p.name + ' fights') + ' raids as' }), heroCard(p.hero)],
+    g.options.raids === 'live' && A.isHero(p.hero) && [h('h3', { text: (mine ? 'You fight' : p.name + ' fights') + ' raids as' }), heroCard(p.hero, p.trained || [])],
     nudgeTargets(g).includes(i) && h('button', { class: 'btn', text: 'Nudge ' + p.name + ' (buzzes their phone)', onclick: () => { closeModal(); nudge([i]); } }),
     h('p', { class: 'muted small-text', text: 'Pieces left: ' + p.pieces.walkway + ` ${rules.terms.walkways}, ` + p.pieces.hut + ` ${rules.terms.huts}, ` + p.pieces.keep + ` ${rules.terms.keeps}. Your storehouse protects ` + p.cap + ' cards when the fog rolls in.' }),
   ]);

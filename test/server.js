@@ -479,6 +479,9 @@ async function main() {
   const TIME = 1500, READY = 300;
   const fighting = (time) => ({ TIDEWRIGHTS_SECRET: 'x', TIDEWRIGHTS_SKIRMISH_TIME: String(time), TIDEWRIGHTS_SKIRMISH_READY: String(READY) });
   const live = raidSave('LVEAAA', null, 'live'), liveBot = raidSave('LVEBBB', 'Pebble', 'live');
+  // At the table with the bot, the bot's character has trained, and Ann holds a Training card of her own.
+  liveBot.room.game.players[liveBot.other].trained = ['trait', 'heart'];
+  liveBot.room.game.players[1 - liveBot.other].lore.push({ type: 'training', turn: 0 });
   // A third table, saved before the whole table took part in a raid: one bot is raiding another, and Ann only looks on.
   const botsOnly = (() => {
     const game = E.createGame([{ id: 's1', name: 'Ann', color: 'red' }, { id: 's2', name: 'Pebble', color: 'blue', bot: true }, { id: 's3', name: 'Gull', color: 'orange', bot: true }], { raids: 'live' });
@@ -659,6 +662,15 @@ async function main() {
   ok(!(frames(ba).find((f) => f.ph === 1).f[annThere][2] & 4) && frames(ba).some((f) => f.f[annThere][2] & 4), 'and so is Ann\'s, after a while');
   await ba.wait((x) => lastSk(x), 'that raid comes to an end by itself', READY + LONG + 3000);
   ok(lastSk(ba).taken <= 1 && lastSk(ba).loot.length === lastSk(ba).taken && ba.state.game.players[bot].cards === 5 - lastSk(ba).taken && ba.state.game.turn.step === 'main', 'and is settled like any other');
+  // what the characters have learned: the bot fought with it, and Ann's character learns something now
+  const opening = frames(ba).find((f) => f.ph === 0);
+  ok(opening.who[bot][3] === 5 && opening.who[annThere][3] === 0 && opening.f[bot][10] === arena.HEARTS + 1 && opening.f[annThere][10] === arena.HEARTS, 'a picture says what each character has learned, and a stout heart shows');
+  ok(ba.state.game.players[bot].trained.join() === 'heart,trait' && ba.state.game.players[annThere].trained.length === 0, 'and so does the table');
+  ok(!(await move(A, { type: 'playLore', card: 'training' }, liveBot.code)).ok && !(await move(A, { type: 'playLore', card: 'training', skill: 'wings' }, liveBot.code)).ok, 'a Training card wants to be told what to learn');
+  ok((await move(A, { type: 'playLore', card: 'training', skill: 'drill' }, liveBot.code)).ok, 'Ann\'s character learns something');
+  await ba.wait((x) => x.state.game.players[annThere].trained.join() === 'drill', 'which the table is shown');
+  ok(ba.state.game.log.slice(-1)[0].text === 'Ann trains the Barbarian: Drill.' && !ba.state.game.players[annThere].lore.some((c) => c.type === 'training'), 'and told, and the card is played');
+  ok(!(await move(A, { type: 'playLore', card: 'scout' }, liveBot.code)).ok, 'it was her lore card for this turn');
   for (const s of [la, lb, lw, ba]) s.close();
   await stop();
 

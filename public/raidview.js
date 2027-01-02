@@ -931,9 +931,12 @@ const TideRaidView = (() => {
             const m = isMe ? 2 : 1;
             if (n) ctx.drawImage(n, sx(ax) - Math.round((n.width * lk * m) / 2), sy(ay - 14) - n.height * lk * m, n.width * lk * m, n.height * lk * m);
           } else {
-            const n = s.hearts || fig.hearts, hp = pic('pip'), ho = pic('pipOff'), ww = hp.width * lk;
-            const x0 = sx(ax) - Math.round((n * ww + (n - 1) * lk) / 2);
+            // (a trained figure may have a heart more; and after the hearts, a star for each thing it has learned)
+            const n = a.maxHearts || s.hearts || fig.hearts, stars = a.stars || 0, hp = pic('pip'), ho = pic('pipOff'), st = pic('starPip'), ww = hp.width * lk;
+            const all = n + stars, gap = stars ? 2 * lk : 0;
+            const x0 = sx(ax) - Math.round((all * ww + (all - 1) * lk + gap) / 2);
             for (let j = 0; j < n; j++) ctx.drawImage(j < fig.hearts ? hp : ho, x0 + j * (ww + lk), y0, ww, hp.height * lk);
+            for (let j = 0; j < stars; j++) ctx.drawImage(st, x0 + (n + j) * (ww + lk) + gap, y0, ww, st.height * lk);
           }
         }
         if (c) plateAt(c, ax, ay + 13, isMe ? P.Y : a.color, fig.flags & F.slip ? 0.5 : 1, a.ally ? P.M : P.k);
@@ -1125,15 +1128,17 @@ const TideRaidView = (() => {
       const mine = o.me >= 0 ? s.figs[o.me] : null;
       if (mine && s.hearts && !s.over) {
         const hy = title ? T + 12 : T;
+        const my = o.figs[o.me] || {}, hearts = my.maxHearts || s.hearts, stars = my.stars || 0; // (with training: a heart more, and a star for each thing learned)
         if (mine.hearts < heartsShown) heartAt = t;
         heartsShown = mine.hearts;
         const gone = !!(mine.flags & F.away);
-        for (let j = 0; j < s.hearts; j++) {
+        for (let j = 0; j < hearts; j++) {
           const on = j < mine.hearts && !gone, lost = j === mine.hearts && t - heartAt < 0.3; // the one just lost flashes
           const c = lost && Math.floor(t * 20) % 2 ? flashPic('heart') : pic(on ? 'heart' : 'heartOff');
           ctx.drawImage(c, hx(L + j * 10), hx(hy), c.width * hk, c.height * hk);
         }
-        if (gone) write('BACK IN ' + Math.max(1, Math.ceil((mine.away || 0) / 10)), L + s.hearts * 10 + 2, hy + 2, P.R);
+        if (gone) write('BACK IN ' + Math.max(1, Math.ceil((mine.away || 0) / 10)), L + hearts * 10 + 2, hy + 2, P.R);
+        else for (let j = 0; j < stars; j++) { const c = pic('starBig'); ctx.drawImage(c, hx(L + hearts * 10 + 3 + j * 10), hx(hy), c.width * hk, c.height * hk); }
       }
 
       // what has been carried off: out of the stores (of what the raid may take), and of what the sea brings

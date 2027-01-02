@@ -113,6 +113,12 @@ function mainAction(state, pi, rng) {
   // Lore cards (one per turn, never the turn they were bought).
   if (!t.lorePlayed) {
     const ready = (type) => p.lore.some((c) => c.type === type && c.turn < t.number);
+    // Training first: it counts in every raid from now on. The heart, then the character's own trait, then the drill.
+    if (ready('training')) {
+      const done = E.trainedOf(state, pi);
+      const skill = ['heart', 'trait', 'drill'].find((k) => !done.includes(k));
+      if (skill) return { type: 'playLore', card: 'training', skill };
+    }
     if (ready('scout')) return { type: 'playLore', card: 'scout' };
     if (ready('bounty')) {
       const a = mostMissing(state, pi, rng);

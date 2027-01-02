@@ -89,7 +89,8 @@ wrecks and the fog.
 - Everybody has 2 **hearts**, and a hit costs one. Whoever has none left is
   carried back to where they landed (a raider to their beach, a defender to
   the village), is out of the fight for a few seconds, and comes back with
-  both. A hit that the Knight's shield stops costs nothing.
+  both. A hit that the Knight's shield stops costs nothing. (A character that
+  has trained for it has 3 hearts: see Training below.)
 - Your own beach is out of the fight: nobody else can set foot on it, and
   nobody on their beach strikes, is struck or uses an ability.
 - **The stores are shut** when the first part of the raid is over (after 24
@@ -144,6 +145,48 @@ always on, a small ability, and a big one that takes longer to come back.
 | Thief | Quick hands: empty a store twice as fast, pick up loose cards from farther away | Snatch: take the card out of an opponent's hands | Smoke: the opponents around you cannot strike or use abilities |
 | Barbarian | Tough: knocked down for half as long | Charge: dash at an opponent ahead and knock them down | Whirl: knock down every opponent around you |
 | Ranger | Light feet: a card hardly slows you down | Sprint: run much faster for a moment | Dodge: for a moment nothing can touch you |
+
+#### Training
+
+Where raids are fought live, the lore deck holds **Training** cards: 5 on top
+of the usual 22 for up to four players, 7 on top of 31 for five or six. A
+Training card is played like any lore card (after the roll, one lore card a
+turn, not on the turn it was bought), and whoever plays it picks one thing for
+their character to learn. It is learned for the rest of the game and counts
+in every raid, whether that player raids or defends.
+
+| Upgrade | What it does |
+| --- | --- |
+| Stout heart | 3 hearts instead of 2 |
+| Drill | Both abilities are ready a quarter sooner |
+| Mastery | The character's own trait grows stronger (below) |
+
+| Character | Trait, mastered |
+| --- | --- |
+| Knight | The shield stops one hit every 3 seconds, not every 6 |
+| Wizard | Opponents see you only when they are almost next to you, or when you carry a card |
+| Druid | The strike reaches farther still |
+| Thief | Empties a store three times as fast, and picks up loose cards from farther still |
+| Barbarian | Back up almost at once: knocked down for a quarter as long |
+| Ranger | A card does not slow you down at all |
+
+Each of the three can be learned once, so a character is fully trained after
+three cards; a Training card cannot be played after that. Everybody sees who
+has trained: the table is told when it happens, a player's sheet lists what
+their character has learned, and in a raid a star stands after the hearts
+under a name for each thing learned. Bots play a Training card as soon as
+they may: the heart first, then mastery, then the drill. A game of duels or
+plain raids has no Training cards.
+
+With the game steering every figure at a table of three, whoever moved the fog
+brings home about 1.2 cards a raid (out of the stores and the wrecks
+together) with an untrained character and about 1.6 with a fully trained one;
+a fully trained defender gets about 0.4 cards more out of the wrecks than an
+untrained one. Of the three, the heart does most for the bots and the drill
+least, and for the Knight mastery does most. People who time their abilities
+will get more out of the drill than the bots do. The numbers are at the top
+of `public/arena.js` (`DRILL`, `MASTER`, and `HEARTS` for the hearts), and how
+many Training cards the deck holds is `TRAINING_CARDS` in `game/engine.js`.
 
 When the game steers every figure, a raid of a minute lasts about 50 seconds
 and always reaches the fog. A raid on a hut comes away with a card of the
