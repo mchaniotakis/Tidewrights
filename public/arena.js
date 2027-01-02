@@ -1124,6 +1124,31 @@ const TideArena = (() => {
     return sim;
   }
 
+  // A raid to practise in, with nothing at stake: one player (seat 0) and two
+  // figures the game steers. As 'raid' the player moved the fog: a rival raids
+  // too, and the third defends. As 'guard' the player defends against the other
+  // two. It is a raid on a keep (2 cards), so that there is something to do.
+  // `o.resources` are the stores and `o.time` how long it lasts. No raid of a
+  // game has a number as high as a practice raid's.
+  const PRACTICE_ID = 1e6;
+  const isPractice = (id) => Number.isInteger(id) && id >= PRACTICE_ID;
+  function practice(hero, role, o = {}, rng = Math.random) {
+    const mine = heroId(hero) || HERO_IDS[0];
+    const others = HERO_IDS.filter((h) => h !== mine).map((h) => ({ h, r: rng() })).sort((a, b) => a.r - b.r).map((x) => x.h);
+    const resources = (Array.isArray(o.resources) ? o.resources : []).slice(0, 5);
+    const any = () => resources[Math.floor(rng() * resources.length)];
+    const guard = role === 'guard' ? 0 : 1;
+    return {
+      id: PRACTICE_ID + Math.floor(rng() * 1e6),
+      sides: [[0], [1], [2]], lead: guard === 0 ? 1 : 0, guard,
+      heroes: { 0: mine, 1: others[0], 2: others[1] }, trained: {},
+      cap: 2, hand: Object.fromEntries(resources.map((r) => [r, 1 + Math.floor(rng() * 2)])), resources,
+      auto: [1, 2],
+      time: Number.isFinite(o.time) && o.time > 0 ? o.time : TIME,
+      wreck: Array.from({ length: WRECKS.reduce((n, x) => n + x.cards, 0) }, any),
+    };
+  }
+
   return {
     BODY, SPEED, LOADED, LIGHT, REACH, SHORT, COOLDOWN, STUN, SHIELD, KNOCK, GRAB, STORE, PICK, LOOSE, RIM, ISLAND, BEACH, SPREAD, LEAD, READY, TIME, IDLE, VIEW,
     HEARTS, AWAY, LIE, STORES, WRECKS, WRECK_LEAST, DRIFT, DROP, FOG,
@@ -1131,6 +1156,7 @@ const TideArena = (() => {
     HEROES, HERO_IDS, isHero, heroId, KIT, WAIT, FLAG,
     DRILL, MASTER, TRAINING, TRAIN_IDS, trainList, trainMask, trainOf, trainText, knows, heartsOf, waitOf, grabTime,
     plan, planOf, beachAt, atHome, homePoint, create, input, away, step, frame, outcome, move, settle, aim, landed, pace, reach, sees, play,
+    PRACTICE_ID, isPractice, practice,
   };
 })();
 

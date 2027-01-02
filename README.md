@@ -206,6 +206,20 @@ chose (in milliseconds; the tests use it for short raids). A wreck that would
 come ashore in the last 5 seconds of a raid does not come, which only happens
 in a raid shorter than a table can choose.
 
+#### Practice raid
+
+While a table waits in the lobby, everybody who has sat down has a **Practice
+raid** button under their character (when raids are fought live). It asks
+whether you want to raid or to defend, and then puts your character on the
+island with two bots: as the raider you and one bot raid the third, as the
+defender the two of them raid you. It is a raid on a keep (at most 2 cards),
+with the wrecks and the fog, and it lasts as long as the table's raids.
+
+Nothing is at stake and nothing of it is kept: the fight runs in your own
+browser, with the same code the server runs (`public/arena.js`), and the table
+hears nothing of it. The × at the top right, or Escape, ends it, and so does
+the start of the game. You can change your character and try again.
+
 ### Raid duels
 
 A raid of hidden picks, with no figures to steer:

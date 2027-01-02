@@ -561,8 +561,11 @@ function applyState(msg) {
   rules = TideStyles.get((S.game ? S.game.options : S.options).style);
   // A live raid on screen that the table no longer knows (the game was ended,
   // or the raid was over before this page heard of it) is put away.
-  if (!S.game || !prev || prev.id !== S.game.id) { closeArena(); arSeen = 0; }
-  else if (ar && !ar.over && !(S.game.skirmish && S.game.skirmish.id === ar.id)) closeArena();
+  const fresh = !S.game || !prev || prev.id !== S.game.id;
+  if (ar && ar.practice) { // a practice raid goes on while the table waits in the lobby: until the game begins, or my seat is gone
+    if (S.game || !S.seats.some((x) => x.id === S.you)) { closeArena(); if (S.game) toast('The game has begun.'); }
+  } else if (fresh || (ar && !ar.over && !(S.game.skirmish && S.game.skirmish.id === ar.id))) closeArena();
+  if (fresh) arSeen = 0;
   const mySeat = S.seats.find((x) => x.id === S.you);
   if (mySeat) rememberTable(CODE, { you: mySeat.name, names: S.seats.map((x) => x.name), state: !S.game ? 'lobby' : S.game.phase === 'over' ? 'over' : 'playing' });
 
@@ -1313,7 +1316,9 @@ function renderLobby() {
     me && !mode.teams && h('div', { class: 'field' }, h('span', { text: 'Your colour' }),
       h('div', { class: 'swatches' }, swatches(me.color, takenColors(me.id), place))),
     me && live && A.isHero(me.hero) && h('div', { class: 'field' }, h('span', { text: 'Your character in a raid' }),
-      heroPicker(me.hero, (id) => send('hero', { hero: id })), heroCard(me.hero)),
+      heroPicker(me.hero, (id) => send('hero', { hero: id })), heroCard(me.hero),
+      h('button', { class: 'btn practice', onclick: () => openModal({ type: 'practice' }) }, heroIcon(me.hero), 'Practice raid'),
+      h('div', { class: 'practice-hint', text: 'Try your character and the controls against bots, while the table fills up.' })),
     h('div', { class: 'opts' },
       h('div', { class: 'opt mode-option' }, h('div', null, 'Mode',
         h('div', { class: 'hint', text: !mode.teams ? 'Everyone for themselves, 2 to 6 players' : (mode.teams === 2 ? 'Two' : 'Three') + ' teams of two, ' + limit + ' players' })),
@@ -2635,7 +2640,11 @@ function onArena(f, at) {
     if (!g || $('#screen-game').hidden || f.who.some((x) => !g.players[x[0]])) return;
     openArena(g, f);
   }
-  if (ar.over) return;
+  arenaFrame(f, at);
+}
+// The newest picture of the raid on screen: from the server, or from the practice raid this page runs itself.
+function arenaFrame(f, at) {
+  if (!ar || ar.id !== f.id || ar.over) return;
   const last = ar.frames[ar.frames.length - 1];
   if (last && f.t < last.f.t - 400) { ar.frames = []; ar.lags = []; ar.mine = false; } // the fight started over: the server was restarted
   ar.frames.push({ f, at });
@@ -2688,8 +2697,10 @@ function openArena(g, f) {
   const first = (s) => (f.who.find((x) => x[1] === s) || f.who[0])[0];
   const leader = g.players[sk ? sk.leader : first(f.lead)], victim = g.players[sk ? sk.victim : first(f.guard)];
   const you = g.players[g.you];
-  const title = leader === you ? 'Your raid on ' + victim.name : leader.name + ' raids ' + (victim === you ? 'you!' : victim.name);
-  const short = leader === you ? 'Your raid' : victim === you ? 'Raid on you!' : 'Raid on ' + victim.name;
+  const drill = g.practice || null; // a practice raid, run on this page (see startPractice)
+  const title = drill ? (leader === you ? 'Practice raid on ' + victim.name : 'Practice: ' + leader.name + ' raids you!')
+    : leader === you ? 'Your raid on ' + victim.name : leader.name + ' raids ' + (victim === you ? 'you!' : victim.name);
+  const short = drill ? 'Practice' : leader === you ? 'Your raid' : victim === you ? 'Raid on you!' : 'Raid on ' + victim.name;
   const nameOf = (x) => (x[0] === g.you ? 'You' : g.players[x[0]].name);
   const touch = !(window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches); // thumbs, not keys
 
@@ -2709,7 +2720,7 @@ function openArena(g, f) {
   box.textContent = '';
   box.className = me < 0 ? 'watching' : guard ? 'guarding' : 'raiding';
   append(box, [view, probe, stick, pad,
-    me < 0 && h('button', { class: 'x-btn ar-close', 'aria-label': 'Back to the map', text: '\u00D7', onclick: closeArena })]);
+    (me < 0 || drill) && h('button', { class: 'x-btn ar-close', 'aria-label': drill ? 'End the practice' : 'Back to the map', text: '\u00D7', onclick: closeArena })]);
   box.hidden = false;
   box.oncontextmenu = (e) => e.preventDefault();
   box.onpointerdown = null;
@@ -2728,6 +2739,7 @@ function openArena(g, f) {
   const mine = me < 0 ? null : f.f[me] || [w.c.x, w.c.y];
   ar = {
     id: f.id, box, view, probe, pix, w, me, side, guard, hero, kit, who: f.who, first, players: g.players, names: f.who.map(nameOf), touch, btn, px: 3,
+    practice: drill,
     stick: { el: stick, id: null, ox: 0, oy: 0, dx: 0, dy: 0, rest: null }, // the thumb stick: which finger holds it, where it was put down, which way it leans
     vw: 0, vh: 0, left: 0, top: 0, cam: { x: w.c.x, y: w.c.y }, zoomed: true, frames: [], lags: [],
     fig: me < 0 ? null : { x: mine[0], y: mine[1], tx: mine[0], ty: mine[1], dx: 0, dy: 1, carry: null, side, hero, w, haste: 0, slow: 0, root: 0,
@@ -2789,7 +2801,7 @@ function arenaFit() {
   const dpr = window.devicePixelRatio || 1;
   const cs = getComputedStyle(ar.probe), px = (v) => parseFloat(v) || 0;
   // what is written along the edges keeps clear of a notch, and of the button that puts the raid away
-  ar.pix.resize(r.width, r.height, dpr, { l: px(cs.paddingLeft), t: px(cs.paddingTop), r: px(cs.paddingRight) + (ar.me < 0 ? 44 : 0), b: px(cs.paddingBottom) });
+  ar.pix.resize(r.width, r.height, dpr, { l: px(cs.paddingLeft), t: px(cs.paddingTop), r: px(cs.paddingRight) + (ar.me < 0 || ar.practice ? 44 : 0), b: px(cs.paddingBottom) });
   ar.px = Math.max(2, Math.round(3 * dpr)) / dpr; // a pixel of a button's picture, in pixels of the page
   arenaRepaint();
 }
@@ -2800,6 +2812,7 @@ function closeArena() {
   cancelAnimationFrame(ar.raf);
   clearTimeout(ar.closeTimer);
   clearTimeout(ar.timer);
+  if (ar.practice) clearInterval(ar.practice.timer);
   arSeen = ar.id;
   ar.box.hidden = true;
   ar.box.textContent = '';
@@ -2833,6 +2846,7 @@ function arenaPoint(exact) {
   arenaAim(x, y);
 }
 function arenaPost(query) {
+  if (ar && ar.practice) return practiceSteer(ar.practice, query);
   if (!ar || !streamId) return null;
   const ctl = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = ctl && setTimeout(() => ctl.abort(), 2500);
@@ -2973,7 +2987,7 @@ function arenaCast(slot) {
 const AR_KEYS = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0] };
 function arenaKey(e, down) {
   if (!ar) return false;
-  if (e.key === 'Escape') { if (down && ar.me < 0) closeArena(); return true; }
+  if (e.key === 'Escape') { if (down && (ar.me < 0 || ar.practice)) closeArena(); return true; }
   if (ar.me < 0 || e.ctrlKey || e.metaKey || e.altKey) return false;
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (key === ' ' || key === 'Enter') { if (down && !e.repeat) arenaStrike(); return true; }
@@ -3285,7 +3299,7 @@ function arenaLeave() {
   ar.closeTimer = setTimeout(closeArena, 300);
 }
 function arenaBanner() {
-  const g = S.game;
+  const g = ar && ar.practice ? ar.practice.g : S.game;
   if (!ar || !ar.over || !g) return;
   const f = ar.over, n = f.got;
   const cards = (k) => k + (k === 1 ? ' card' : ' cards');
@@ -3310,6 +3324,68 @@ function arenaBanner() {
       cards: shown(last && last.loot, x, false).concat(shown(last && last.haul, x, true)), // each { res, sea }: sea for one out of a wreck
     })),
   };
+}
+
+// ---- a practice raid: the same fight, run on this page against the game's own figures, with nothing at stake
+//
+// From the lobby, to try a character and the controls before the game. The
+// fight is arena.js as the server runs it, stepped here as often as the server
+// steps it, and shown by everything above as if its pictures had come in from
+// the server. What the player steers goes straight into it.
+
+const PRACTICE_TICK = 66; // ms, as the server's
+const PRACTICE_NAMES = ['Pebble', 'Gull', 'Kelp']; // three, so that two are left whatever the player is called
+
+// `role`: 'raid' (take a card and carry it home) or 'guard' (keep the others away from the stores).
+function startPractice(role) {
+  const seat = S.seats.find((s) => s.id === S.you);
+  if (ar || S.game || !seat) return;
+  closeModal();
+  const setup = A.practice(seat.hero, role, { resources: rules.resources, time: Number(S.options.raidTime) });
+  const sim = A.create(setup);
+  const names = PRACTICE_NAMES.filter((n) => n.toLowerCase() !== String(seat.name).trim().toLowerCase());
+  const colors = COLOR_ORDER.filter((c) => c !== seat.color);
+  // The table as the raid's screen wants it: me, and the two the game steers.
+  const g = {
+    you: 0, skirmish: null, lastSkirmish: null,
+    players: [{ name: seat.name, color: seat.color }, { name: names[0], color: colors[0] }, { name: names[1], color: colors[1] }],
+  };
+  const drill = { g, sim, timer: null, last: performance.now() };
+  g.practice = drill;
+  const picture = () => JSON.parse(JSON.stringify(A.frame(sim, 0))); // (as it would come off the wire)
+  const first = picture();
+  openArena(g, first);
+  arenaFrame(first, drill.last);
+  drill.timer = setInterval(() => {
+    if (!ar || ar.practice !== drill) return clearInterval(drill.timer);
+    const now = performance.now();
+    A.step(sim, clamp((now - drill.last) / 1000, 0, 0.25));
+    drill.last = now;
+    if (sim.over) { // how it went, as the table would hear it: the banner shows which cards
+      clearInterval(drill.timer);
+      g.lastSkirmish = { id: sim.id, victim: sim.figures.find((x) => x.guard).pi, ...A.outcome(sim) };
+    }
+    arenaFrame(picture(), now);
+  }, PRACTICE_TICK);
+}
+// What the player steers, as it would be sent to the server (see arenaPost): "go there", a strike, an ability.
+function practiceSteer(drill, query) {
+  const q = new URLSearchParams(query);
+  const go = q.has('x') && q.has('y');
+  A.input(drill.sim, 0, { x: go ? Number(q.get('x')) : NaN, y: go ? Number(q.get('y')) : NaN, strike: q.get('s') === '1', small: q.get('a') === '1', big: q.get('a') === '2' });
+  return Promise.resolve(null);
+}
+function modalPractice() {
+  const seat = S.seats.find((s) => s.id === S.you);
+  if (!seat || S.game || S.options.raids !== 'live' || !A.isHero(seat.hero)) return null;
+  const role = (id, pic, name, text) => h('button', { class: 'train ability', onclick: () => startPractice(id) },
+    h('span', { class: 'ability-pic plain' }, pic), h('div', null, h('b', { text: name }), h('div', { class: 'hint', text })));
+  return sheet('Practice raid', null, [
+    h('p', { text: 'Try the ' + A.HEROES[seat.hero].name + ' against two bots, with nothing at stake. It lasts as long as a raid at this table: ' + (S.options.raidTime || 60) + ' seconds.' }),
+    h('div', { class: 'train-list roles' },
+      role('raid', heroIcon('chest', 2), 'Raid', 'Take a card from a chest and carry it to your beach.'),
+      role('guard', pixIcon('lock', 3), 'Defend', 'Keep the raiders away from your stores.')),
+  ]);
 }
 
 function modalBoon() {
@@ -3547,7 +3623,7 @@ function modalRules() {
         li('Towards the end the fog rolls in. From then on you see only who and what is near you or your teammate.'),
         li('On a phone your left thumb walks with the stick, and the three buttons under your right thumb are your strike and your two abilities. On a computer the arrow keys or W, A, S and D walk (or click where to go), and the space bar, Q and E do the rest. The game steers for a bot, and for a player who is away.')),
       h('h3', { text: 'Characters' }),
-      h('p', { text: 'Everybody chooses a character before the game starts. Each has a trait that is always on, a small ability and a big one that takes longer to be ready again.' }),
+      h('p', { text: 'Everybody chooses a character before the game starts. Each has a trait that is always on, a small ability and a big one that takes longer to be ready again. While the table waits in the lobby, Practice raid lets you try yours against two bots, with nothing at stake.' }),
       A.HERO_IDS.map((id) => heroCard(id)),
       h('h3', { text: 'Training' }),
       h('p', { text: `A Training card from the ${rules.terms.lore} deck makes your character stronger in every raid for the rest of the game. Each time you play one, your character learns one of three things, and each can be learned once. Everybody sees who has trained: a star under the name for each.` }),
@@ -3743,6 +3819,7 @@ function renderModal() {
     else if (m.type === 'share') content = modalShare();
     else if (m.type === 'device') content = modalDevice();
     else if (m.type === 'icon') content = modalIcon();
+    else if (m.type === 'practice') content = modalPractice();
     else if (inGame && m.type === 'log') content = modalLog(g);
     else if (inGame && m.type === 'player') content = modalPlayer(g, m.i);
     else if (inGame && m.type === 'trade') content = modalTrade(g);

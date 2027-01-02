@@ -2031,11 +2031,42 @@ function arenaScenario() {
   const schooled = { solo: fights([[0], [1]], 0, 1, 1, 150, true), trio: fights([[0], [1], [2]], 2, 0, 1, 150, true), keep: fights([[0, 2], [1, 3]], 0, 1, 2, 150, true), six: fights([[0], [1], [2], [3], [4], [5]], 3, 5, 1, 100, true) };
   const schooledTold = JSON.stringify(schooled, (k, v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v));
   assert([schooled.solo, schooled.trio, schooled.six].every((x) => x.cards > 0.45 && x.cards <= 1) && schooled.keep.cards > 1 && Object.values(schooled).every((x) => x.back < 0.3 && x.time > 40 && x.sea > 1.8 && x.outs > 0.5 && x.outs < 4.5), 'training breaks the fights between bots: ' + schooledTold);
+  // ---- a practice raid: one player and two figures the game steers, with nothing at stake
+  for (const role of ['raid', 'guard']) {
+    for (const hero of arena.HERO_IDS.concat('warden', 'toString', undefined)) {
+      const setup = arena.practice(hero, role, { resources: R, time: 45 }, rng);
+      const mine = arena.heroId(hero) || arena.HERO_IDS[0];
+      check.deepEqual([setup.sides, setup.auto, setup.cap, setup.time, setup.resources, setup.heroes[0], setup.guard, setup.lead, setup.trained],
+        [[[0], [1], [2]], [1, 2], 2, 45, R, mine, role === 'guard' ? 0 : 1, role === 'guard' ? 1 : 0, {}]);
+      assert(arena.isPractice(setup.id) && setup.id >= arena.PRACTICE_ID && Number.isInteger(setup.id), 'a practice raid has the number of a real one');
+      assert(new Set(Object.values(setup.heroes)).size === 3 && Object.values(setup.heroes).every(arena.isHero), 'a practice raid has a character twice, or one there is not');
+      assert(R.every((r) => setup.hand[r] >= 1 && setup.hand[r] <= 2) && Object.keys(setup.hand).length === R.length, 'the stores of a practice raid are empty, or overfull');
+      assert(setup.wreck.length === arena.WRECKS.reduce((n, x) => n + x.cards, 0) && setup.wreck.every((r) => R.includes(r)), 'the wrecks of a practice raid hold the wrong cards');
+      // the player is let go after the countdown like anybody, and is steered only once they have not touched their figure
+      const p = arena.create(setup, rng);
+      const [me, b1, b2] = p.figures;
+      assert(me.pi === 0 && me.guard === (role === 'guard') && me.hero === mine && !me.auto && b1.auto && b2.auto && p.t === -arena.READY && p.wrecks.length === arena.WRECKS.length, 'a practice raid does not start as a raid does');
+      assert(arena.frame(p, 0).who.length === 3 && (role === 'guard') === Array.isArray(arena.frame(p, 0).pool), 'the player of a practice raid is shown the wrong side of it');
+      arena.input(p, 0, { x: me.x, y: me.y });
+      run(p, arena.READY + arena.IDLE + 1);
+      assert(!me.auto && p.t > arena.IDLE, 'the game steers a figure its player is holding');
+      // with nobody touching anything it plays itself out, and what is carried off is what a raid on a keep allows
+      const q = arena.create(arena.practice(hero, role, { resources: R }, rng), rng);
+      assert(q.time === arena.TIME, 'a practice raid that is not told how long lasts as long as any');
+      while (!q.over) arena.step(q, 1 / 15, rng);
+      const how = arena.outcome(q);
+      assert(q.figures[0].auto && q.t <= q.time + 0.1 && how.loot.length <= 2 && how.loot.every((l) => l.pi !== q.figures.find((f) => f.guard).pi && [0, 1, 2].includes(l.pi))
+        && how.haul.length <= 2 && how.haul.every((l) => [0, 1, 2].includes(l.pi)), 'a practice raid ends wrongly: ' + JSON.stringify(how));
+    }
+  }
+  assert(!arena.isPractice(1) && !arena.isPractice(0) && !arena.isPractice(999999) && !arena.isPractice('1000000') && !arena.isPractice(1e6 + 0.5), 'a real raid is taken for a practice raid');
+  check.deepEqual(arena.practice('thief', 'raid', {}, rng).resources, []); // (without stores there is nothing to practise on, and nothing breaks)
+  assert(arena.create(arena.practice('thief', 'raid', {}, rng), rng).cap === 0, 'a practice raid without stores has something to take');
   // the same dice give the same fight
   const again = () => JSON.stringify(arena.play({ id: 1, sides: [[0, 2], [1, 3]], lead: 0, guard: 1, cap: 2, hand: { fish: 2, reed: 1 }, resources: R }, mulberry32(5)));
   check.equal(again(), again());
   assert(JSON.parse(again()).over, 'a fight with nobody steering ends by itself');
-  console.log('Arena scenario: the island, stores, strikes, hearts, loose cards, beaches, wrecks, the fog, the clock and all six characters behave. With nobody steering, a raid of a minute lasts '
+  console.log('Arena scenario: the island, stores, strikes, hearts, loose cards, beaches, wrecks, the fog, the clock and all six characters and the practice raid behave. With nobody steering, a raid of a minute lasts '
     + Math.round(team.time) + ' seconds and takes ' + solo.cards.toFixed(2)
     + ' cards from a hut one against one, ' + team.cards.toFixed(2) + ' two against two (' + keep.cards.toFixed(2) + ' from a keep) and ' + trio.cards.toFixed(2)
     + ' with three at the table, ' + trio.lead.toFixed(2) + ' of them to whoever moved the fog; ' + Math.round(team.back * 100) + '% are beaten back. Of the 2 cards out of the wrecks, '

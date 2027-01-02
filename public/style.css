@@ -834,6 +834,11 @@ button.train.sel .ability-pic { background: var(--accent); }
   .train-list.pick .hint { font-size: .8rem; line-height: 1.25; }
 }
 .train.has small { color: var(--accent); }
+/* a practice raid: its button in the lobby, and the two roles to choose from */
+.btn.practice { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; margin-top: 8px; }
+.practice-hint { margin-top: 4px; color: var(--muted); font-size: .84rem; font-weight: 400; letter-spacing: 0; text-transform: none; }
+.train-list.roles { display: grid; grid-template-columns: 1fr 1fr; }
+.train-list.roles .train { flex-direction: column; align-items: center; text-align: center; gap: 4px; padding: 10px 8px; cursor: pointer; }
 .trained { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; padding-top: 6px; border-top: 1px solid var(--line); font-size: .86rem; }
 .trained b { margin-right: 4px; }
 .trained .hint { color: var(--muted); }
