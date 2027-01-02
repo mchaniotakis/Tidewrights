@@ -385,6 +385,7 @@ html.calm #sea i, html.nowaves #sea i { animation: none; }
 .resp { display: flex; align-items: center; gap: 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; min-height: 52px; }
 .resp .name { flex: 1; font-weight: 650; }
 .resp .yes { color: var(--ok); font-weight: 700; } .resp .no { color: var(--danger); font-weight: 700; }
+.steps { padding-left: 1.4em; display: grid; gap: 8px; }
 .choice { display: flex; flex-direction: column; gap: 8px; }
 .choice .btn { justify-content: flex-start; }
 .rules h3 { margin-top: 6px; }

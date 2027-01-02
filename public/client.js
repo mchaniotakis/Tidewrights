@@ -965,6 +965,52 @@ function initRotate() {
   });
 }
 
+// ------------------------------------------------------------------ the whole screen
+//
+// Browser bars take a good part of a phone's screen. Where a page may go full
+// screen (Android, iPad) a button does it. An iPhone does not allow that, but a
+// page added to the home screen opens without any bars, so there the button
+// explains how. Opened from its icon the game has no bars, and no such button.
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const CAN_FILL = !!document.documentElement.requestFullscreen;
+const fromIcon = () => navigator.standalone === true || ['standalone', 'fullscreen'].some((m) => window.matchMedia('(display-mode: ' + m + ')').matches);
+function fullScreenButton() {
+  const on = !!document.fullscreenElement;
+  if (!on && (!TOUCH.matches || fromIcon() || !(CAN_FILL || IOS))) return null;
+  return h('button', { class: 'btn', text: on ? 'Leave full screen' : 'Full screen', onclick: CAN_FILL ? toggleFullScreen : () => openModal({ type: 'icon' }) });
+}
+async function toggleFullScreen() {
+  try {
+    if (document.fullscreenElement) { await document.exitFullscreen(); return; }
+    await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+  } catch (e) {
+    toast('Your browser did not allow full screen.', 'err');
+    return;
+  }
+  // A phone is held in landscape too, where the browser can do that.
+  if (isPhone() && canLock() && !stayUpright) window.screen.orientation.lock('landscape').catch(() => { /* it turns by hand */ });
+}
+// An icon opens the address the page had when it was added, and keeps its own
+// storage, apart from Safari's. So while the steps are on screen the address
+// carries the seat (as in "Play on another device"), and at no other time:
+// otherwise sharing the page would give the seat away.
+function syncIconAddress(showing) {
+  const hash = showing && CODE && S.you ? '#k=' + S.token : '';
+  if (location.hash === hash) return;
+  try { history.replaceState(null, '', location.pathname + location.search + hash); } catch (e) { /* ignore */ }
+}
+function modalIcon() {
+  return sheet('Full screen', 'menu', [
+    h('p', { text: 'An iPhone only hides the browser bars for games on the home screen. It takes a moment:' }),
+    h('ol', { class: 'steps' },
+      h('li', { text: 'Keep this open and tap the Share button of Safari. It may be behind the \u22EF button.' }),
+      h('li', { text: 'Choose \u201CAdd to Home Screen\u201D, then Add.' }),
+      h('li', { text: 'Open Tidewrights from its new icon.' })),
+    S.you && h('p', { text: 'The icon brings you straight back to your seat at this table.' }),
+    S.you && h('p', { class: 'note', text: 'While this is open, the address of the page is your seat. Do not send it to anyone: use the invite link for that.' }),
+  ]);
+}
+
 // ------------------------------------------------------------------ top-level render
 
 function render() {
@@ -1299,8 +1345,10 @@ function renderLobby() {
           h('button', { class: 'btn', text: '+ Add a bot', disabled: S.seats.length >= limit, onclick: () => send('addBot') }),
           mode.teams > 0 && h('button', { class: 'btn', text: 'Shuffle teams', disabled: S.seats.length < 2, onclick: () => send('shuffleTeams') }),
           h('button', { class: 'btn ghost', text: 'How to play', onclick: () => openModal({ type: 'rules' }) })),
+        fullScreenButton(),
         h('button', { class: 'btn primary big', text: !short ? 'Start the game' : mode.teams ? mode.name + ' needs ' + need + ' players' : 'Need 2 players to start', disabled: short, onclick: () => send('start') })]
       : [h('p', { class: 'muted', text: 'Waiting for ' + (hostSeat ? hostSeat.name : 'the host') + ' to start the game\u2026' }),
+        fullScreenButton(),
         h('button', { class: 'btn ghost', text: 'How to play', onclick: () => openModal({ type: 'rules' }) })],
     h('button', { class: 'btn ghost small', text: 'Leave the table', onclick: async () => { if (await send('leave')) forgetTable(CODE); } }),
   ]);
@@ -3539,6 +3587,7 @@ function modalMenu() {
   const g = S.game;
   const playing = g && g.you >= 0;
   return sheet('Menu', 'menu', h('div', { class: 'choice' },
+    fullScreenButton(),
     h('button', { class: 'btn', text: 'How to play', onclick: () => openModal({ type: 'rules' }) }),
     g && h('button', { class: 'btn', text: 'What happened (game log)', onclick: () => openModal({ type: 'log' }) }),
     h('button', { class: 'btn', text: 'Sound: ' + (S.sound ? 'on' : 'off'), onclick: () => { S.sound = !S.sound; store('sound', S.sound ? 'on' : 'off'); if (S.sound) tone([523, 784]); renderModal(); } }),
@@ -3693,6 +3742,7 @@ function renderModal() {
     else if (m.type === 'menu') content = modalMenu();
     else if (m.type === 'share') content = modalShare();
     else if (m.type === 'device') content = modalDevice();
+    else if (m.type === 'icon') content = modalIcon();
     else if (inGame && m.type === 'log') content = modalLog(g);
     else if (inGame && m.type === 'player') content = modalPlayer(g, m.i);
     else if (inGame && m.type === 'trade') content = modalTrade(g);
@@ -3709,6 +3759,7 @@ function renderModal() {
     dismiss = () => { ui.hideOver = true; renderModal(); };
   }
 
+  syncIconAddress(key === 'icon');
   if (!content) { root.textContent = ''; ui.modalKey = null; return; }
   const old = root.firstChild;
   const same = old && ui.modalKey === key;
@@ -3740,9 +3791,17 @@ function init() {
     // # in the address, the part that is never sent to any server.
     const k = /^#k=([A-Za-z0-9_-]{8,64})$/.exec(location.hash);
     if (k) {
+      const known = store('seat.' + CODE) || token;
       store('seat.' + CODE, k[1]);
       try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ }
-      toast('This device now plays your seat.');
+      if (known !== k[1]) toast('This device now plays your seat.');
+      // An icon always opens the table it was made at. Whoever has sat down at
+      // another one since is taken there instead.
+      if (fromIcon()) {
+        const tables = knownTables();
+        const last = Object.keys(tables).sort((a, b) => tables[b].t - tables[a].t)[0];
+        if (last && last !== CODE) { go(last); return; }
+      }
     }
     const own = store('seat.' + CODE);
     if (own && TOKEN_RE.test(own)) S.token = own;
@@ -3779,6 +3838,10 @@ function init() {
   initPanZoom();
   initMeter();
   initRotate();
+  document.addEventListener('fullscreenchange', () => { render(); renderModal(); });
+  // With a manifest an icon would open the start page; without one it opens
+  // this table.
+  if (IOS && CODE) { const m = document.querySelector('link[rel="manifest"]'); if (m) m.remove(); }
   render();
   if (CODE) connect();
   else if (!BAD_CODE) loadMine();

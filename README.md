@@ -332,8 +332,11 @@ only. The server limits how many tables and requests one visitor can make.
 - Someone taking too long? Tap their player card (or the Nudge button that shows
   up after 20 seconds) to buzz their phone.
 - On a phone the game is played sideways. A phone that is held upright is
-  asked to turn; added to the home screen, the game opens full screen and
-  stays sideways.
+  asked to turn.
+- The browser bars can go: "Full screen", in the lobby and in the Menu, hides
+  them on Android and iPad. An iPhone does not let a page do that, so there the
+  button explains how to add the game to the home screen. The icon opens without
+  bars, at the player's own seat.
 - Animations are on by default and can be switched off in the Menu.
 - If the game feels slow on a device, add `&perf=1` to the table's address. A small
   meter shows the frames drawn per second, with two buttons to switch the glass
