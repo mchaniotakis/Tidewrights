@@ -2981,7 +2981,7 @@ function arenaGoal(f, sf) {
     if (wreck) return 'A wreck is ashore: stand at its chest to take the card.';
     if (foe !== undefined) return name(foe) + ' has a card: knock it out of their hands.';
     if (mate !== undefined) return name(mate) + ' has a card: keep the others away.';
-    if (coming) return coming[4] <= 8000 ? 'A wreck is coming in. Be there first!' : 'Another wreck will come ashore soon.';
+    if (coming) return coming[4] <= 8000 ? 'A wreck is coming in. Be there first!' : ((f.x || []).some((x) => x[2]) ? 'Another wreck' : 'A wreck') + ' will come ashore soon.';
     return '';
   };
   if (ar.guard) {
