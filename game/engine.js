@@ -5,7 +5,7 @@
 
 const { generateBoard, shuffle } = require('./board');
 const styles = require('../public/styles');
-const { HERO_IDS, heroId } = require('../public/arena');
+const { HERO_IDS, heroId, WRECKS } = require('../public/arena');
 // Saves from before teams existed kept the style under "mode".
 const rulesFor = (state) => styles.get(state.options.style || state.options.mode);
 
@@ -74,13 +74,18 @@ function normalizeOptions(o = {}) {
   // or 'plain' (one random card). Tables from before live raids said only
   // whether raids were duels.
   const raids = RAIDS.includes(o.raids) ? o.raids : o.raidDuels === true ? 'duel' : o.raidDuels === false ? 'plain' : 'live';
-  return { style, mode: styles.mode(o.mode).id, target, teamTarget, mapSize, fairWinds: o.fairWinds === true, raids };
+  // How many seconds a live raid is fought for.
+  const raidTime = RAID_TIMES.includes(o.raidTime) ? o.raidTime : 60;
+  return { style, mode: styles.mode(o.mode).id, target, teamTarget, mapSize, fairWinds: o.fairWinds === true, raids, raidTime };
 }
 
 // A game keeps the raids it was started with: one from before they could be
 // fought has no such option and keeps its one-card raids.
 const RAIDS = ['plain', 'duel', 'live'];
 const raidMode = (state) => (RAIDS.includes(state.options.raids) ? state.options.raids : state.options.raidDuels === true ? 'duel' : 'plain');
+// And the length of its live raids: one from before that could be chosen keeps its half minute.
+const RAID_TIMES = [30, 45, 60, 90];
+const raidTime = (state) => (RAID_TIMES.includes(state.options.raidTime) ? state.options.raidTime : 30);
 
 // Who sits where. A free-for-all is shuffled; in a team game the teams take
 // turns, so nobody plays straight after their own teammate.
@@ -454,7 +459,10 @@ function startRaid(state, thief, victim, rng) {
   if (mode === 'live') {
     const sides = fightSides(state);
     const at = (pi) => sides.findIndex((s) => s.includes(pi));
-    state.skirmish = { id: state.duelSeq, leader: thief, victim, cap: Math.min(raidCap(state, victim), held), sides, lead: at(thief), guard: at(victim) };
+    // What the sea will bring during the fight: cards from the bank, for whoever brings them home.
+    const resources = rulesFor(state).resources;
+    const wreck = Array.from({ length: WRECKS.reduce((n, x) => n + x.cards, 0) }, () => resources[Math.floor(rng() * resources.length)]);
+    state.skirmish = { id: state.duelSeq, leader: thief, victim, cap: Math.min(raidCap(state, victim), held), sides, lead: at(thief), guard: at(victim), wreck };
     state.turn.step = 'skirmish';
     log(state, thief, nm(state, thief) + ' raids ' + nm(state, victim) + "'s stores." + (state.players.length > 2 ? ' The whole table lands on the island.' : ''));
     return;
@@ -533,13 +541,15 @@ function settleDuel(state, rng = Math.random) {
 
 // ---------------------------------------------------------------- live raids
 //
-// With live raids on, a raid is fought in real time: for half a minute
-// everybody at the table steers a character around the raided player's island
-// (public/arena.js has the fight itself). The raided player defends the
-// stores, with their teammate in a team game. Every other side raids for
-// itself: a card belongs to whoever carries it back to their own beach. The
-// rules in here only open the raid and take its result. As in a duel, a hut
-// on the fogged tile lets at most 1 card go and a keep at most 2.
+// With live raids on, a raid is fought in real time: for a minute (or as long
+// as the table chose) everybody at the table steers a character around the
+// raided player's island (public/arena.js has the fight itself). The raided
+// player defends the stores, with their teammate in a team game. Every other
+// side raids for itself: a card belongs to whoever carries it back to their
+// own beach. The rules in here only open the raid and take its result. As in
+// a duel, a hut on the fogged tile lets at most 1 card go and a keep at most
+// 2. During the fight the sea also brings cards from the bank, which are for
+// whoever brings them home, the defenders too (`wreck` lists them).
 //
 // The game waits in the step 'skirmish' while the fight is on. There is no
 // clock in here and no action for it: the server runs the fight and calls
@@ -572,6 +582,7 @@ function skirmishSetup(state) {
   const all = k.sides.flat();
   return {
     id: k.id, sides: k.sides.map((x) => x.slice()), lead: k.lead, guard: k.guard, cap: k.cap,
+    time: raidTime(state), wreck: Array.isArray(k.wreck) ? k.wreck.slice() : [],
     heroes: Object.fromEntries(all.map((i) => [i, heroOf(state, i)])),
     hand: { ...state.players[k.victim].hand }, resources: rulesFor(state).resources.slice(),
     auto: all.filter((i) => state.players[i].bot),
@@ -580,25 +591,34 @@ function skirmishSetup(state) {
 
 // Tells the table how a live raid ended. Whoever was in it saw the cards;
 // anybody else is told how many went.
-function brawlLog(state, k, loot) {
+function brawlLog(state, k, loot, haul) {
   const L = k.leader, V = k.victim;
-  const per = new Map(); // who took what
-  for (const l of loot) {
-    if (!per.has(l.pi)) per.set(l.pi, emptyHand(rulesFor(state)));
-    per.get(l.pi)[l.res]++;
-  }
+  const tally = (list) => {
+    const per = new Map(); // who got what
+    for (const l of list) {
+      if (!per.has(l.pi)) per.set(l.pi, emptyHand(rulesFor(state)));
+      per.get(l.pi)[l.res]++;
+    }
+    return per;
+  };
+  const per = tally(loot), sea = tally(haul);
   // The sentence as player `v` reads it (or anybody else, for -1), with the cards named or only counted.
   const line = (v, named) => {
     const who = (i) => (i === v ? 'you' : nm(state, i));
     const Who = (i) => (i === v ? 'You' : nm(state, i));
-    if (!loot.length) return (V === v ? 'You beat' : nm(state, V) + ' beats') + ' back ' + (L === v ? 'your' : nm(state, L) + "'s") + ' raid. Nothing is taken.';
+    // What the sea brought, and to whom.
+    const wreck = sea.size ? ' From the wrecks: ' + [...sea].map(([i, cards], n) => {
+      const c = handSize(cards);
+      return (n ? who(i) : Who(i)) + (i === v ? ' save ' : ' saves ') + (named ? fmtCards(cards) : c + (c > 1 ? ' cards' : ' card'));
+    }).join(' and ') + '.' : '';
+    if (!loot.length) return (V === v ? 'You beat' : nm(state, V) + ' beats') + ' back ' + (L === v ? 'your' : nm(state, L) + "'s") + ' raid. Nothing is taken.' + wreck;
     const head = Who(L) + (L === v ? ' raid ' : ' raids ') + who(V);
     const takes = [...per].map(([i, cards]) => {
       const n = handSize(cards);
       return { i, text: (i === v ? ' take ' : ' takes ') + (named ? fmtCards(cards) : n + (n > 1 ? ' cards' : ' card')) };
     });
-    if (takes.length === 1 && takes[0].i === L) return head + ' and' + takes[0].text + '.';
-    return head + '. ' + takes.map((t, n) => (n ? who(t.i) : Who(t.i)) + t.text).join(' and ') + '.';
+    if (takes.length === 1 && takes[0].i === L) return head + ' and' + takes[0].text + '.' + wreck;
+    return head + '. ' + takes.map((t, n) => (n ? who(t.i) : Who(t.i)) + t.text).join(' and ') + '.' + wreck;
   };
   const priv = {};
   for (const i of k.sides.flat()) priv[i] = line(i, true);
@@ -608,8 +628,10 @@ function brawlLog(state, k, loot) {
 // The fight is over: `loot` lists the cards that reached a beach, and who
 // carried each one ({ pi, res }). Only what the raided player really holds can
 // go, only to somebody who was raiding, and never more than the raid allows.
+// `haul` lists the cards out of the wrecks that somebody brought home: only
+// what the sea had in store for this raid, and only to somebody who was in it.
 // Returns whether there was a raid to settle.
-function settleSkirmish(state, loot) {
+function settleSkirmish(state, loot, haul) {
   if (!state || state.phase !== 'play' || !state.turn || state.turn.step !== 'skirmish') return false;
   if (!state.skirmish) { finishFog(state); return true; } // a raid with nothing to fight over must never hold the game up
   const k = sidesOf(state.skirmish);
@@ -624,9 +646,19 @@ function settleSkirmish(state, loot) {
     state.players[l.pi].hand[l.res]++;
     took.push({ pi: l.pi, res: l.res });
   }
-  state.lastSkirmish = { id: k.id, turn: state.turn.number, leader: k.leader, victim: k.victim, cap: k.cap, sides: k.sides, lead: k.lead, guard: k.guard, loot: took, taken: took.length };
+  const adrift = Array.isArray(k.wreck) ? k.wreck.slice() : [];
+  const saved = [];
+  for (const l of Array.isArray(haul) ? haul : []) {
+    if (!l || !isInt(l.pi) || !fighters.includes(l.pi)) continue;
+    const at = adrift.indexOf(l.res);
+    if (at < 0) continue;
+    adrift.splice(at, 1);
+    state.players[l.pi].hand[l.res]++;
+    saved.push({ pi: l.pi, res: l.res });
+  }
+  state.lastSkirmish = { id: k.id, turn: state.turn.number, leader: k.leader, victim: k.victim, cap: k.cap, sides: k.sides, lead: k.lead, guard: k.guard, loot: took, taken: took.length, haul: saved };
   state.skirmish = null;
-  brawlLog(state, k, took);
+  brawlLog(state, k, took, saved);
   finishFog(state);
   return true;
 }
@@ -1075,7 +1107,8 @@ function skirmishView(state, pi, seated, raw) {
   };
   if (k.loot) {
     const named = you >= 0 || state.phase === 'over';
-    Object.assign(out, { turn: k.turn, taken: k.loot.length, loot: k.loot.map((l) => ({ pi: l.pi, res: named ? l.res : null })) });
+    const shown = (list) => list.map((l) => ({ pi: l.pi, res: named ? l.res : null }));
+    Object.assign(out, { turn: k.turn, taken: k.loot.length, loot: shown(k.loot), haul: shown(k.haul || []) });
   }
   return out;
 }
@@ -1150,7 +1183,7 @@ function viewFor(state, pi) {
 
 module.exports = {
   rulesFor, PIECES, LORE_TYPES, GameError,
-  createGame, applyAction, viewFor, normalizeOptions, raidMode, settleDuel, skirmishSetup, settleSkirmish, heroOf,
+  createGame, applyAction, viewFor, normalizeOptions, raidMode, raidTime, RAID_TIMES, settleDuel, skirmishSetup, settleSkirmish, heroOf,
   teamOf, teamsOn, allied, mates, goal, standing,
   currentPlayer, actors, score, hints, handSize, canAfford, bankRate, storehouseCap,
   canPlaceHut, canPlaceWalkway, legalHuts, legalWalkways, setupWalkways, ownHuts, longestChain,

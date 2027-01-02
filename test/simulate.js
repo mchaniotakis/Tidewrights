@@ -103,12 +103,13 @@ function fightOut(state, rng) {
   const victim = state.skirmish.victim;
   const setup = E.skirmishSetup(state);
   const sim = arena.play(setup, rng);
-  assert(sim.over && sim.loot.length <= setup.cap, 'a live raid carried off more than it may');
-  assert(E.settleSkirmish(state, arena.outcome(sim).loot) === true && state.turn.step !== 'skirmish' && state.skirmish === null, 'a live raid was not settled');
-  assert(state.lastSkirmish.taken === sim.loot.length && E.handSize(state.players[victim].hand) === before[victim] - sim.loot.length, 'the loot of a live raid was not handed over');
+  const how = arena.outcome(sim);
+  assert(sim.over && sim.loot.length <= setup.cap && how.haul.length <= setup.wreck.length && setup.time === E.raidTime(state) && sim.t <= setup.time + 0.1, 'a live raid carried off more than it may, or ran over its time');
+  assert(E.settleSkirmish(state, how.loot, how.haul) === true && state.turn.step !== 'skirmish' && state.skirmish === null, 'a live raid was not settled');
+  assert(state.lastSkirmish.taken === sim.loot.length && state.lastSkirmish.haul.length === how.haul.length, 'the loot of a live raid was not handed over');
   state.players.forEach((p, i) => {
-    const got = sim.loot.filter((l) => l.pi === i).length;
-    assert(i === victim || E.handSize(p.hand) === before[i] + got, 'the loot of a live raid went to the wrong player');
+    const got = sim.loot.filter((l) => l.pi === i).length, sea = how.haul.filter((l) => l.pi === i).length;
+    assert(E.handSize(p.hand) === before[i] + sea + (i === victim ? -sim.loot.length : got), 'the cards of a live raid went to the wrong player');
     assert(!got || !E.allied(state, i, victim), 'a defender carried off a card');
   });
   liveRaids++;
@@ -676,7 +677,10 @@ function liveScenario() {
   t.set(A, {}); t.set(B, { timber: 2, fish: 1 }); t.set(C, { stone: 1 });
   t.raid(A);
   assert(s.turn.step === 'skirmish' && s.duel === null, 'moving the fog onto a hut starts a live raid');
-  check.deepEqual(s.skirmish, { id: 1, leader: A, victim: B, cap: 1, sides: [[0], [1], [2]], lead: A, guard: B });
+  // (with it: what the sea will bring, one card for each wreck)
+  const adrift = s.skirmish.wreck;
+  assert(Array.isArray(adrift) && adrift.length === arena.WRECKS.reduce((n, x) => n + x.cards, 0) && adrift.every((r) => E.rulesFor(s).resources.includes(r)), 'a live raid knows what its wrecks hold');
+  check.deepEqual(s.skirmish, { id: 1, leader: A, victim: B, cap: 1, sides: [[0], [1], [2]], lead: A, guard: B, wreck: adrift });
   check.deepEqual(E.actors(s), [0, 1, 2]);
   check.equal(s.log.slice(-1)[0].text, "Ann raids Ben's stores. The whole table lands on the island.");
   check.equal(E.handSize(s.players[B].hand), 3); // nothing is taken before the raid is fought
@@ -699,7 +703,16 @@ function liveScenario() {
     .players.map((p) => p.name + ' ' + p.hero).sort(), ['Ann knight', 'Ben thief', 'Cy ranger']);
   // what the fight is about, as the arena wants it: the game steers for the bots
   check.deepEqual(E.skirmishSetup(s), { id: 1, sides: [[0], [1], [2]], lead: A, guard: B, cap: 1, heroes: { 0: 'knight', 1: 'wizard', 2: 'druid' },
-    hand: { timber: 2, stone: 0, reed: 0, fish: 1, pearl: 0 }, resources: ['timber', 'stone', 'reed', 'fish', 'pearl'], auto: [0, 1, 2] });
+    hand: { timber: 2, stone: 0, reed: 0, fish: 1, pearl: 0 }, resources: ['timber', 'stone', 'reed', 'fish', 'pearl'], auto: [0, 1, 2], time: 60, wreck: adrift });
+  assert(E.skirmishSetup(s).wreck !== adrift, 'the fight gets its own list of what the sea brings');
+  // how long it is fought for is the table's choice; a game from before there was one keeps its half minute
+  check.deepEqual([30, 45, 60, 90, 20, '45', undefined].map((raidTime) => E.normalizeOptions({ raidTime }).raidTime), [30, 45, 60, 90, 60, 60, 60]);
+  check.deepEqual(E.RAID_TIMES, [30, 45, 60, 90]);
+  for (const secs of E.RAID_TIMES) { s.options.raidTime = secs; check.equal(E.skirmishSetup(s).time, secs); }
+  delete s.options.raidTime;
+  assert(E.raidTime(s) === 30 && E.skirmishSetup(s).time === 30, 'an older game keeps its short raids');
+  s.options.raidTime = 60;
+  assert(!('wreck' in open(A)) && !JSON.stringify(E.viewFor(s, A).skirmish).includes('wreck'), 'what the wrecks hold is told to nobody beforehand');
   s.players[B].bot = false;
   check.deepEqual(E.skirmishSetup(s).auto, [0, 1, 2].filter((i) => i !== B));
   s.players[B].bot = true;
@@ -722,6 +735,38 @@ function liveScenario() {
   assert(!/fish/.test(JSON.stringify(seen(-1))) && !/1 fish/.test(JSON.stringify(E.viewFor(s, -1).log.slice(-1))), 'which card went is shown to somebody who only watches');
   assert(E.settleSkirmish(s, [{ pi: A, res: 'timber' }]) === false && s.players[B].hand.timber === 2, 'a raid is settled once');
   checkInvariants(s);
+
+  // ---- what the sea brought: only what the wrecks of this raid held, to anybody who was in it, and out of the bank
+  t.set(A, {}); t.set(C, {}); t.set(B, { timber: 1, fish: 1 });
+  t.raid(A);
+  s.skirmish.wreck = ['pearl', 'stone'];
+  E.settleSkirmish(s, [{ pi: A, res: 'fish' }], [{ pi: B, res: 'pearl' }, { pi: C, res: 'stone' }, { pi: A, res: 'pearl' }, { pi: A, res: 'reed' }, { pi: 7, res: 'stone' }, null, 'stone', { pi: A }, { pi: String(A), res: 'stone' }]);
+  check.deepEqual([s.players[A].hand, s.players[B].hand, s.players[C].hand].map((h) => Object.entries(h).filter(([, n]) => n).map(([r, n]) => r + n).join()), ['fish1', 'timber1,pearl1', 'stone1']);
+  check.equal(t.said(A), 'You raid Ben and take 1 fish. From the wrecks: Ben saves 1 pearl and Cy saves 1 stone.');
+  check.equal(t.said(B), 'Ann raids you and takes 1 fish. From the wrecks: You save 1 pearl and Cy saves 1 stone.');
+  check.equal(t.said(C), 'Ann raids Ben and takes 1 fish. From the wrecks: Ben saves 1 pearl and you save 1 stone.');
+  check.equal(t.said(-1), 'Ann raids Ben and takes 1 card. From the wrecks: Ben saves 1 card and Cy saves 1 card.');
+  check.deepEqual(seen(A).haul, [{ pi: B, res: 'pearl' }, { pi: C, res: 'stone' }]);
+  check.deepEqual([seen(-1).haul, seen(-1).taken], [[{ pi: B, res: null }, { pi: C, res: null }], 1]); // what the sea brought is not loot
+  checkInvariants(s);
+  t.set(A, {}); t.set(C, {}); t.set(B, { fish: 1 });
+  t.raid(A);
+  s.skirmish.wreck = ['pearl', 'pearl'];
+  E.settleSkirmish(s, [], [{ pi: A, res: 'pearl' }, { pi: A, res: 'pearl' }, { pi: A, res: 'pearl' }]);
+  assert(s.players[A].hand.pearl === 2 && s.players[B].hand.fish === 1, 'no more comes out of the wrecks than they held');
+  check.equal(t.said(A), 'Ben beats back your raid. Nothing is taken. From the wrecks: You save 2 pearl.');
+  check.equal(t.said(-1), "Ben beats back Ann's raid. Nothing is taken. From the wrecks: Ann saves 2 cards.");
+  for (const junk of [undefined, null, 'pearl', 3, {}, [[]], [{}], { 0: { pi: A, res: 'pearl' }, length: 1 }]) {
+    t.set(A, {}); t.set(B, { fish: 1 });
+    t.raid(A);
+    assert(E.settleSkirmish(s, [], junk) === true && E.handSize(s.players[A].hand) === 0 && seen(A).haul.length === 0, 'a haul that is no list is no haul');
+  }
+  t.raid(A);
+  delete s.skirmish.wreck; // a raid that was saved before there were wrecks has none
+  E.settleSkirmish(s, [], [{ pi: A, res: 'pearl' }]);
+  assert(E.handSize(s.players[A].hand) === 0 && seen(A).haul.length === 0 && E.skirmishSetup(s) === null, 'a raid without wrecks hands nothing out');
+  s.lastSkirmish = { id: 3, turn: 1, leader: A, victim: B, cap: 1, sides: [[A], [B], [C]], lead: 0, guard: 1, loot: [], taken: 0 };
+  check.deepEqual(seen(A).haul, []); // and one that ended before there were any shows none
 
   // ---- the loot is only ever what the raid allows and what is really there
   t.set(A, {}); t.set(C, {}); t.set(B, { timber: 1, fish: 1 });
@@ -925,6 +970,9 @@ function arenaScenario() {
     }
     check.deepEqual([...seen].sort(), raiding);
     assert(w.size === 2 * (w.R + arena.RIM) && w.c.x === w.size / 2, 'the island is not in the middle of its map');
+    assert(w.shore.length >= 2 && w.shore.every((p) => arena.beachAt(w, p.x, p.y) === -1 && near(dist(p, w.c), w.R - arena.DRIFT, 1e-9)
+      && w.huts.every((o) => dist(o, p) > o.r + arena.STORE + arena.BODY) && dist(p, w.village) > 5), 'a wreck comes ashore on a beach, in a hut or in the village');
+    assert(w.shore.every((p, i) => w.shore.every((q, j) => i === j || dist(p, q) > 4)), 'two wrecks come ashore in one place');
   }
   assert(arena.plan(6, 6, 0, 1).R > arena.plan(2, 2, 0, 1).R && arena.plan(99, 2, 0, 1).R === arena.ISLAND.max, 'the island does not grow with the table');
   for (const bad of [undefined, null, 7, 'toString', 'constructor', ['barbarian'], {}]) assert(!arena.isHero(bad), 'that is no character');
@@ -1006,7 +1054,7 @@ function arenaScenario() {
   run(sim, 0.5);
   assert(near(dist(r, top), arena.LOADED * 0.5, 0.03), 'a raider with a card is slower');
   until(sim, () => sim.over);
-  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish' }], why: 'full' });
+  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish' }], haul: [], why: 'full' });
   assert(happened(sim, 'home', 0) && happened(sim, 'over', 'full') && arena.frame(sim, -1).ph === 2 && arena.frame(sim, -1).got === 1 && r.took === 1 && r.carry === null,
     'a card that reaches the raider\'s own beach is theirs, and with that the raid on a hut is over');
   const done = JSON.stringify(sim.figures);
@@ -1031,7 +1079,7 @@ function arenaScenario() {
     arena.step(sim, TICK, rng);
     check.equal(sim.loot.length, n);
   }
-  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish' }, { pi: 0, res: 'fish' }], why: 'full' });
+  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish' }, { pi: 0, res: 'fish' }], haul: [], why: 'full' });
   check.equal(make({ cap: 2, hand: { fish: 1 } }).cap, 1); // never more than there is
 
   // ---- strikes
@@ -1089,7 +1137,7 @@ function arenaScenario() {
   act(sim, 1, { strike: true });
   assert(r.carry === null && sim.pool.fish === 1 && sim.cards.length === 1 && near(sim.cards[0].x, P.x) && near(sim.cards[0].y, P.y) && sim.cards[0].res === 'fish'
     && happened(sim, 'hit', 1, 0, 1), 'a raider who is hit drops the card where they stood');
-  check.deepEqual([arena.frame(sim, 0).c, arena.frame(sim, 1).c, arena.frame(sim, -1).c], [[[n2(P.x), n2(P.y), 4]], [[n2(P.x), n2(P.y), 4]], [[n2(P.x), n2(P.y), 9]]]); // which card it is, is not for somebody watching
+  check.deepEqual([arena.frame(sim, 0).c, arena.frame(sim, 1).c, arena.frame(sim, -1).c], [[[n2(P.x), n2(P.y), 4, 0]], [[n2(P.x), n2(P.y), 4, 0]], [[n2(P.x), n2(P.y), 9, 0]]]); // which card it is, is not for somebody watching (the last says whether the sea brought it)
   arena.input(sim, 1, { x: P.x + 0.3, y: P.y });
   run(sim, arena.LOOSE - 2 * TICK);
   assert(sim.cards.length === 1 && dist(g, sim.cards[0]) < arena.PICK, 'a card that was dropped lies for a moment before anybody can take it');
@@ -1137,7 +1185,7 @@ function arenaScenario() {
   assert(r.carry === 'fish' && !sim.cards.length && happened(sim, 'pick', 0) && sim.t - struck >= arena.LOOSE - 1e-9 && sim.t - struck < arena.LOOSE + 0.1, 'another raider who is by the card picks it up');
   arena.input(sim, 0, shore(sim, 0, w.R - 1));
   until(sim, () => sim.over);
-  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish' }], why: 'full' }); // it is theirs now
+  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish' }], haul: [], why: 'full' }); // it is theirs now
   sim = three({ cap: 2 });
   [r, g, c] = sim.figures;
   park(sim, g);
@@ -1192,9 +1240,208 @@ function arenaScenario() {
   place(r, P.x, P.y);
   run(sim, 3);
   assert(sim.over && near(sim.t, 2, TICK) && happened(sim, 'over', 'time'), 'the raid ends when time is up');
-  check.deepEqual(arena.outcome(sim), { loot: [], why: 'time' }); // a card that is not home is not loot
+  check.deepEqual(arena.outcome(sim), { loot: [], haul: [], why: 'time' }); // a card that is not home is not loot
   check.equal(make().time, arena.TIME);
   check.equal(make({ ready: undefined }).t, -arena.READY);
+
+  // ---- hearts: a hit costs one, and whoever has none left is carried back to where they landed
+  sim = make();
+  [r, g] = sim.figures;
+  const landing = { x: r.x, y: r.y };
+  check.deepEqual([r.hearts, g.hearts, arena.frame(sim, 0).f[0][10], arena.frame(sim, 0).f[0][12]], [arena.HEARTS, arena.HEARTS, arena.HEARTS, 0]);
+  for (let left = arena.HEARTS - 1; left > 0; left--) {
+    place(r, P.x, P.y); place(g, P.x + 0.9, P.y);
+    act(sim, 1, { strike: true });
+    assert(r.hearts === left && r.away === 0 && near(r.stun, arena.STUN) && happened(sim, 'hit', 1, 0, 0, left) && !happened(sim, 'out') && !flag(sim, 0, 0, 'away') && arena.frame(sim, 0).f[0][10] === left, 'a hit costs a heart');
+    run(sim, arena.STUN + arena.COOLDOWN + arena.SHIELD);
+  }
+  give(sim, r, 'fish');
+  place(r, P.x, P.y); place(g, P.x + 0.9, P.y);
+  const struckAt = sim.t;
+  act(sim, 1, { strike: true });
+  assert(r.hearts === 0 && near(r.away, arena.AWAY) && r.carry === null && sim.cards.length === 1 && happened(sim, 'hit', 1, 0, 1, 0) && happened(sim, 'out', 0, 1)
+    && flag(sim, 0, 0, 'away') && flag(sim, 0, 0, 'down') && arena.frame(sim, 0).f[0][12] === Math.ceil(r.away * 10), 'the hit that takes the last heart puts a figure out of the fight, and it drops its card');
+  const lay = { x: r.x, y: r.y };
+  arena.input(sim, 0, { x: P.x - 3, y: P.y, strike: true, small: true });
+  run(sim, arena.LIE - 0.2);
+  assert(near(r.x, lay.x) && near(r.y, lay.y) && r.cd === 0 && r.a1 === 0, 'it lies where it fell for a moment, and does nothing');
+  g.cd = 0;
+  act(sim, 1, { strike: true });
+  assert(r.hearts === 0 && happened(sim, 'miss', 1), 'and nobody strikes it again');
+  run(sim, 0.4);
+  assert(near(r.x, landing.x) && near(r.y, landing.y) && arena.atHome(r) && r.away > 0 && r.hearts === 0, 'then it is back where it landed, still out of the fight');
+  arena.input(sim, 0, { x: P.x, y: P.y });
+  run(sim, 0.5);
+  assert(near(r.x, landing.x) && near(r.y, landing.y), 'and does not walk yet');
+  until(sim, () => r.away === 0);
+  assert(r.hearts === arena.HEARTS && happened(sim, 'in', 0) && near(sim.t - struckAt, arena.AWAY, 2 * TICK) && !flag(sim, 0, 0, 'away') && arena.frame(sim, 0).f[0][12] === 0, 'after a few seconds it is back in, with all its hearts');
+  run(sim, 0.5);
+  assert(dist(r, landing) > 0.5, 'and walks again');
+  // a defender is carried back to the village
+  sim = make();
+  [r, g] = sim.figures;
+  g.hearts = 1;
+  place(g, P.x, P.y); place(r, P.x + 0.9, P.y);
+  act(sim, 0, { strike: true });
+  assert(happened(sim, 'out', 1, 0) && dist(g, sim.w.village) > 3, 'a defender can lose their last heart too');
+  run(sim, arena.LIE + 0.1);
+  assert(g.away > 0 && g.hearts === 0 && near(dist(g, sim.w.village), 0), 'a defender without a heart is back in the village');
+  // what stops a hit saves the heart
+  sim = duel('wizard', 'knight');
+  [r, g] = sim.figures;
+  place(r, P.x, P.y); place(g, P.x + 0.9, P.y);
+  act(sim, 0, { strike: true });
+  assert(g.hearts === arena.HEARTS && g.stun === 0 && happened(sim, 'block', 0, 1), 'a hit that the Knight\'s shield stops costs no heart');
+
+  // ---- the stores are shut when the first part of the raid is over
+  check.deepEqual([30, 45, 60, 90, 10].map((time) => [make({ time }).shutAt, make({ time }).fogAt]), [[15, 22.5], [18, 33.75], [24, 45], [36, 75], [10, 7.5]]);
+  sim = three({ cap: 2 });
+  [r, g, c] = sim.figures;
+  w = sim.w;
+  park(sim, g);
+  give(sim, r, 'fish');
+  place(r, Q.x, Q.y); place(c, w.stores[3].x, w.stores[3].y);
+  sim.t = sim.shutAt - TICK / 2;
+  arena.step(sim, TICK, rng);
+  assert(happened(sim, 'shut') && !sim.over && arena.frame(sim, 0).shut === sim.shutAt * 1000, 'the screens are told when the stores are shut, and the raid goes on for a card that is out');
+  run(sim, arena.GRAB + 0.3);
+  assert(c.carry === null && c.grab === 0 && c.store === 3 && sim.pool.fish === 1, 'a store that is shut gives no card');
+  place(g, Q.x + 0.9, Q.y); g.cd = 0;
+  act(sim, 1, { strike: true });
+  assert(r.carry === null && sim.cards.length === 1 && !sim.over, 'a card that lies on the ground is still to be had');
+  park(sim, g);
+  place(c, Q.x + 0.2, Q.y);
+  until(sim, () => c.carry !== null);
+  arena.input(sim, 2, shore(sim, 2, w.R - 1));
+  until(sim, () => sim.over);
+  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 2, res: 'fish' }], haul: [], why: 'full' }); // one of the two it might have taken: there is nothing more to be had
+  // a raid that has taken nothing by then is beaten back
+  sim = make();
+  sim.t = sim.shutAt - TICK / 2;
+  arena.step(sim, TICK, rng);
+  assert(sim.over && happened(sim, 'over', 'full'), 'a raid with shut stores and no card out is over');
+  check.deepEqual(arena.outcome(sim), { loot: [], haul: [], why: 'full' });
+  // and so is one whose last card was put back
+  sim = make();
+  [r, g] = sim.figures;
+  sim.cards.push({ x: P.x, y: P.y, res: 'fish', t: 1 });
+  sim.pool.fish--;
+  park(sim, r);
+  place(g, P.x + 2, P.y);
+  sim.t = sim.shutAt + 1;
+  arena.step(sim, TICK, rng);
+  assert(!sim.over, 'a raid ended with a card on the ground');
+  arena.input(sim, 1, { x: P.x, y: P.y });
+  until(sim, () => sim.over);
+  assert(sim.pool.fish === 2 && sim.why === 'full' && !sim.loot.length, 'once the last card is back in its store, the raid is beaten back');
+
+  // ---- what the sea brings: a wreck, twice, with a card for anybody
+  sim = three({ wreck: ['pearl', 'stone', 'gold', 'fish'] });
+  [r, g, c] = sim.figures;
+  w = sim.w;
+  let [W0, W1] = sim.wrecks;
+  check.deepEqual(sim.wrecks.map((x) => [x.cards, x.landed, x.n]), [[['pearl'], false, 1], [['stone'], false, 1]]); // one card each, and no more than there are wrecks
+  assert(sim.wrecks.every((x) => w.shore.some((p) => p.x === x.x && p.y === x.y)) && dist(W0, W1) > 4, 'the two wrecks come ashore in different places');
+  for (let i = 0; i < 12; i++) { // at a bigger table: the first near whoever moved the fog, the last far from them
+    const big = make({ id: i, sides: [[0], [1], [2], [3], [4]], lead: i % 5, guard: (i + 1) % 5, wreck: ['pearl', 'stone'] });
+    const mine = big.w.lands[i % 5], by = big.w.shore.map((p) => dist(p, mine)).sort((a, b) => a - b);
+    assert(near(dist(big.wrecks[0], mine), by[0], 1e-6) && near(dist(big.wrecks[1], mine), by[by.length - 1], 1e-6) && by[by.length - 1] > by[0] + 4, 'the first wreck comes ashore near whoever moved the fog, the second far from it');
+  }
+  assert(W0.at === sim.shutAt && W1.at > W0.at + 5 && W1.at < sim.fogAt, 'the first comes as the stores are shut, the second before the fog');
+  check.deepEqual(arena.frame(sim, 0).x, [[n2(W0.x), n2(W0.y), 0, 1, Math.round(W0.at * 1000), n2(W0.a), 1], [n2(W1.x), n2(W1.y), 0, 1, Math.round(W1.at * 1000), n2(W1.a), 1]]);
+  check.deepEqual([make().wrecks, make({ wreck: 'pearl' }).wrecks, make({ wreck: ['gold'] }).wrecks, make({ wreck: ['pearl'] }).wrecks.length], [[], [], [], 1]);
+  // every length a table can choose has both; a wreck that would come in the last seconds of a shorter raid does not come
+  check.deepEqual([30, 45, 60, 90, 21, 19, 14].map((time) => make({ time, wreck: ['pearl', 'stone'] }).wrecks.map((x) => Math.round(x.at * 100) / 100)), [[15, 23.25], [18, 32.85], [24, 43.8], [36, 65.7], [15], [], []]);
+  assert([30, 45, 60, 90].every((time) => make({ time, wreck: ['pearl', 'stone'] }).wrecks.every((x) => x.at <= time - arena.WRECK_LEAST)), 'a wreck comes too late to be of use');
+  park(sim, g);
+  place(c, W0.x, W0.y);
+  run(sim, arena.GRAB + 0.3);
+  assert(c.carry === null && c.grab === 0, 'a wreck that is still at sea holds nothing to take');
+  sim.t = W0.at - TICK / 2;
+  arena.step(sim, TICK, rng);
+  assert(W0.landed && !W1.landed && happened(sim, 'wreck', null, null, 0) && happened(sim, 'shut') && !sim.over && arena.frame(sim, 0).x[0][2] === 1, 'the wreck comes ashore, and the raid goes on for what it holds');
+  until(sim, () => c.carry !== null);
+  assert(c.carry === 'pearl' && c.sea && !W0.cards.length && happened(sim, 'grab', 2, 5) && flag(sim, 0, 2, 'sea') && arena.frame(sim, 0).x[0][3] === 0 && sim.t - W0.at < arena.GRAB + 0.1, 'whoever stands at a wreck takes its card');
+  assert(sum(sim.pool) === 2 && !sim.loot.length, 'a card out of a wreck is none of the stores\'');
+  // it can be knocked out of a raider's hands, and then the defender may have it too
+  place(g, c.x + 0.9, c.y); g.cd = 0;
+  act(sim, 1, { strike: true });
+  assert(c.carry === null && !c.sea && sim.cards.length === 1 && sim.cards[0].sea === true && arena.frame(sim, 0).c[0][3] === 1, 'a card out of a wreck that is dropped lies there as one');
+  const fell = { x: sim.cards[0].x, y: sim.cards[0].y };
+  park(sim, c);
+  arena.input(sim, 1, fell);
+  until(sim, () => g.carry !== null);
+  assert(g.carry === 'pearl' && g.sea && !sim.cards.length && happened(sim, 'pick', 1) && sum(sim.pool) === 2, 'a defender picks it up, and it does not go into a store');
+  arena.input(sim, 1, w.village);
+  until(sim, () => g.carry === null);
+  check.deepEqual(sim.haul, [{ pi: 1, res: 'pearl' }]);
+  assert(g.hauled === 1 && dist(g, w.village) <= arena.DROP && dist(g, w.village) > arena.DROP - 0.3 && happened(sim, 'home', 1, null, 1) && !sim.loot.length && !sim.over
+    && arena.frame(sim, 2).hauled === 1 && arena.frame(sim, 2).f[1][11] === 1 && arena.frame(sim, 2).got === 0, 'a defender has it home in the middle of the village');
+  // the second one: a raider carries its card to their own beach
+  place(r, W1.x, W1.y);
+  sim.t = W1.at - TICK / 2;
+  arena.step(sim, TICK, rng);
+  assert(W1.landed && happened(sim, 'wreck', null, null, 1), 'the second wreck never came');
+  until(sim, () => r.carry !== null);
+  assert(r.carry === 'stone' && r.sea && happened(sim, 'grab', 0, 6), 'the second wreck holds the second card');
+  arena.input(sim, 0, shore(sim, 0, w.R - 1));
+  until(sim, () => sim.over);
+  check.deepEqual(arena.outcome(sim), { loot: [], haul: [{ pi: 1, res: 'pearl' }, { pi: 0, res: 'stone' }], why: 'full' }); // all the sea brought is home: nothing is left to fight for
+  assert(r.hauled === 1 && r.took === 0 && happened(sim, 'home', 0, null, 1) && sim.t < sim.time, 'a raider has a wreck\'s card home on their own beach');
+  // a card of the stores and one of a wreck at once: each counts for itself
+  sim = three({ cap: 1, wreck: ['pearl'] });
+  [r, g, c] = sim.figures;
+  [W0] = sim.wrecks;
+  park(sim, g);
+  give(sim, r, 'fish');
+  place(r, shore(sim, 0, w.R - 3).x, shore(sim, 0, w.R - 3).y);
+  arena.input(sim, 0, shore(sim, 0, w.R - 1));
+  until(sim, () => sim.loot.length === 1);
+  assert(!sim.over && arena.frame(sim, 0).got === 1, 'a raid whose loot is home goes on for the wreck');
+  place(r, W0.x, W0.y);
+  sim.t = W0.at;
+  until(sim, () => r.carry !== null);
+  assert(r.carry === 'pearl' && r.sea, 'whoever has had a card of the stores may still have one of the wreck');
+  place(c, W0.x + ((w.c.x - W0.x) / dist(W0, w.c)) * 0.9, W0.y + ((w.c.y - W0.y) / dist(W0, w.c)) * 0.9); // next to it, on the island's side
+  act(sim, 2, { strike: true });
+  assert(r.carry === null && sim.cards.length === 1 && sim.cards[0].sea, 'the card of the wreck was not knocked out of their hands');
+  place(r, Q.x, Q.y);
+  arena.input(sim, 2, sim.cards[0]);
+  until(sim, () => c.carry !== null);
+  arena.input(sim, 2, shore(sim, 2, w.R - 1));
+  until(sim, () => sim.over);
+  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish' }], haul: [{ pi: 2, res: 'pearl' }], why: 'full' });
+  // a wreck nobody goes to keeps the raid open until time is up
+  sim = make({ time: 20, wreck: ['pearl'] });
+  run(sim, 25);
+  check.deepEqual([arena.outcome(sim), near(sim.t, 20, TICK)], [{ loot: [], haul: [], why: 'time' }, true]);
+
+  // ---- the fog: towards the end, nobody sees far
+  sim = three({ heroes: { 0: 'ranger', 1: 'ranger', 2: 'ranger' } }); // (nobody here hides by themselves)
+  [r, g, c] = sim.figures;
+  place(r, Q.x, Q.y); place(g, Q.x + arena.FOG.see - 0.5, Q.y); park(sim, c);
+  sim.cards.push({ x: c.x + 2, y: c.y, res: 'fish', t: 0 });
+  sim.pool.fish--;
+  sim.t = sim.fogAt - 1.5 * TICK;
+  arena.step(sim, TICK, rng);
+  assert(!happened(sim, 'fog') && arena.sees(sim, 0, c) && arena.sees(sim, 2, r) && Array.isArray(arena.frame(sim, 0).f[2]) && arena.frame(sim, 0).c.length === 1, 'before the fog everybody sees the whole island');
+  arena.step(sim, TICK, rng);
+  assert(happened(sim, 'fog') && arena.frame(sim, 0).fog === sim.fogAt * 1000 && dist(c, r) > arena.FOG.see && dist(c, g) > arena.FOG.see, 'the screens are told when the fog rolls in');
+  assert(arena.sees(sim, 0, g) && arena.sees(sim, 1, r) && !arena.sees(sim, 0, c) && !arena.sees(sim, 1, c) && !arena.sees(sim, 2, r) && !arena.sees(sim, 2, g) && arena.sees(sim, 2, c), 'in the fog a figure is seen from near only');
+  assert(arena.frame(sim, 0).f[2] === 0 && Array.isArray(arena.frame(sim, 0).f[1]) && arena.frame(sim, 2).f[0] === 0 && arena.frame(sim, 2).f[1] === 0, 'and a screen is not told where the others are');
+  assert(!arena.frame(sim, 0).c.length && !arena.frame(sim, 1).c.length && arena.frame(sim, 2).c.length === 1, 'nor where a card lies');
+  assert(arena.sees(sim, -1, c) && arena.frame(sim, -1).f.every(Array.isArray) && arena.frame(sim, -1).c.length === 1, 'somebody who only watches sees through it');
+  place(g, Q.x + arena.FOG.see + 0.5, Q.y);
+  assert(!arena.sees(sim, 0, g) && !arena.sees(sim, 1, r), 'a step too far, and they lose each other');
+  sim.over = true;
+  assert(arena.frame(sim, 0).f.every(Array.isArray), 'once it is over, everybody sees how it stands');
+  // teammates see for each other
+  sim = teams();
+  [r1, r2, g1, g2] = sim.figures;
+  place(r1, T.x, T.y); place(g1, T.x + 2, T.y); park(sim, r2); place(g2, sim.w.c.x - (sim.w.R - 3), sim.w.c.y); // (one defender out at the island's end)
+  sim.t = sim.fogAt;
+  assert(dist(r2, g1) > arena.FOG.see && dist(r2, g2) > arena.FOG.see && dist(r1, g2) > arena.FOG.see, 'the figures of this check do not stand where they should');
+  assert(arena.sees(sim, 0, g1) && Array.isArray(arena.frame(sim, 0).f[g1.i]) && !arena.sees(sim, 0, g2) && arena.frame(sim, 0).f[g2.i] === 0 && arena.sees(sim, 0, r2), 'what a teammate sees, you see');
 
   // ---- a figure nobody steers is steered by the game
   sim = fresh();
@@ -1478,52 +1725,78 @@ function arenaScenario() {
 
   // ---- whole fights with nobody steering: nothing breaks, and no side walks over the others
   const fights = (sides, lead, guard, cap, n) => {
-    let cards = 0, back = 0, byLead = 0, time = 0;
+    let cards = 0, back = 0, byLead = 0, time = 0, sea = 0, seaGuard = 0, outs = 0, late = 0;
     for (let i = 0; i < n; i++) {
       const hand = [{ timber: 2, stone: 2, reed: 2, fish: 2, pearl: 2 }, { fish: 3, pearl: 1 }, { timber: 1 }][i % 3];
       const total = sum(hand);
       const heroes = Object.fromEntries(sides.flat().map((pi) => [pi, arena.HERO_IDS[(pi * 5 + i) % 6]]));
-      const f = arena.create({ id: i, sides, lead, guard, heroes, auto: sides.flat(), cap, hand, resources: R, ready: 0 }, rng);
+      const wreck = [R[i % 5], R[(i * 3 + 1) % 5]];
+      const f = arena.create({ id: i, sides, lead, guard, heroes, auto: sides.flat(), cap, hand, resources: R, ready: 0, wreck }, rng);
       while (!f.over) {
         arena.step(f, 1 / 15, rng);
-        const carried = f.figures.filter((x) => x.carry).length;
-        assert(sum(f.pool) + carried + f.cards.length + f.loot.length === total, 'a card appeared or vanished in a fight');
-        assert(Object.values(f.pool).every((v) => v >= 0) && carried + f.cards.length + f.loot.length <= f.cap, 'a fight took more than it may');
+        const held = (of) => f.figures.filter((x) => x.carry && !!x.sea === of).length + f.cards.filter((x) => !!x.sea === of).length;
+        assert(sum(f.pool) + held(false) + f.loot.length === total, 'a card appeared or vanished in a fight');
+        assert(f.wrecks.reduce((k, x) => k + x.cards.length, 0) + held(true) + f.haul.length === wreck.length, 'a card of a wreck appeared or vanished');
+        assert(Object.values(f.pool).every((v) => v >= 0) && held(false) + f.loot.length <= f.cap, 'a fight took more than it may');
+        assert(f.t < f.shutAt + 0.1 || held(false) + f.loot.length <= Math.max(f.loot.length, 1) * f.cap, 'a store gave a card after it was shut');
         for (const x of f.figures) {
           assert(Number.isFinite(x.x) && Number.isFinite(x.y) && dist(x, f.w.c) <= f.w.R - arena.BODY + 1e-6, 'a figure left the island');
           assert(f.w.huts.every((o) => dist(x, o) >= o.r + arena.BODY - 1e-6), 'a figure stands in a hut');
           assert([-1, x.side].includes(arena.beachAt(f.w, x.x, x.y)), 'a figure stands on somebody else\'s beach');
-          assert(!x.guard || !x.carry, 'a defender carries a card');
+          assert(!x.guard || !x.carry || x.sea, 'a defender carries a card of the stores');
+          assert(x.hearts >= 0 && x.hearts <= arena.HEARTS && (x.away > 0) === (x.hearts === 0), 'a figure has no heart and fights on');
         }
-        for (const e of f.events) if (['hit', 'block', 'net', 'snatch'].includes(e[0])) assert(f.figures[e[1]].side !== f.figures[e[2]].side, 'a figure went for its own side');
+        for (const e of f.events) {
+          if (['hit', 'block', 'net', 'snatch'].includes(e[0])) assert(f.figures[e[1]].side !== f.figures[e[2]].side, 'a figure went for its own side');
+          if (e[0] === 'out') outs++;
+        }
         JSON.stringify(arena.frame(f, i % sides.length));
       }
-      assert(f.t <= f.time + 0.1 && (f.why === 'full') === (f.loot.length === f.cap) && (f.why === 'time') === (f.loot.length < f.cap), 'a fight ended wrongly');
+      // it ends when nothing is left to carry off, or when time is up
+      const open = f.wrecks.reduce((k, x) => k + x.cards.length, 0) + f.figures.filter((x) => x.carry).length + f.cards.length;
+      assert(f.t <= f.time + 0.1 && (f.why === 'full' ? open === 0 && f.haul.length === wreck.length && (f.loot.length === f.cap || f.t >= f.shutAt) : f.why === 'time' && f.t >= f.time - 0.1), 'a fight ended wrongly');
       const left = { ...hand };
       for (const l of f.loot) {
         assert(left[l.res] > 0 && !sides[guard].includes(l.pi) && sides.flat().includes(l.pi), 'loot that was never in the stores, or that a defender carried off');
         left[l.res]--;
       }
+      const drift = wreck.slice();
+      for (const l of f.haul) {
+        assert(drift.includes(l.res) && sides.flat().includes(l.pi), 'a card that no wreck held');
+        drift.splice(drift.indexOf(l.res), 1);
+      }
       cards += f.loot.length;
       byLead += f.loot.filter((l) => sides[lead].includes(l.pi)).length;
+      sea += f.haul.length;
+      seaGuard += f.haul.filter((l) => sides[guard].includes(l.pi)).length;
       time += f.t;
+      if (f.t >= f.fogAt) late++;
       if (!f.loot.length) back++;
     }
-    return { cards: cards / n, lead: byLead / n, back: back / n, time: time / n };
+    return { cards: cards / n, lead: byLead / n, back: back / n, time: time / n, sea: sea / n, seaGuard: seaGuard / n, outs: outs / n / sides.flat().length, late: late / n };
   };
   const solo = fights([[0], [1]], 0, 1, 1, 300), trio = fights([[0], [1], [2]], 2, 0, 1, 300), team = fights([[0, 2], [1, 3]], 1, 0, 1, 300), keep = fights([[0, 2], [1, 3]], 0, 1, 2, 300);
   const six = fights([[0], [1], [2], [3], [4], [5]], 3, 5, 1, 200), pairs = fights([[0, 3], [1, 4], [2, 5]], 1, 2, 2, 200);
-  assert([solo, trio, team, six].every((x) => x.cards > 0.45 && x.cards < 0.97), 'fights between bots are lopsided: ' + JSON.stringify({ solo, trio, team, six }));
-  assert(keep.cards > team.cards + 0.3 && keep.cards < 1.95 && pairs.cards > 1 && pairs.cards < 1.95, 'a keep is not worth more to raid than a hut: ' + JSON.stringify({ team, keep, pairs }));
-  assert(trio.lead > (trio.cards - trio.lead) * 1.3 && pairs.lead > (pairs.cards - pairs.lead) * 1.1 && six.lead > (six.cards - six.lead) / 4, 'moving the fog is not worth it: ' + JSON.stringify({ trio, pairs, six }));
-  assert([solo, trio, team, keep, six, pairs].every((x) => x.time > 6 && x.time < 27), 'fights between bots are over at once, or never end: ' + JSON.stringify({ solo, trio, team, keep, six, pairs }));
+  const all = { solo, trio, team, keep, six, pairs }, told = JSON.stringify(all, (k, v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v));
+  assert([solo, trio, team, six].every((x) => x.cards > 0.45 && x.cards < 0.99), 'fights between bots are lopsided: ' + told);
+  assert(keep.cards > team.cards + 0.3 && keep.cards < 1.95 && pairs.cards > 1 && pairs.cards < 1.95, 'a keep is not worth more to raid than a hut: ' + told);
+  assert(trio.lead > (trio.cards - trio.lead) * 1.3 && pairs.lead > (pairs.cards - pairs.lead) * 1.05 && six.lead > (six.cards - six.lead) / 4, 'moving the fog is not worth it: ' + told);
+  assert(Object.values(all).every((x) => x.back >= 0.01 && x.back < 0.3), 'a raid is never beaten back, or nearly always: ' + told);
+  // a raid of a minute lasts most of its minute: the stores, then the wrecks, and the fog at the end
+  assert(Object.values(all).every((x) => x.time > 40 && x.time < 58 && x.late > 0.9), 'fights between bots are over at once, or never end: ' + told);
+  // what the sea brings comes home, and the defenders get about a side's share of it: no more than half as much again, and not much less
+  const share = (x, sides) => x.seaGuard / (arena.WRECKS.length / sides);
+  assert(Object.values(all).every((x) => x.sea > 1.8) && [[solo, 2], [trio, 3], [team, 2], [keep, 2], [six, 6], [pairs, 3]].every(([x, sides]) => share(x, sides) > 0.6 && share(x, sides) < 1.5), 'the wrecks go to one side: ' + told);
+  assert(Object.values(all).every((x) => x.outs > 0.8 && x.outs < 4.5), 'nobody ever loses their hearts, or everybody all the time: ' + told);
   // the same dice give the same fight
   const again = () => JSON.stringify(arena.play({ id: 1, sides: [[0, 2], [1, 3]], lead: 0, guard: 1, cap: 2, hand: { fish: 2, reed: 1 }, resources: R }, mulberry32(5)));
   check.equal(again(), again());
   assert(JSON.parse(again()).over, 'a fight with nobody steering ends by itself');
-  console.log('Arena scenario: the island, stores, strikes, loose cards, beaches, the clock and all six characters behave. With nobody steering, a raid takes ' + solo.cards.toFixed(2)
+  console.log('Arena scenario: the island, stores, strikes, hearts, loose cards, beaches, wrecks, the fog, the clock and all six characters behave. With nobody steering, a raid of a minute lasts '
+    + Math.round(team.time) + ' seconds and takes ' + solo.cards.toFixed(2)
     + ' cards from a hut one against one, ' + team.cards.toFixed(2) + ' two against two (' + keep.cards.toFixed(2) + ' from a keep) and ' + trio.cards.toFixed(2)
-    + ' with three at the table, ' + trio.lead.toFixed(2) + ' of them to whoever moved the fog; ' + Math.round(team.back * 100) + '% are beaten back.');
+    + ' with three at the table, ' + trio.lead.toFixed(2) + ' of them to whoever moved the fog; ' + Math.round(team.back * 100) + '% are beaten back. Of the 2 cards out of the wrecks, '
+    + solo.seaGuard.toFixed(2) + ' go to the defender one against one and ' + trio.seaGuard.toFixed(2) + ' with three at the table; a figure loses all its hearts ' + team.outs.toFixed(1) + ' times in a raid.');
 }
 
 check.equal(E.normalizeOptions().style, 'tidewrights');

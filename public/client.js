@@ -19,6 +19,8 @@ const LORE = {
   heirloom: { name: 'Heirloom', icon: 'heirloom', text: 'Worth 1 renown. It stays secret until the game ends and never needs to be played.' },
 };
 const BUILD = ['walkway', 'hut', 'keep', 'lore'];
+// How many seconds a live raid is fought for at this table. (A game from before that could be chosen has half a minute.)
+const raidSecs = () => (S.skirmishTime > 0 ? Math.round(S.skirmishTime / 1000) : S.game ? S.game.options.raidTime || 30 : S.options.raidTime || 60);
 // How a raid is settled: the host chooses in the lobby.
 const RAID_HINTS = {
   live: 'Fought live: everybody lands on the island with their character',
@@ -169,7 +171,7 @@ const S = {
   game: null, board: null, boardId: null, builtBoardId: null,
   duelEnds: 0, duelTotal: 0, // the clock of the raid being fought: when it runs out (on this page's clock) and how long it is
   duelTime: 8000, // how long the server gives a raid
-  skirmishTime: 30000, // and how long a live raid is fought
+  skirmishTime: 0, // and a live raid, where the server overrides what the table chose (0: it does not)
   sound: store('sound') !== 'off',
   ui: null,
   online: false,
@@ -552,7 +554,7 @@ function applyState(msg) {
   S.duelEnds = msg.duelClock ? (msg.at || performance.now()) + msg.duelClock.left : 0;
   S.duelTotal = msg.duelClock ? msg.duelClock.total : 0;
   if (msg.duelTime > 0) S.duelTime = msg.duelTime;
-  if (msg.skirmishTime > 0) S.skirmishTime = msg.skirmishTime;
+  S.skirmishTime = msg.skirmishTime > 0 ? msg.skirmishTime : 0;
   rules = TideStyles.get((S.game ? S.game.options : S.options).style);
   // A live raid on screen that the table no longer knows (the game was ended,
   // or the raid was over before this page heard of it) is put away.
@@ -594,7 +596,8 @@ function noticeChanges(prev, g) {
 
   const topN = g.log.length ? g.log[g.log.length - 1].n : 0;
   if (prev) {
-    for (const e of g.log) if (e.n > ui.lastLogN && e.personal) toast(e.text);
+    // (how a raid went is not said over the raid's own screen, which is telling it: the line is in the log afterwards)
+    for (const e of g.log) if (e.n > ui.lastLogN && e.personal && !(ar && /\braids?\b/.test(e.text))) toast(e.text);
   }
   ui.lastLogN = topN;
 
@@ -1263,7 +1266,9 @@ function renderLobby() {
       h('div', { class: 'opt' }, h('div', null, 'Fair winds', h('div', { class: 'hint', text: 'Rolling doubles earns a free resource' })),
         seg(o.fairWinds ? 'on' : 'off', [['on', 'On'], ['off', 'Off']], (v) => setOpt({ fairWinds: v === 'on' }))),
       h('div', { class: 'opt' }, h('div', null, 'Raids', h('div', { class: 'hint', text: RAID_HINTS[o.raids] || RAID_HINTS.plain })),
-        seg(o.raids, [['live', 'Live'], ['duel', 'Duel'], ['plain', 'Plain']], (v) => setOpt({ raids: v })))),
+        seg(o.raids, [['live', 'Live'], ['duel', 'Duel'], ['plain', 'Plain']], (v) => setOpt({ raids: v }))),
+      live && h('div', { class: 'opt' }, h('div', null, 'Raid length', h('div', { class: 'hint', text: 'How long a live raid is fought for' })),
+        seg(String(o.raidTime || 60), [['30', '30s'], ['45', '45s'], ['60', '60s'], ['90', '90s']], (v) => setOpt({ raidTime: Number(v) })))),
     host
       ? [h('div', { class: 'row wrap' },
           h('button', { class: 'btn', text: '+ Add a bot', disabled: S.seats.length >= limit, onclick: () => send('addBot') }),
@@ -2343,8 +2348,8 @@ function modalDiscard(g) {
 function modalRaid(g) {
   return sheet('Who do you raid?', 'fog', [
     h('p', { text: g.options.raids === 'live' ? (g.players.length > 2
-      ? 'Everybody lands on their island for ' + Math.round(S.skirmishTime / 1000) + ' seconds, and you land nearest the stores. A card belongs to whoever carries it to their own beach.'
-      : 'You land on their island for ' + Math.round(S.skirmishTime / 1000) + ' seconds, and you keep what you carry back to your beach.')
+      ? 'Everybody lands on their island for ' + raidSecs() + ' seconds, and you land nearest the stores. A card belongs to whoever carries it to their own beach.'
+      : 'You land on their island for ' + raidSecs() + ' seconds, and you keep what you carry back to your beach.')
       : g.options.raids === 'duel' ? 'You raid their stores: you strike, they guard.' : 'You take one random card from them.' }),
     h('div', { class: 'choice' }, g.turn.raidTargets.map((i) => {
       const p = g.players[i];
@@ -2849,6 +2854,7 @@ function arenaNo(el) {
 function arenaHeld(f, ability) {
   const sf = f.f[ar.me];
   if (f.ph !== 1 || !sf) return 'wait';
+  if (sf[2] & A.FLAG.away) return 'out';
   if (sf[2] & A.FLAG.down) return 'down';
   if (A.atHome(ar.fig)) return 'beach';
   if (sf[2] & (ability ? A.FLAG.mute : A.FLAG.blind)) return 'blind';
@@ -2925,6 +2931,10 @@ function arenaMine(now, dt, f) {
   // The game is steering it (I have been away, or have not touched it yet).
   if ((sf[2] & F.auto) && now - ar.lastInput > 1000) ar.mine = false;
   const held = f.ph !== 1 || (sf[2] & (F.down | F.dash)); // not begun, over, knocked down, or in a charge
+  if ((sf[2] & F.away) && Math.hypot(sf[0] - me.x, sf[1] - me.y) > 3) { // out of hearts: back where I landed, and staying there
+    me.x = sf[0]; me.y = sf[1];
+    me.tx = me.x; me.ty = me.y;
+  }
   if (!ar.mine || held) {
     const k = 1 - Math.exp(-dt * (held ? 18 : 12));
     me.x += (sf[0] - me.x) * k;
@@ -2958,33 +2968,50 @@ function arenaGoal(f, sf) {
   const name = (i) => ar.names[i];
   if (f.ph === 0) return ar.guard ? 'They are coming for your stores. Get ready!' : 'Get ready: take a card, and carry it to your beach.';
   if ((sf[2] & F.auto) && !ar.mine) return 'The game is steering your figure. Walk to take over.';
+  if (sf[2] & F.away) return 'No hearts left: you are back ' + (ar.guard ? 'in your village' : 'on your beach') + ' for a moment.';
   if (sf[2] & F.down) return 'Knocked down!';
   if (sf[2] & F.root) return 'Held fast by roots!';
   const carriers = f.f.map((x, i) => (x && x[3] ? i : -1)).filter((i) => i >= 0);
   const foe = carriers.find((i) => f.who[i][1] !== ar.side), mate = carriers.find((i) => f.who[i][1] === ar.side && i !== ar.me);
+  const shut = f.t >= f.shut;                              // the stores are shut
+  const wreck = (f.x || []).some((x) => x[2] && x[3]);     // a wreck lies ashore with a card in it
+  const coming = (f.x || []).find((x) => !x[2]);           // the next one to come
+  const sea = () => {                                      // what to do about what the sea brings, if anything
+    if (f.c.length) return 'A card is on the ground: grab it!';
+    if (wreck) return 'A wreck is ashore: stand at its chest to take the card.';
+    if (foe !== undefined) return name(foe) + ' has a card: knock it out of their hands.';
+    if (mate !== undefined) return name(mate) + ' has a card: keep the others away.';
+    if (coming) return coming[4] <= 8000 ? 'A wreck is coming in. Be there first!' : 'Another wreck will come ashore soon.';
+    return '';
+  };
   if (ar.guard) {
-    if (f.c.length) return 'A card is on the ground: touch it to put it back.';
-    if (foe !== undefined) return 'Stop ' + name(foe) + ': a hit knocks the card out of their hands.';
-    return 'Defend your stores: strike whoever comes for a card.';
+    if (sf[3]) return 'You have a card from the wreck: carry it to the middle of your village!';
+    if (f.c.some((c) => !c[3])) return 'A card is on the ground: touch it to put it back.';
+    const thief = carriers.find((i) => f.who[i][1] !== ar.side && !(f.f[i][2] & F.sea));
+    if (thief !== undefined) return 'Stop ' + name(thief) + ': a hit knocks the card out of their hands.';
+    if (!shut) return 'Defend your stores until they are shut: strike whoever comes for a card.';
+    return sea() || 'Your stores are shut.';
   }
-  if (sf[3]) return 'You have a card: run to your beach!';
-  if (f.c.length) return 'A card is on the ground: grab it!';
-  if (foe !== undefined) return name(foe) + ' has a card: knock it out of their hands.';
-  if (mate !== undefined) return name(mate) + ' has a card: keep the others away.';
-  return f.got >= f.cap ? '' : 'Stand at a chest to take a card.';
+  if (sf[3]) return (sf[2] & F.sea ? 'You have a card from the wreck' : 'You have a card') + ': run to your beach!';
+  if (!shut && f.got < f.cap && !f.c.length && foe === undefined && mate === undefined) return 'Stand at a chest to take a card.';
+  return sea() || (shut ? 'The stores are shut.' : '');
 }
 // Where the arrow at the edge of the screen should point: the thing I am after, when it is out of sight.
 function arenaTarget(f, sf) {
   if (ar.me < 0 || !sf || f.ph === 2) return null;
   const me = ar.fig;
   const near = (list) => list.reduce((best, o) => (!best || Math.hypot(o.x - me.x, o.y - me.y) < Math.hypot(best.x - me.x, best.y - me.y) ? o : best), null);
-  if (sf[3] && !ar.guard) return { ...A.homePoint(me), text: 'Your beach' };
+  if (sf[3]) return ar.guard ? { x: ar.w.village.x, y: ar.w.village.y, text: 'Your village' } : { ...A.homePoint(me), text: 'Your beach' };
   const loose = near(f.c.map((c) => ({ x: c[0], y: c[1] })));
   if (loose) return { ...loose, text: 'Card' };
   const carrier = near(f.f.map((x, i) => (x && x[3] && f.who[i][1] !== ar.side ? { x: x[0], y: x[1] } : null)).filter(Boolean));
   if (carrier) return { ...carrier, text: 'Card' };
   if (f.f.some((x, i) => x && x[3] && i !== ar.me)) return null; // my teammate has it
-  return { x: ar.w.village.x, y: ar.w.village.y, text: 'Chests' };
+  const shut = f.t >= f.shut;
+  if (!shut && f.got < f.cap) return ar.guard ? null : { x: ar.w.village.x, y: ar.w.village.y, text: 'Chests' };
+  // nothing (more) to be had from the stores: to the wreck, or to where the next one comes ashore
+  const wreck = near((f.x || []).filter((x) => (x[2] ? x[3] : x[4] <= 8000)).map((x) => ({ x: x[0], y: x[1] })));
+  return wreck ? { ...wreck, text: 'Wreck' } : null;
 }
 
 // Paints one of the three buttons anew, when what it shows has changed.
@@ -3031,10 +3058,11 @@ function arenaDraw() {
     const own = i === ar.me;
     const cur = own || ar.over ? f.f[i] : (k >= 0.5 ? q : p) || q || p;
     if (!cur) return null; // out of sight
+    const glide = p && q && Math.hypot(q[0] - p[0], q[1] - p[1]) < 5; // (not when it was carried across the island in one go)
     return {
-      x: own ? ar.fig.x : p && q ? p[0] + (q[0] - p[0]) * k : cur[0],
-      y: own ? ar.fig.y : p && q ? p[1] + (q[1] - p[1]) * k : cur[1],
-      flags: cur[2], carry: cur[3], store: cur[4], grab: cur[5],
+      x: own ? ar.fig.x : glide ? p[0] + (q[0] - p[0]) * k : cur[0],
+      y: own ? ar.fig.y : glide ? p[1] + (q[1] - p[1]) * k : cur[1],
+      flags: cur[2], carry: cur[3], store: cur[4], grab: cur[5], hearts: cur[10], away: cur[12],
     };
   });
 
@@ -3065,6 +3093,9 @@ function arenaDraw() {
   ar.pix.frame({
     now, dt, calm: calm(), figs, cards: f.c, walls: f.w || [], clouds: f.k || [], pool: f.pool || null,
     got: f.got, cap: f.cap, left: clamp(f.n - Math.max(0, clock), 0, f.n), total: f.n, cam,
+    // the stores are shut after so long, the fog comes after so long, and what the sea brings
+    hearts: A.HEARTS, wrecks: f.x || [], hauled: f.hauled || 0,
+    shutIn: Number.isFinite(f.shut) ? f.shut - Math.max(0, clock) : undefined, fogIn: Number.isFinite(f.fog) ? f.fog - clock : undefined,
     me: sf ? { reach: A.reach(ar.fig), ready: !held && now >= ar.cdEnds } : null,
     goal: ar.over ? '' : arenaGoal(f, sf),
     how: sf && !ar.over && !ar.mine && clock > -2200 && clock < 6000
@@ -3081,7 +3112,7 @@ function arenaDraw() {
   const state = held || (now < ar.cdEnds ? 'cool' : 'ready');
   arenaPaint(ar.btn.strike, {
     tone: 'strike', size: 30, icon: { tile: X.TILES[X.GEAR[ar.hero].weapon] }, key: ar.touch ? '' : 'Space', got: TideRaidView.loaded(),
-    label: { wait: f.ph === 2 ? 'Over' : 'Ready?', down: 'Down!', beach: 'Safe', blind: 'Blind', cool: 'Strike', ready: 'Strike' }[state],
+    label: { wait: f.ph === 2 ? 'Over' : 'Ready?', out: 'Out!', down: 'Down!', beach: 'Safe', blind: 'Blind', cool: 'Strike', ready: 'Strike' }[state],
     state: state === 'ready' || state === 'cool' ? state : 'off',
     p: state === 'cool' ? Math.ceil(clamp((ar.cdEnds - now) / (A.COOLDOWN * 1000), 0, 1) * 16) / 16 : 0,
   });
@@ -3110,6 +3141,9 @@ function arenaEvents(f) {
     const who = Number.isInteger(e[1]) ? f.f[e[1]] : null;
     const other = Number.isInteger(e[2]) && e[0] !== 'grab' ? f.f[e[2]] : null;
     if (e[0] === 'go') { tone([523, 784], 0.1); continue; }
+    if (e[0] === 'wreck') { tone([131, 196, 262], 0.12, 0.1); buzz(60); continue; } // a horn
+    if (e[0] === 'shut') { tone([330, 247], 0.08, 0.09); continue; }
+    if (e[0] === 'fog') { tone([110, 98], 0.24, 0.08); continue; }
     if (!who) continue;
     switch (e[0]) {
       case 'hit':
@@ -3118,6 +3152,10 @@ function arenaEvents(f) {
         else if (e[1] === me) tone([880, 1175], 0.06, 0.11);
         else tone([247], 0.05, 0.05);
         break;
+      case 'out':
+        if (e[1] === me) { tone([196, 147, 98], 0.12, 0.16); buzz(260); } else tone([147, 110], 0.07, 0.06);
+        break;
+      case 'in': if (e[1] === me) tone([392, 523], 0.07, 0.09); break;
       case 'block': tone([330, 330], 0.04, 0.06); break;
       case 'grab':
         if (ar.side >= 0) tone(mine(e[1]) ? [660, 880] : [440, 370], 0.06, 0.07);
@@ -3150,7 +3188,7 @@ function arenaOver(f) {
   ar.keys.clear();
   ar.ptr = null;
   stickUp();
-  const mine = ar.me >= 0 && f.f[ar.me] ? f.f.reduce((n, x, i) => n + (x && f.who[i][1] === ar.side ? x[9] : 0), 0) : 0;
+  const mine = ar.me >= 0 && f.f[ar.me] ? f.f.reduce((n, x, i) => n + (x && f.who[i][1] === ar.side ? x[9] + (x[11] || 0) : 0), 0) : 0; // out of the stores, and out of the wrecks
   const won = ar.me < 0 ? null : ar.guard ? f.got === 0 : mine > 0;
   if (won === true) tone([523, 659, 784], 0.1);
   else if (won === false) { tone([392, 311], 0.16); if (ar.guard) buzz(200); }
@@ -3177,21 +3215,23 @@ function arenaBanner() {
   const cards = (k) => k + (k === 1 ? ' card' : ' cards');
   // Who carried off how many, and which cards once the table's news is in.
   const last = g.lastSkirmish && g.lastSkirmish.id === ar.id ? g.lastSkirmish : null;
-  const took = f.who.map((x, i) => ({ pi: x[0], side: x[1], n: f.f[i] ? f.f[i][9] : 0 })).filter((x) => x.n > 0);
-  const mine = took.filter((x) => x.side === ar.side).reduce((s, x) => s + x.n, 0);
-  const mineOnly = took.filter((x) => x.pi === g.you).reduce((s, x) => s + x.n, 0);
+  // (`n` out of the stores, `sea` out of the wrecks)
+  const took = f.who.map((x, i) => ({ pi: x[0], side: x[1], n: f.f[i] ? f.f[i][9] : 0, sea: f.f[i] ? f.f[i][11] || 0 : 0 })).filter((x) => x.n + x.sea > 0);
+  const mine = took.filter((x) => x.side === ar.side).reduce((s, x) => s + x.n + x.sea, 0);
+  const mineOnly = took.filter((x) => x.pi === g.you).reduce((s, x) => s + x.n + x.sea, 0);
   const name = (pi) => (pi === g.you ? 'You' : g.players[pi] ? g.players[pi].name : 'Somebody');
   const victim = g.players[(last || g.skirmish || {}).victim] || g.players[ar.first(f.guard)];
   let text, won = null;
   if (ar.me < 0) text = n ? cards(n) + ' taken from ' + victim.name + '.' : victim.name + ' beats back the raid.';
   else if (ar.guard) { won = n === 0; text = n ? 'They get away with ' + cards(n) + '.' : 'Raid beaten back!'; }
   else if (mine > 0) { won = true; text = mineOnly ? 'You get away with ' + cards(mineOnly) + '!' : 'Your team gets away with ' + cards(mine) + '!'; }
-  else { won = false; text = n ? 'The loot goes to somebody else.' : 'Nobody gets away with a card.'; }
+  else { won = false; text = took.length ? 'The loot goes to somebody else.' : 'Nobody gets away with a card.'; }
+  const shown = (list, count, sea) => (last && last.loot ? (list || []).filter((l) => l.pi === count.pi).map((l) => ({ res: l.res || '', sea })) : Array.from({ length: sea ? count.sea : count.n }, () => ({ res: '', sea })));
   ar.result = {
     text, won,
     rows: took.map((x) => ({
       name: name(x.pi), color: colorOf(g.players[x.pi]),
-      cards: last && last.loot ? last.loot.filter((l) => l.pi === x.pi).map((l) => l.res || '') : Array.from({ length: x.n }, () => ''),
+      cards: shown(last && last.loot, x, false).concat(shown(last && last.haul, x, true)), // each { res, sea }: sea for one out of a wreck
     })),
   };
 }
@@ -3412,15 +3452,18 @@ function modalRules() {
       li('The roller then raids one ' + (teams ? 'opponent' : 'player') + ' with a building on that tile' + (duels || live ? ': see Raids.' : ' and takes a random card.'))),
     live && [h('h3', { text: 'Raids' }),
       h('ul', null,
-        li('A raid is fought live for ' + Math.round(S.skirmishTime / 1000) + ' seconds on the island of whoever is raided. Everybody at the table is in it, each steering their own character.'),
+        li('A raid is fought live for ' + raidSecs() + ' seconds on the island of whoever is raided. Everybody at the table is in it, each steering their own character.'),
         li('The five stores in the middle of the island hold the cards of the player who is raided, one store for each resource. ' + (teams
           ? 'That player and their teammate defend them. Every other team raids for itself.'
           : 'That player defends them. Everybody else raids for themselves.')),
         li('Raiders start on their own beach, and whoever moved the fog lands nearest the stores. Stand in a store for a moment to take a card from it (any card, if that store is empty), then carry it back to your own beach: it is yours.'),
         li('Anybody can strike anybody who is not on their side. A hit knocks a figure down for a moment, and whoever is hit drops the card they carry. It lies where it fell: another raider who walks over it has it, and a defender who touches it puts it back in its store.'),
+        li('Everybody has ' + A.HEARTS + ' hearts, and a hit costs one. Whoever has none left is carried back to where they landed, is out of the fight for a few seconds, and comes back with all of them.'),
         li('Your own beach is out of the fight: nobody else can step on it, and nobody there strikes or is struck.'),
-        li(`A ${rules.terms.hut} on the fogged tile lets at most 1 card go in a raid, a ${rules.terms.keep} at most 2. The raid ends when that many have reached a beach, or when time is up. A card that is still on the island then stays with its owner.`),
-        li('Touch the island where your figure should go, or keep your finger down to keep walking (on a computer: click, or hold the arrow keys). The three buttons are your strike and your two abilities (space bar, Q and E). The game steers for a bot, and for a player who is away.')),
+        li(`A ${rules.terms.hut} on the fogged tile lets at most 1 card go in a raid, a ${rules.terms.keep} at most 2. The stores are shut when the first part of the raid is over: if no card has left the island by then, the raid is beaten back. A card that is still on its way when time is up stays with its owner.`),
+        li('Then the sea brings more: twice a wreck comes ashore with a card from the bank in its chest, the first as the stores are shut. That card is for anybody, and it has a blue edge. Raiders carry it to their beach, and whoever defends the island to the middle of their village.'),
+        li('Towards the end the fog rolls in. From then on you see only who and what is near you or your teammate.'),
+        li('On a phone your left thumb walks with the stick, and the three buttons under your right thumb are your strike and your two abilities. On a computer the arrow keys or W, A, S and D walk (or click where to go), and the space bar, Q and E do the rest. The game steers for a bot, and for a player who is away.')),
       h('h3', { text: 'Characters' }),
       h('p', { text: 'Everybody chooses a character before the game starts. Each has a trait that is always on, a small ability and a big one that takes longer to be ready again.' }),
       A.HERO_IDS.map((id) => heroCard(id))],

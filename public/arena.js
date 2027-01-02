@@ -1,19 +1,29 @@
 'use strict';
 // Shared by the browser and the server.
 //
-// A live raid: for half a minute everybody at the table is on the raided
-// player's island, each steering a character. The village with its five
-// stores (one for each resource) lies in the middle. The raided player, and
-// their teammate in a team game, defend it. Every other side has a stretch of
-// beach of its own and raids for itself: stand in a store for a moment to take
-// a card, and carry it back to your own beach. Whoever moved the fog lands
-// nearest the village.
+// A live raid: for a minute everybody at the table is on the raided player's
+// island, each steering a character. The village with its five stores (one
+// for each resource) lies in the middle. The raided player, and their teammate
+// in a team game, defend it. Every other side has a stretch of beach of its
+// own and raids for itself: stand in a store for a moment to take a card, and
+// carry it back to your own beach. Whoever moved the fog lands nearest the
+// village.
 //
 // Anybody may strike anybody who is not on their side. Whoever is hit is
-// knocked down for a moment and drops the card they carry. It lies where it
-// fell: another raider who walks over it has it, and a defender who touches it
-// puts it back in its store. Your own beach is out of the fight: nobody else
-// may set foot on it, and nobody on their beach strikes or is struck.
+// knocked down for a moment, drops the card they carry and loses a heart. The
+// card lies where it fell: another raider who walks over it has it, and a
+// defender who touches it puts it back in its store. Whoever has no heart
+// left is carried back to where they landed, and is out of the fight for a
+// few seconds. Your own beach is out of the fight: nobody else may set foot on
+// it, and nobody on their beach strikes or is struck.
+//
+// The raid has three parts. First the stores are open: whoever defends them
+// has beaten the raid back if no card has left the island by the time they
+// are shut. Then the fight is over what the sea brings: twice a wreck comes
+// ashore with a card from the bank in it, the first as the stores are shut.
+// That card is for anybody, the defenders too, who carry it to the middle of
+// their village. Towards the end the fog rolls in, and everybody sees only
+// what is near them.
 //
 // Every character has a trait of its own and two abilities, a small one and a
 // big one (see HEROES).
@@ -42,7 +52,17 @@ const TideArena = (() => {
   const SPREAD = 28;               // how wide a beach can be: degrees of shore to either side of its middle
   const LEAD = 4;                  // the village lies this much nearer the beach of whoever moved the fog
   const READY = 3;                 // seconds of countdown before anybody moves
-  const TIME = 30;                 // seconds the raid lasts
+  const TIME = 60;                 // seconds the raid lasts
+  const HEARTS = 2;                // hits a figure takes before it is carried off
+  const AWAY = 3.5;                // seconds a figure without a heart is out of the fight
+  const LIE = 1;                   // of which it lies where it fell, before it is back where it landed
+  const STORES = { share: 0.4, least: 15 }; // the stores are open for this share of the raid, and for this many seconds at least
+  // What the sea brings: when each wreck comes ashore (as a share of the time that is left once the stores are shut), and how many cards it holds.
+  const WRECKS = [{ at: 0, cards: 1 }, { at: 0.55, cards: 1 }];
+  const DRIFT = 1.2;               // a wreck lies this far in from the water's edge
+  const WRECK_LEAST = 5;           // a wreck comes ashore with at least so many seconds of the raid to go, or not at all
+  const DROP = 1.8;                // a defender has a wreck's card home this near the middle of the village
+  const FOG = { last: 15, share: 0.25, see: 4.5 }; // the fog: it comes so long before the end (but for no more than this share of the raid), and one sees this far in it
   const IDLE = 2.5;                // a person who has not touched their figure by now is played for
   const VIEW = 10;                 // paces a screen shows across its shorter side
 
@@ -153,7 +173,9 @@ const TideArena = (() => {
     // Huts stand between the ways in from the beaches.
     const gaps = m >= 3 ? order.map((_, k) => turn(k + 0.5)) : [30, 150, 210, 330].concat(m === 1 ? [270] : []).map((d) => (d * Math.PI) / 180);
     const huts = gaps.map((a, k) => ({ ...at(village, a, 4.9), r: k % 2 ? 0.8 : 0.95 }));
-    return { R, size, c, village, stores, huts, lands, walls: [] };
+    // A wreck comes ashore between two beaches (with one beach only: at either end of the island, as seen from it).
+    const shore = (m >= 2 ? order.map((_, k) => turn(k + 0.5)) : [turn(0.25), turn(0.75)]).map((a) => ({ a, ...at(c, a, R - DRIFT) }));
+    return { R, size, c, village, stores, huts, lands, shore, walls: [] };
   }
 
   // Whose beach a spot is on: a side, or -1.
@@ -299,22 +321,40 @@ const TideArena = (() => {
     const ready = Number.isFinite(setup.ready) && setup.ready >= 0 ? setup.ready : READY;
     const sides = setup.sides.map((s) => s.slice());
     const w = plan(sides.reduce((n, s) => n + s.length, 0), sides.length, setup.lead, setup.guard);
+    const time = Number.isFinite(setup.time) && setup.time > 0 ? setup.time : TIME;
+    const shutAt = Math.min(time, Math.max(STORES.least, time * STORES.share));
+    // The first wreck comes ashore near the beach of whoever moved the fog (their raid, their luck), the last one far from it.
+    const far = (p) => Math.round(Math.abs(turnTo(p.a, Math.PI / 2)) * 100);
+    const spots = w.shore.map((p) => ({ p, r: rng() })).sort((p, q) => far(p.p) - far(q.p) || p.r - q.r).map((x) => x.p);
+    const flotsam = (Array.isArray(setup.wreck) ? setup.wreck : []).filter((r) => resources.includes(r));
+    const wrecks = [];
+    for (const k of WRECKS) {
+      const cards = flotsam.splice(0, k.cards);
+      const n = wrecks.length;
+      const at = shutAt + (time - shutAt) * k.at;
+      if (at > time - WRECK_LEAST) continue; // it would come too late for anybody to bring its card home: then it does not come (only in a raid far shorter than a table can choose)
+      if (cards.length) wrecks.push({ ...spots[n ? Math.max(0, spots.length - n) : 0], at, cards, n: cards.length, landed: false });
+    }
     const sim = {
       id: setup.id,
       resources,
       cap: Math.max(0, Math.min(Number.isInteger(setup.cap) ? setup.cap : 1, held)),
-      time: Number.isFinite(setup.time) && setup.time > 0 ? setup.time : TIME,
+      time,
+      shutAt,           // until then a card can be taken out of a store
+      fogAt: time - Math.min(FOG.last, time * FOG.share), // from then on nobody sees far
       ready,
       t: -ready,        // seconds since everybody was let go (negative during the countdown)
       over: false,
-      why: null,        // 'full' (all that may be taken is gone) or 'time'
+      why: null,        // 'full' (there is nothing left to carry off) or 'time'
       pool,             // what is still in the stores
       loot: [],         // the cards carried off, in the order they reached a beach: { pi, res }
+      haul: [],         // the cards out of the wrecks that somebody brought home: { pi, res }
       w,                // the island
       lead: setup.lead,
       guard: setup.guard,
       figures: [],
-      cards: [],        // cards lying on the ground: { x, y, res, t }
+      cards: [],        // cards lying on the ground: { x, y, res, t, sea } (sea: it is out of a wreck)
+      wrecks,           // what the sea brings: { x, y, a, at, cards: [res...], n (how many it came with), landed }
       clouds: [],       // fog banks: { x, y, side, t }
       events: [],       // what happened in the last step, for the screens
     };
@@ -334,9 +374,13 @@ const TideArena = (() => {
           i: sim.figures.length, pi, side: s, guard, w,
           hero: heroId(heroes[pi]) || HERO_IDS[pi % HERO_IDS.length],
           x, y, tx: x, ty: y, dx: fx, dy: fy,
+          hx: x, hy: y,            // where it landed: it is carried back there when it has no heart left
+          hearts: HEARTS, away: 0, // hits it can still take, and the seconds it is out of the fight for
           stun: 0, shield: 0, cd: 0, a1: 0, a2: 0,
           haste: 0, slip: 0, root: 0, slow: 0, blind: 0, mute: 0, block: 0, dash: null,
-          carry: null, store: -1, grab: 0, took: 0,
+          carry: null, sea: false, // the card it carries, and whether that is out of a wreck
+          store: -1, grab: 0,      // the store it is emptying (from 5 on: a wreck), and for how long
+          took: 0, hauled: 0,      // cards it has brought home: from the stores, and out of the wrecks
           want: false, want1: false, want2: false,
           auto: auto.includes(pi), // played by the game: a bot, or a person who is away
           touched: false,          // its player has steered it at least once
@@ -375,25 +419,39 @@ const TideArena = (() => {
   const reach = (f) => (f.carry ? SHORT : REACH) + (f.hero === 'druid' ? GAFF : 0);
   const canStrike = (f) => f.stun <= 0 && f.cd <= 0 && f.blind <= 0 && !atHome(f);
   const canBeHit = (f) => f.stun <= 0 && f.shield <= 0 && f.slip <= 0 && !atHome(f);
-  const open = (f) => f.slip <= 0 && !atHome(f); // whom an ability can reach
+  const open = (f) => f.slip <= 0 && f.away <= 0 && !atHome(f); // whom an ability can reach
   const left = (sim) => sim.resources.reduce((s, r) => s + sim.pool[r], 0);
   // The cards that are out of the stores: carried off, in somebody's hands, or on the ground.
-  const out = (sim) => sim.loot.length + sim.cards.length + sim.figures.reduce((n, f) => n + (f.carry ? 1 : 0), 0);
+  const out = (sim) => sim.loot.length + sim.cards.filter((c) => !c.sea).length + sim.figures.reduce((n, f) => n + (f.carry && !f.sea ? 1 : 0), 0);
+  // Whether a store can still be emptied.
+  const stocked = (sim) => sim.t < sim.shutAt && left(sim) > 0 && out(sim) < sim.cap;
+  // Whether the stores can still lose a card: they are open, or one of their cards is on its way.
+  const atStake = (sim) => sim.loot.length < sim.cap && (sim.t < sim.shutAt || out(sim) > sim.loot.length);
+  // The cards out of the wrecks that are still to be had: in a wreck (one to come too), in somebody's hands, or on the ground.
+  const adrift = (sim) => sim.wrecks.reduce((n, x) => n + x.cards.length, 0) + sim.cards.filter((c) => c.sea).length + sim.figures.reduce((n, f) => n + (f.carry && f.sea ? 1 : 0), 0);
+  const foggy = (sim) => sim.t >= sim.fogAt;
   const foesOf = (sim, f) => sim.figures.filter((o) => o.side !== f.side);
   // How much o lies ahead of f: 1 straight ahead, 0 to the side, -1 behind.
   const ahead = (f, o) => { const d = dist(o, f) || 1; return ((o.x - f.x) / d) * f.dx + ((o.y - f.y) / d) * f.dy; };
 
-  // Whether a side can see a figure: the Wizard is hidden from afar.
-  // Somebody who only watches (side -1) sees them when any opponent does.
+  // Whether a side can see a figure: in the fog only from near, and the Wizard
+  // is hidden from afar at any time. Somebody who only watches (side -1) sees
+  // through the fog, and sees a Wizard when any opponent does.
   function sees(sim, side, o) {
-    if (o.side === side || o.hero !== 'wizard' || o.carry || o.grab > 0 || o.stun > 0) return true;
-    return sim.figures.some((v) => (side < 0 ? v.side !== o.side : v.side === side) && dist(v, o) <= VEIL);
+    if (o.side === side) return true;
+    const near = (r) => sim.figures.some((v) => (side < 0 ? v.side !== o.side : v.side === side) && dist(v, o) <= r);
+    if (side >= 0 && foggy(sim) && !near(FOG.see)) return false;
+    if (o.hero !== 'wizard' || o.carry || o.grab > 0 || o.stun > 0) return true;
+    return near(VEIL);
   }
+  // The same for something that lies on the ground.
+  const seesSpot = (sim, side, p) => side < 0 || !foggy(sim) || sim.figures.some((v) => v.side === side && dist(v, p) <= FOG.see);
 
   function drop(sim, f) {
     if (!f.carry) return false;
-    sim.cards.push({ x: f.x, y: f.y, res: f.carry, t: 0 });
+    sim.cards.push({ x: f.x, y: f.y, res: f.carry, t: 0, sea: f.sea });
     f.carry = null;
+    f.sea = false;
     return true;
   }
 
@@ -404,7 +462,10 @@ const TideArena = (() => {
       sim.events.push(['block', f.i, o.i]);
       return;
     }
-    o.stun = STUN * (o.hero === 'barbarian' ? 0.5 : 1);
+    o.hearts = Math.max(0, o.hearts - 1);
+    const gone = o.hearts === 0; // no heart left: it is carried back to where it landed
+    o.stun = gone ? AWAY : STUN * (o.hero === 'barbarian' ? 0.5 : 1);
+    o.away = gone ? AWAY : 0;
     o.store = -1;
     o.grab = 0;
     o.dash = null;
@@ -418,7 +479,8 @@ const TideArena = (() => {
     o.x += ux * knock;
     o.y += uy * knock;
     settle(o, sim.w);
-    sim.events.push(['hit', f.i, o.i, lost ? 1 : 0]);
+    sim.events.push(['hit', f.i, o.i, lost ? 1 : 0, o.hearts]);
+    if (gone) sim.events.push(['out', o.i, f.i]);
   }
 
   // ---- the abilities: each says whether it was used
@@ -537,11 +599,13 @@ const TideArena = (() => {
     },
     // Thief
     snatch(sim, f) {
-      if (!f.guard && f.carry) return false;
-      const o = nearest(foesOf(sim, f).filter((x) => x.carry && open(x) && dist(x, f) <= SNATCH), f);
+      // A defender puts a card of the stores straight back; any other card goes into free hands.
+      const can = (x) => (f.guard && !x.sea) || !f.carry;
+      const o = nearest(foesOf(sim, f).filter((x) => x.carry && can(x) && open(x) && dist(x, f) <= SNATCH), f);
       if (!o) return false;
-      if (f.guard) sim.pool[o.carry]++; else f.carry = o.carry;
+      if (f.guard && !o.sea) sim.pool[o.carry]++; else { f.carry = o.carry; f.sea = o.sea; }
       o.carry = null;
+      o.sea = false;
       sim.events.push(['snatch', f.i, o.i]);
       return true;
     },
@@ -641,12 +705,12 @@ const TideArena = (() => {
         if (s && free && !hot && carrier && cdist > 2.2 && cdist <= STEP + 1.2 && ahead(f, carrier) > 0.85) return 1;
         // Past whoever stands in the way of the store we are going for.
         const goal = !hot && !f.guard && f.brain.store >= 0 ? sim.w.stores[f.brain.store] : null;
-        if (s && free && goal && near && nd <= 2.6 && Math.abs(dist(goal, f) - STEP) <= 0.7 && ahead(f, goal) > 0.9 && left(sim) > 0 && out(sim) < sim.cap) return 1;
+        if (s && free && goal && near && nd <= 2.6 && Math.abs(dist(goal, f) - STEP) <= 0.7 && ahead(f, goal) > 0.9 && stocked(sim)) return 1;
         if (b && ((hot && nd <= 2.4) || (f.guard && thief && tdist <= 2.4))) return 2;
         return 0;
       }
       case 'thief':
-        if (s && carrier && cdist <= SNATCH * 0.93 && (f.guard || !f.carry)) return 1;
+        if (s && carrier && cdist <= SNATCH * 0.93 && ((f.guard && !carrier.sea) || !f.carry)) return 1;
         if (b && ((hot && nd <= 2.6) || (f.guard && thief && tdist <= SAND.range * 0.9 && count(SAND.range * 0.9) >= 2))) return 2;
         return 0;
       default:
@@ -678,9 +742,46 @@ const TideArena = (() => {
 
     b.wait -= dt;
     let gx = f.x, gy = f.y;
-    const loose = nearest(sim.cards, f);
+    const fog = foggy(sim);
+    // A card on the ground that it could do something with: a free hand takes any, and a defender puts a card of the stores back even with a full one.
+    const loose = nearest(sim.cards.filter((c) => (!f.carry || (f.guard && !c.sea)) && (!fog || dist(c, f) <= FOG.see)), f);
     const carriers = foes.filter((o) => o.carry);
-    if (f.guard) {
+    const wreck = nearest(sim.wrecks.filter((x) => x.landed && x.cards.length), f); // one with a card still in it
+    const coming = sim.wrecks.find((x) => !x.landed);
+    // Where to wait for the next wreck: a few paces inland of where it will come ashore.
+    const wait = (x) => { const d = dist(x, w.c) || 1; gx = x.x + ((w.c.x - x.x) / d) * 2; gy = x.y + ((w.c.y - x.y) / d) * 2; };
+    // The way to go when there is nothing (more) to take from the stores: for what the sea has brought.
+    const salvage = () => {
+      if (loose && dist(loose, f) <= 8) { gx = loose.x; gy = loose.y; return true; }
+      if (wreck) { gx = wreck.x; gy = wreck.y; return true; }
+      if (carriers.length) {
+        // Somebody else has a card: get in their way.
+        const mark = nearest(carriers, f);
+        const h = homePoint(mark);
+        const d = dist(h, mark) || 1;
+        gx = mark.x + ((h.x - mark.x) / d) * 1;
+        gy = mark.y + ((h.y - mark.y) / d) * 1;
+        return true;
+      }
+      if (mates.some((o) => o.carry)) {
+        // A teammate has one: keep the others off them.
+        const mate = mates.find((o) => o.carry);
+        const g = nearest(up, mate);
+        gx = g ? g.x : mate.x;
+        gy = g ? g.y : mate.y;
+        return true;
+      }
+      if (coming && coming.at - sim.t <= 12) { wait(coming); return true; }
+      return false;
+    };
+    if (f.guard && f.carry) {
+      // A card out of a wreck: to the middle of the village with it.
+      gx = w.village.x;
+      gy = w.village.y;
+    } else if (f.guard && !atStake(sim)) {
+      // The stores have nothing more to lose: the defenders go for what the sea brings too.
+      if (!salvage()) { gx = w.village.x; gy = w.village.y; }
+    } else if (f.guard) {
       const mark = nearest(carriers, f);
       if (loose && (!mark || dist(loose, f) < dist(mark, f) - 0.5)) {
         gx = loose.x;
@@ -735,7 +836,10 @@ const TideArena = (() => {
     } else if (loose && dist(loose, f) <= 8) {
       gx = loose.x;
       gy = loose.y;
-    } else if (left(sim) > 0 && out(sim) < sim.cap) {
+    } else if (wreck && (!stocked(sim) || dist(wreck, f) < dist(w.village, f) - 2)) {
+      gx = wreck.x;
+      gy = wreck.y;
+    } else if (stocked(sim)) {
       if (b.wait <= 0 || b.store < 0) {
         // The store that is easy for us and awkward for them.
         let best = -1, bs = -Infinity;
@@ -752,20 +856,7 @@ const TideArena = (() => {
       }
       gx = w.stores[b.store].x;
       gy = w.stores[b.store].y;
-    } else if (carriers.length) {
-      // Somebody else has the last card: get in their way.
-      const mark = nearest(carriers, f);
-      const h = homePoint(mark);
-      const d = dist(h, mark) || 1;
-      gx = mark.x + ((h.x - mark.x) / d) * 1;
-      gy = mark.y + ((h.y - mark.y) / d) * 1;
-    } else if (mates.some((o) => o.carry)) {
-      // A teammate has it: keep the others off them.
-      const mate = mates.find((o) => o.carry);
-      const g = nearest(up, mate);
-      gx = g ? g.x : mate.x;
-      gy = g ? g.y : mate.y;
-    } else {
+    } else if (!salvage()) {
       const h = homePoint(f); // nothing left to take: back to the boat
       gx = h.x;
       gy = h.y;
@@ -790,11 +881,27 @@ const TideArena = (() => {
 
     for (const f of sim.figures) {
       for (const k of TIMERS) if (f[k] > 0) f[k] = Math.max(0, f[k] - dt);
+      if (f.away > 0) {
+        // No heart left: it lies where it fell for a moment, and is then back where it landed.
+        const lying = f.away > AWAY - LIE;
+        f.away = Math.max(0, f.away - dt);
+        f.stun = f.away || 1e-9; // (on its feet again in the lines below, with the moment's grace everybody gets)
+        if (lying && f.away <= AWAY - LIE) { f.x = f.hx; f.y = f.hy; f.tx = f.x; f.ty = f.y; }
+        if (f.away === 0) { f.hearts = HEARTS; sim.events.push(['in', f.i]); }
+      }
       if (f.stun > 0) {
         f.stun = Math.max(0, f.stun - dt);
         if (f.stun === 0) f.shield = SHIELD;
       }
     }
+    // What the sea brings, and the fog.
+    sim.wrecks.forEach((x, k) => {
+      if (x.landed || sim.t < x.at) return;
+      x.landed = true;
+      sim.events.push(['wreck', null, null, k]);
+    });
+    if (was < sim.shutAt && sim.t >= sim.shutAt) sim.events.push(['shut']);
+    if (was < sim.fogAt && sim.t >= sim.fogAt) sim.events.push(['fog']);
     for (const o of w.walls) o.t -= dt;
     if (w.walls.some((o) => o.t <= 0)) w.walls = w.walls.filter((o) => o.t > 0);
     for (const o of sim.clouds) o.t -= dt;
@@ -840,23 +947,25 @@ const TideArena = (() => {
       }
     }
 
-    // Cards on the ground: a raider who reaches one has it, a defender puts it back.
+    // Cards on the ground. One out of the stores: a raider who reaches it has
+    // it, a defender puts it back. One out of a wreck is for any free hand.
     for (let k = sim.cards.length - 1; k >= 0; k--) {
       const c = sim.cards[k];
       if (c.t < LOOSE) continue;
       let who = null, best = Infinity;
       for (const f of sim.figures) {
-        if (f.stun > 0 || f.root > 0 || f.dash || (!f.guard && f.carry)) continue;
+        if (f.stun > 0 || f.root > 0 || f.dash || (f.carry && !(f.guard && !c.sea))) continue;
         const d = dist(f, c);
         if (d <= PICK * (f.hero === 'thief' ? 2 : 1) && d < best) { best = d; who = f; }
       }
       if (!who) continue;
       sim.cards.splice(k, 1);
-      if (who.guard) {
+      if (who.guard && !c.sea) {
         sim.pool[c.res]++;
         sim.events.push(['back', who.i]);
       } else {
         who.carry = c.res;
+        who.sea = !!c.sea;
         who.store = -1;
         who.grab = 0;
         sim.events.push(['pick', who.i]);
@@ -864,37 +973,52 @@ const TideArena = (() => {
     }
 
     for (const f of sim.figures) {
-      if (f.guard || f.stun > 0) continue;
+      if (f.stun > 0) continue;
       if (f.carry) {
-        if (atHome(f) && sim.loot.length < sim.cap) {
-          sim.loot.push({ pi: f.pi, res: f.carry });
+        // Home with it: a raider on their own beach, a defender in the middle of the village.
+        if (f.sea ? (f.guard ? dist(f, w.village) <= DROP : atHome(f)) : !f.guard && atHome(f) && sim.loot.length < sim.cap) {
+          (f.sea ? sim.haul : sim.loot).push({ pi: f.pi, res: f.carry });
+          if (f.sea) f.hauled++; else f.took++;
+          sim.events.push(['home', f.i, null, f.sea ? 1 : 0]);
           f.carry = null;
-          f.took++;
-          sim.events.push(['home', f.i]);
+          f.sea = false;
         }
         continue;
       }
-      const k = f.dash || f.root > 0 ? -1 : w.stores.findIndex((s) => dist(s, f) <= STORE);
+      // With free hands: at a store (for a raider), or at a wreck that has come ashore.
+      let k = -1;
+      if (!f.dash && f.root <= 0) {
+        if (!f.guard) k = w.stores.findIndex((s) => dist(s, f) <= STORE);
+        if (k < 0) { const x = sim.wrecks.findIndex((o) => o.landed && o.cards.length && dist(o, f) <= STORE); if (x >= 0) k = 5 + x; }
+      }
       if (k < 0) { f.store = -1; f.grab = 0; continue; }
       if (f.store !== k) { f.store = k; f.grab = 0; }
-      if (left(sim) <= 0 || out(sim) >= sim.cap) { f.grab = 0; continue; }
+      if (k < 5 && !stocked(sim)) { f.grab = 0; continue; }
       f.grab += dt;
       if (f.grab < GRAB * (f.hero === 'thief' ? 0.5 : 1)) continue;
-      // The card of this store, or any card when the store is empty.
-      let got = sim.resources[k];
-      if (sim.pool[got] <= 0) {
-        let n = Math.floor(rng() * left(sim));
-        for (const r of sim.resources) { if (n < sim.pool[r]) { got = r; break; } n -= sim.pool[r]; }
+      let got;
+      if (k >= 5) {
+        got = sim.wrecks[k - 5].cards.shift();
+        f.sea = true;
+      } else {
+        // The card of this store, or any card when the store is empty.
+        got = sim.resources[k];
+        if (sim.pool[got] <= 0) {
+          let n = Math.floor(rng() * left(sim));
+          for (const r of sim.resources) { if (n < sim.pool[r]) { got = r; break; } n -= sim.pool[r]; }
+        }
+        sim.pool[got]--;
       }
-      sim.pool[got]--;
       f.carry = got;
       f.grab = 0;
       f.store = -1; // the store is no longer being emptied
       sim.events.push(['grab', f.i, k]);
     }
 
-    if (sim.loot.length >= sim.cap) { sim.over = true; sim.why = 'full'; }
-    else if (sim.t >= sim.time) { sim.over = true; sim.why = 'time'; }
+    // It runs its full time, unless there is nothing left to carry off: the
+    // stores can lose no more, and the sea has given all it had.
+    if (sim.t >= sim.time) { sim.over = true; sim.why = 'time'; }
+    else if (!atStake(sim) && !adrift(sim)) { sim.over = true; sim.why = 'full'; } // before its time: nothing is left to carry off
     if (sim.over) sim.events.push(['over', sim.why]);
     return sim;
   }
@@ -902,16 +1026,17 @@ const TideArena = (() => {
   // ---- what the screens are sent
 
   // The state of a figure, as bits.
-  const FLAG = { down: 1, safe: 2, auto: 4, fast: 8, slip: 16, root: 32, slow: 64, blind: 128, mute: 256, dash: 512, block: 1024 };
+  const FLAG = { down: 1, safe: 2, auto: 4, fast: 8, slip: 16, root: 32, slow: 64, blind: 128, mute: 256, dash: 512, block: 1024, away: 2048, sea: 4096 };
   const flagsOf = (f) => (f.stun > 0 ? FLAG.down : 0) | (f.shield > 0 ? FLAG.safe : 0) | (f.auto ? FLAG.auto : 0)
     | (f.haste > 0 ? FLAG.fast : 0) | (f.slip > 0 ? FLAG.slip : 0) | (f.root > 0 ? FLAG.root : 0) | (f.slow > 0 ? FLAG.slow : 0)
     | (f.blind > 0 ? FLAG.blind : 0) | (f.mute > 0 ? FLAG.mute : 0) | (f.dash ? FLAG.dash : 0)
-    | (f.hero === 'knight' && f.block <= 0 ? FLAG.block : 0);
+    | (f.hero === 'knight' && f.block <= 0 ? FLAG.block : 0) | (f.away > 0 ? FLAG.away : 0) | (f.carry && f.sea ? FLAG.sea : 0);
 
   // What one screen is sent after a step. `view` is the side the screen is
   // on, or -1 for somebody watching. Everybody in the fight sees which card is
   // carried; what is left in each store is for the defenders alone, as it is
-  // their hand. A Wizard the screen cannot see is left out (0).
+  // their hand. A figure the screen cannot see (a Wizard from afar, anybody
+  // in the fog) is left out (0), and so is a card that lies out of sight.
   function frame(sim, view) {
     const n = (v) => Math.round(v * 100) / 100;
     const card = (res) => (view < 0 ? 9 : 1 + sim.resources.indexOf(res));
@@ -922,15 +1047,21 @@ const TideArena = (() => {
       ph: sim.over ? 2 : sim.t < 0 ? 0 : 1,
       cap: sim.cap,
       got: sim.loot.length,
+      shut: Math.round(sim.shutAt * 1000), // when the stores are shut
+      fog: Math.round(sim.fogAt * 1000),   // and when the fog rolls in
       lead: sim.lead,
       guard: sim.guard,
       who: sim.figures.map((f) => [f.pi, f.side, HERO_IDS.indexOf(f.hero)]),
-      f: sim.figures.map((f) => (!sees(sim, view, f) ? 0 : [
+      f: sim.figures.map((f) => (!sim.over && !sees(sim, view, f) ? 0 : [ // (once it is over, everybody sees how it stands)
         n(f.x), n(f.y), flagsOf(f), f.carry ? card(f.carry) : 0, f.store,
         Math.round(clamp(f.grab / (GRAB * (f.hero === 'thief' ? 0.5 : 1)), 0, 1) * 100),
         Math.round(f.cd * 100), Math.round(f.a1 * 10), Math.round(f.a2 * 10), f.took,
+        f.hearts, f.hauled, Math.ceil(f.away * 10),
       ])),
-      c: sim.cards.map((c) => [n(c.x), n(c.y), card(c.res)]),
+      c: sim.cards.filter((c) => seesSpot(sim, view, c)).map((c) => [n(c.x), n(c.y), card(c.res), c.sea ? 1 : 0]),
+      // The wrecks: where, whether ashore, the cards still in it, and how long until it lands.
+      x: sim.wrecks.map((o) => [n(o.x), n(o.y), o.landed ? 1 : 0, o.cards.length, Math.max(0, Math.round((o.at - Math.max(0, sim.t)) * 1000)), n(o.a), o.n]),
+      hauled: sim.haul.length,
       w: sim.w.walls.map((o) => [n(o.x), n(o.y)]),
       k: sim.clouds.map((o) => [n(o.x), n(o.y), o.side]),
       // Nothing is told about what a figure does that this side cannot see.
@@ -942,8 +1073,9 @@ const TideArena = (() => {
   // The island a picture shows.
   const planOf = (f) => plan(f.who.length, f.who.reduce((m, x) => Math.max(m, x[1] + 1), 0), f.lead, f.guard);
 
-  // How it ended: who carried off which card, in the order they got away.
-  const outcome = (sim) => ({ loot: sim.loot.map((l) => ({ pi: l.pi, res: l.res })), why: sim.why });
+  // How it ended: who carried off which card, in the order they got away, and
+  // who brought home which card out of a wreck.
+  const outcome = (sim) => ({ loot: sim.loot.map((l) => ({ pi: l.pi, res: l.res })), haul: sim.haul.map((l) => ({ pi: l.pi, res: l.res })), why: sim.why });
 
   // A whole raid with nobody steering, for the tests and for a table where
   // nobody can be reached.
@@ -955,6 +1087,7 @@ const TideArena = (() => {
 
   return {
     BODY, SPEED, LOADED, LIGHT, REACH, SHORT, COOLDOWN, STUN, SHIELD, KNOCK, GRAB, STORE, PICK, LOOSE, RIM, ISLAND, BEACH, SPREAD, LEAD, READY, TIME, IDLE, VIEW,
+    HEARTS, AWAY, LIE, STORES, WRECKS, WRECK_LEAST, DRIFT, DROP, FOG,
     CHARGE, WHIRL, SPRINT, SLIP, GAFF, NET, RIP, SLOW, BLOCK, SHOVE, WALL, STEP, BANK, VEIL, SNATCH, SAND,
     HEROES, HERO_IDS, isHero, heroId, KIT, WAIT, FLAG,
     plan, planOf, beachAt, atHome, homePoint, create, input, away, step, frame, outcome, move, settle, aim, landed, pace, reach, sees, play,

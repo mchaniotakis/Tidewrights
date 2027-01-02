@@ -68,8 +68,11 @@ at most 2 where they have a keep.
 
 ### Live raids
 
-For 30 seconds everybody at the table is on the raided player's island, each
-steering a character on their own screen.
+For a minute everybody at the table is on the raided player's island, each
+steering a character on their own screen. The host sets the length in the
+lobby: 30, 45, 60 or 90 seconds (a game started before that could be chosen
+keeps its raids of 30 seconds). A raid has three parts: the stores, the
+wrecks and the fog.
 
 - The village with its five stores, one for each resource, lies in the middle.
   The raided player defends it, together with their teammate in a team game.
@@ -83,10 +86,33 @@ steering a character on their own screen.
   knocked down for a moment and drops the card they carry where they stood.
   Another raider who walks over it has it; a defender who touches it puts it
   back in its store.
+- Everybody has 2 **hearts**, and a hit costs one. Whoever has none left is
+  carried back to where they landed (a raider to their beach, a defender to
+  the village), is out of the fight for a few seconds, and comes back with
+  both. A hit that the Knight's shield stops costs nothing.
 - Your own beach is out of the fight: nobody else can set foot on it, and
   nobody on their beach strikes, is struck or uses an ability.
-- The raid ends when the cards it may take are home, or when time is up. A
-  card that is not home by then stays with its owner.
+- **The stores are shut** when the first part of the raid is over (after 24
+  of 60 seconds: two fifths of the raid, and never less than 15 seconds). A
+  card that is out of its store by then can still be carried home or put
+  back. If none is, the raid is beaten back.
+- Then **the sea brings more**: twice a wreck comes ashore with one card from
+  the bank in its chest, the first as the stores are shut and the second a
+  good while later. A wreck is seen drifting in some seconds before it lands.
+  Its card has a blue edge and is for anybody: a raider carries it to their
+  own beach, and whoever defends the island to the middle of their village.
+  It can be knocked out of anybody's hands like any other card. Which cards
+  the wrecks hold is drawn when the raid starts, and is told to nobody.
+- For the last quarter of the raid (15 seconds at most) **the fog rolls in**:
+  everybody sees only the figures and cards near themselves or a teammate.
+  The island itself stays in view. Somebody who only watches sees everything.
+- The raid runs its full time, unless nothing is left to carry off: the stores
+  can lose no more and both wrecks are empty. A card that is not home when
+  time is up stays where it came from.
+
+The cards out of the wrecks come from the bank, on top of what the raid
+takes: the player who is raided loses no more than before (1 card for a hut,
+2 for a keep), and may win one back from the sea.
 
 On a phone the left thumb walks and the right thumb fights: a stick at the
 bottom left, which moves under the thumb wherever it is put down, and three
@@ -119,15 +145,23 @@ always on, a small ability, and a big one that takes longer to come back.
 | Barbarian | Tough: knocked down for half as long | Charge: dash at an opponent ahead and knock them down | Whirl: knock down every opponent around you |
 | Ranger | Light feet: a card hardly slows you down | Sprint: run much faster for a moment | Dodge: for a moment nothing can touch you |
 
-When the game steers every figure, a raid on a hut comes away with a card
-about nine times in ten, and at a table of three about three quarters of
-those cards go to whoever moved the fog. How people fare against each other
-will differ. Every number of the fight (speeds, reach, how long an ability
-takes to come back) is at the top of `public/arena.js`.
+When the game steers every figure, a raid of a minute lasts about 50 seconds
+and always reaches the fog. A raid on a hut comes away with a card of the
+stores about nine times in ten, and at a table of three about three quarters
+of those cards go to whoever moved the fog. Nearly always both cards out of
+the wrecks come home; the defenders get about one of the two when one side
+raids them, and fewer the more sides there are. A figure loses both its
+hearts two or three times in a raid. How people fare against each other will
+differ. Every number of the fight (speeds, reach, hearts, when the stores are
+shut, how many wrecks come and with how many cards, how far one sees in the
+fog) is at the top of `public/arena.js`.
 
-The server runs the fight and keeps its clock. `TIDEWRIGHTS_SKIRMISH_TIME` sets
-how long a live raid lasts, in milliseconds (30000 by default), and
-`TIDEWRIGHTS_SKIRMISH_READY` the countdown before it (3000).
+The server runs the fight and keeps its clock. `TIDEWRIGHTS_SKIRMISH_READY`
+sets the countdown before a live raid, in milliseconds (3000).
+`TIDEWRIGHTS_SKIRMISH_TIME`, when it is set, overrides the length every table
+chose (in milliseconds; the tests use it for short raids). A wreck that would
+come ashore in the last 5 seconds of a raid does not come, which only happens
+in a raid shorter than a table can choose.
 
 ### Raid duels
 

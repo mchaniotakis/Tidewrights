@@ -86,10 +86,27 @@ for (const d of isl.decor) {
   ok(Math.hypot(d.x - plan.village.x, d.y - plan.village.y) > 2.5, 'nothing grows among the chests');
 }
 
+// ---- what a longer raid shows: hearts, what the sea brings, and the fog
+// nothing grows where a wreck may come ashore
+for (const spot of plan.shore) for (const d of isl.decor) ok(Math.hypot(d.x - spot.x, d.y - spot.y) > 1.5, 'nothing grows where a wreck lands');
+ok(plan.shore.length >= 2, 'the island has places for a wreck');
+// a card out of a wreck looks different from one out of a store, whichever card it is
+for (const res of ['timber', 'pearl', '']) {
+  const land = X.cardOf(res), sea = X.cardOf(res, true);
+  ok(sea.w === land.w && sea.h === land.h && Buffer.compare(Buffer.from(sea.data), Buffer.from(land.data)) !== 0, 'a card out of a wreck has its own edge (' + (res || 'face down') + ')');
+}
+ok(solid(X.art('heart')) === solid(X.art('heartOff')), 'a heart that is lost keeps its shape');
+// the fog is a veil: it repeats without a seam, thick where it lies and thin at its edge, and the island shows through both
+const thick = X.fogTile(false), thin = X.fogTile(true);
+const share = (b) => solid(b) / (b.w * b.h);
+ok(thick.w === 64 && thick.h === 64 && thin.w === 64 && thin.h === 64, 'the fog is a tile of 64 pixels');
+ok(share(thick) > 0.5 && share(thick) < 0.8, 'the thick of the fog lets the island show through: ' + share(thick).toFixed(2));
+ok(share(thin) > 0.1 && share(thin) < share(thick) - 0.25, 'its edge is thinner: ' + share(thin).toFixed(2));
+
 // ---- the sprite sheet that is shipped
 const png = fs.readFileSync(path.join(__dirname, '..', 'public', 'tiny-dungeon.png'));
 ok(png.subarray(1, 4).toString('latin1') === 'PNG', 'the sprite sheet is a PNG');
 ok(png.readUInt32BE(16) === 192 && png.readUInt32BE(20) === 176, 'of 12 by 11 tiles of 16 pixels');
 ok(fs.existsSync(path.join(__dirname, '..', 'public', 'tiny-dungeon-license.txt')), 'and its licence is shipped with it');
 
-console.log('Pixels: ' + checks + ' checks passed (' + names.length + ' pictures, ' + A.HERO_IDS.length + ' characters, the font, the island, the sprite sheet).');
+console.log('Pixels: ' + checks + ' checks passed (' + names.length + ' pictures, ' + A.HERO_IDS.length + ' characters, the font, the island, hearts, wrecks, the fog, the sprite sheet).');

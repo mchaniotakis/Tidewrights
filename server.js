@@ -51,7 +51,7 @@ const DUEL_GRACE = Math.min(400, DUEL_CLOCK / 4);
 // A live raid is fought for this long, after a short countdown. The fight
 // moves on, and every screen is sent a new picture of it, every ARENA_TICK.
 const ms = (raw, fallback) => (raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0 ? Number(raw) : fallback);
-const SKIRMISH_TIME = ms(process.env.TIDEWRIGHTS_SKIRMISH_TIME, 0) || 30000;
+const SKIRMISH_TIME = ms(process.env.TIDEWRIGHTS_SKIRMISH_TIME, 0); // 0: as long as the table chose
 const SKIRMISH_READY = ms(process.env.TIDEWRIGHTS_SKIRMISH_READY, 3000);
 const ARENA_TICK = 66;
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O or 1/I to mix up
@@ -433,13 +433,13 @@ function scheduleArena(room) {
     // themselves, and the table hears how it went.
     room.arena = a;
     a.timer = setTimeout(() => {
-      if (room.arena === a) settleArena(room, setup ? arena.outcome(arena.play(setup)).loot : []);
+      if (room.arena === a) settleArena(room, setup ? arena.outcome(arena.play(setup)) : {});
     }, 700);
     return;
   }
   if (!room.conns.size) return; // with nobody at the table the raid waits for the first page to come back
   room.arena = a;
-  a.sim = arena.create({ ...setup, time: SKIRMISH_TIME / 1000, ready: SKIRMISH_READY / 1000 });
+  a.sim = arena.create({ ...setup, time: SKIRMISH_TIME ? SKIRMISH_TIME / 1000 : setup.time, ready: SKIRMISH_READY / 1000 });
   a.timer = setInterval(() => arenaTick(room, a), ARENA_TICK);
 }
 function arenaTick(room, a) {
@@ -460,7 +460,7 @@ function arenaTick(room, a) {
     arena.step(a.sim, dt);
   } catch (err) {
     console.error('Unexpected error in a live raid', err);
-    return settleArena(room, []);
+    return settleArena(room, {});
   }
   // The picture differs by side (-1 for somebody who only watches): see frame() in public/arena.js.
   const made = {};
@@ -472,13 +472,14 @@ function arenaTick(room, a) {
     if (!made[view]) made[view] = 'event: arena\ndata: ' + JSON.stringify(arena.frame(a.sim, view)) + '\n\n';
     try { c.res.write(made[view]); } catch (e) { room.conns.delete(c); }
   }
-  if (a.sim.over) settleArena(room, arena.outcome(a.sim).loot);
+  if (a.sim.over) settleArena(room, arena.outcome(a.sim));
 }
-function settleArena(room, loot) {
+// `how` is how the fight ended: { loot, haul } (see outcome() in public/arena.js).
+function settleArena(room, how) {
   stopArena(room);
   const snapshot = JSON.stringify(room.game);
   try {
-    E.settleSkirmish(room.game, loot);
+    E.settleSkirmish(room.game, how.loot || [], how.haul || []);
   } catch (err) {
     room.game = JSON.parse(snapshot); // never leave a half-settled raid behind
     console.error('Unexpected error while settling a live raid', err);

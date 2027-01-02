@@ -126,6 +126,22 @@ const TidePixels = (() => {
     card: ['.kkkkkkkk.', 'kTTTTTTTTk', 'kTttttttTk', 'kTttttttTk', 'kTttttttTk', 'kTttttttTk', 'kTttttttTk', 'kTttttttTk', 'kTttttttTk', 'kTttttttTk', 'kTTTTTTTsk', '.kkkkkkkk.'],
     cardBack: ['.kkkkkkkk.', 'kwwwwwwwwk', 'kwuuuuuuwk', 'kwuUuuUuwk', 'kwuuUUuuwk', 'kwuuUUuuwk', 'kwuUuuUuwk', 'kwuuuuuuwk', 'kwuUuuUuwk', 'kwuuuuuuwk', 'kwwwwwwwwk', '.kkkkkkkk.'],
     shield: ['..kkkk..', '.klwwlk.', 'klwzzwlk', 'kwzxxxwk', 'kwxxxXhk', '.khXXhk.', '..khhk..', '...kk...'],
+    // a card out of a wreck has a blue edge, so that nobody takes it for one of the stores
+    cardSea: ['.kkkkkkkk.', 'kUUUUUUUUk', 'kUttttttUk', 'kUttttttUk', 'kUttttttUk', 'kUttttttUk', 'kUttttttUk', 'kUttttttUk', 'kUttttttUk', 'kUttttttUk', 'kUUUUUUUuk', '.kkkkkkkk.'],
+    cardSeaBack: ['.kkkkkkkk.', 'kUUUUUUUUk', 'kUuuuuuuUk', 'kUuWuuWuUk', 'kUuuWWuuUk', 'kUuuWWuuUk', 'kUuWuuWuUk', 'kUuuuuuuUk', 'kUuWuuWuUk', 'kUuuuuuuUk', 'kUUUUUUUUk', '.kkkkkkkk.'],
+    cardSeaSlot: ['.uu.uu.uu.', 'u........u', 'u........u', '..........', 'u........u', 'u........u', '..........', 'u........u', 'u........u', '..........', 'u........u', '.uu.uu.uu.'],
+    // hearts: the hits a figure can still take, and the ones it has taken (big for my own, small over everybody)
+    heart: ['.kk...kk.', 'krrk.krrk', 'kRWrkrrrk', 'kRrrrrrrk', '.krrrrrk.', '..krrrk..', '...krk...', '....k....'],
+    heartOff: ['.kk...kk.', 'kddk.kddk', 'kdnnkdnnk', 'kdnnnnnnk', '.kdnnnnk.', '..kdnnk..', '...kdk...', '....k....'],
+    pip: ['.k.k.', 'kRkrk', 'krrrk', '.krk.', '..k..'],
+    pipOff: ['.k.k.', 'kdkdk', 'kdddk', '.kdk.', '..k..'],
+    // the stores are shut
+    lock: ['..kkk..', '.klllk.', '.kl.lk.', 'kkkkkkk', 'kYYYYYk', 'kYykyYk', 'kyyyyyk', 'kkkkkkk'],
+    // a wreck, small, for the list of what the sea brings
+    wreckIcon: ['......k....', '.....kwk...', '....kwwk...', '...kkmkk...', 'kkkkkmkkkkk', 'kbbbbbbbbbk', '.kmmmkmmmk.', '..kkkkkkk..'],
+    plank: ['.kkkkkk.', 'kbbobbsk', '.kkkkkk.'],
+    // what is left of a boat the sea has thrown up: the hull has broken in two (its chest stands in the gap), and the mast leans with a rag of sail on it
+    wreck: ['..mm................................', '..mbm...............................', '...mbwww............................', '...mbwWwww..........................', '....mbwlwww.........................', '....mbllwl..........................', '.....mb.ll..........................', '.....mb..l..........................', '......mb.........................S..', '......mb.......................SSo..', '.SSSSSmbSSSSSSSSSSS....SSSSSSSSSob..', '.obbbbbbbbbbbbbbbbb....bbbbbbbbbbm..', '..mbbobbbbbobbbbbb..s...bbbobbbbm...', '..mmbbbbbbbbbbbbb...s..s.bbbbbbm....', '...mmmbbbbmbbbbb..s.s..s..bbbmm.....', '.....mmmmbbbbbb...s....s...mmm......', '.......mmmmmmm......................'],
     cardSlot: ['.gg.gg.gg.', 'g........g', 'g........g', '..........', 'g........g', 'g........g', '..........', 'g........g', 'g........g', '..........', 'g........g', '.gg.gg.gg.'],
     // over the player's own figure, and at the edge of the screen
     mine: ['kkkkkkkkk', 'kYYYYYYYk', '.kYYYYYk.', '..kYYYk..', '...kYk...', '....k....'],
@@ -179,7 +195,7 @@ const TidePixels = (() => {
     snatch: 'snatch', sand: 'smoke', charge: 'charge', whirl: 'whirl', sprint: 'sprint', slip: 'dodge',
   };
   const LINED = { // which of them get a dark line around them, and whether around the corners too
-    star: 0, spark: 0, rock: 0, bush: 0, leaf: 0, gull0: 0, gull1: 0,
+    star: 0, spark: 0, rock: 0, bush: 0, leaf: 0, gull0: 0, gull1: 0, wreck: 1,
     bash: 1, wall: 1, blink: 1, mist: 1, roots_: 1, vines: 1, snatch: 1, smoke: 1, charge: 1, whirl: 1, sprint: 1, dodge: 1,
   };
 
@@ -230,6 +246,23 @@ const TidePixels = (() => {
     }
     rect(b, 12, 0, 4, 2, sail);                                        // a pennant at the masthead
     return outlined(b, c.k);
+  }
+
+  // Fog, as a tile of 64 pixels that repeats: thick, and thin for where it begins.
+  function fogTile(thin) {
+    const N = 64, b = make(N, N);
+    const T2 = Math.PI * 2;
+    const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]; // which pixels of four by four come first
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const u = (x / N) * T2, v = (y / N) * T2;
+      // banks of it, thicker and thinner: made of whole turns only, so that the tile meets itself at its edges
+      const n = Math.max(0, Math.min(1, 0.5 + 0.25 * Math.sin(u + 1.6 * Math.sin(v)) + 0.2 * Math.sin(2 * v + 1.2 * Math.sin(u + 1)) + 0.1 * Math.sin(3 * u - 2 * v)));
+      // the island shows through it: what is hidden is who walks there, not the ground
+      const dense = thin ? 0.1 + 0.3 * n : 0.4 + 0.5 * n;
+      if (dense <= (BAYER[(y % 4) * 4 + (x % 4)] + 0.5) / 16) continue;
+      put(b, x, y, n > 0.72 ? RGB.W : n > 0.3 ? RGB.w : RGB.l);
+    }
+    return b;
   }
 
   // A palm. `lean` is -1 or 1: which way the trunk bends.
@@ -560,6 +593,7 @@ const TidePixels = (() => {
     // what stands on it
     const decor = [];
     const free = (x, y, room) => !w.huts.some((h) => Math.hypot(x - h.x, y - h.y) < h.r + room)
+      && !(w.shore || []).some((q) => Math.hypot(x - q.x, y - q.y) < 2 + room) // where a wreck may come ashore
       && Math.hypot(x - w.village.x, y - w.village.y) > 3.75 + room
       && !decor.some((q) => Math.hypot(x - q.x, y - q.y) < room + 0.6);
     const zoneAt = (x, y) => Z(Math.floor(x * UNIT), Math.floor(y * UNIT));
@@ -621,9 +655,10 @@ const TidePixels = (() => {
   }
   const names = () => Object.keys(ART).concat(Object.keys(BUILT));
   // A resource on a card, and on a sign of its own.
-  function cardOf(res) {
-    const key = 'card:' + res;
-    if (!cache.has(key)) cache.set(key, res ? stamp(stamp(make(10, 12), art('card'), 0, 0), art(ART[res] ? res : 'unknown'), 1, 2) : art('cardBack'));
+  // (`sea`: it is out of a wreck.)
+  function cardOf(res, sea) {
+    const key = 'card:' + res + (sea ? ':sea' : '');
+    if (!cache.has(key)) cache.set(key, res ? stamp(stamp(make(10, 12), art(sea ? 'cardSea' : 'card'), 0, 0), art(ART[res] ? res : 'unknown'), 1, 2) : art(sea ? 'cardSeaBack' : 'cardBack'));
     return cache.get(key);
   }
   function signOf(res) {
@@ -635,7 +670,7 @@ const TidePixels = (() => {
   return {
     UNIT, PAL, RGB, SEA, TILES, GEAR, ABILITY_ICON, ZONE, FONT_H,
     rgb, mix, shade, make, put, rect, disc, stamp, outlined, grid,
-    art, names, cardOf, signOf, ring, island, seaTile, hash, noise,
+    art, names, cardOf, signOf, ring, island, seaTile, fogTile, hash, noise,
     plain, canWrite, textWidth, write, label,
   };
 })();

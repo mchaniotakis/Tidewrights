@@ -492,6 +492,18 @@ async function main() {
     return { code: 'LVECCC', gull, room: { code: 'LVECCC', options: game.options, game, seq: 3, rev: 1,
       seats: [{ id: 's1', token: A, name: 'Ann', color: 'red', bot: false }, { id: 's2', token: null, name: 'Pebble', color: 'blue', bot: true }, { id: 's3', token: null, name: 'Gull', color: 'orange', bot: true }] } };
   })();
+  // A table of bots alone, in the middle of a raid as it is saved today: everybody is in it, and the sea brings two pearls.
+  const botsNow = (() => {
+    const game = E.createGame([{ id: 's1', name: 'Reef', color: 'red', bot: true }, { id: 's2', name: 'Pebble', color: 'blue', bot: true }, { id: 's3', name: 'Gull', color: 'orange', bot: true }], { raids: 'live' });
+    const [peb, gull] = ['s2', 's3'].map((id) => game.players.findIndex((p) => p.id === id));
+    game.phase = 'play';
+    game.turn = { player: peb, number: 2, step: 'skirmish', dice: null, lorePlayed: false, free: 0, discards: {}, raidTargets: [], resume: 'main' };
+    game.players.forEach((p, i) => { for (const r of Object.keys(p.hand)) p.hand[r] = i === gull ? 1 : 0; });
+    game.duelSeq = 1;
+    game.skirmish = { id: 1, leader: peb, victim: gull, cap: 1, sides: [[0], [1], [2]], lead: peb, guard: gull, wreck: ['pearl', 'pearl'] };
+    return { code: 'LVEEEE', peb, gull, room: { code: 'LVEEEE', options: game.options, game, seq: 3, rev: 1,
+      seats: [{ id: 's1', token: null, name: 'Reef', color: 'red', bot: true }, { id: 's2', token: null, name: 'Pebble', color: 'blue', bot: true }, { id: 's3', token: null, name: 'Gull', color: 'orange', bot: true }] } };
+  })();
   // And a table of three people, where Ann is about to raid Ben: Cy is in that fight too.
   const trio = (() => {
     const game = E.createGame([{ id: 's1', name: 'Ann', color: 'red', hero: 'barbarian' }, { id: 's2', name: 'Ben', color: 'blue', hero: 'ranger' }, { id: 's3', name: 'Cy', color: 'orange', hero: 'druid' }], { raids: 'live' });
@@ -505,7 +517,7 @@ async function main() {
     return { code: 'LVEDDD', ann, ben, cy, tile: corner.hexes[0], room: { code: 'LVEDDD', options: game.options, game, seq: 3, rev: 1,
       seats: [{ id: 's1', token: A, name: 'Ann', color: 'red', bot: false }, { id: 's2', token: B, name: 'Ben', color: 'blue', bot: false }, { id: 's3', token: C, name: 'Cy', color: 'orange', bot: false }] } };
   })();
-  fs.writeFileSync(path.join(DIR, 'save.json'), JSON.stringify({ v: 2, rooms: [live.room, liveBot.room, botsOnly.room, trio.room] }));
+  fs.writeFileSync(path.join(DIR, 'save.json'), JSON.stringify({ v: 2, rooms: [live.room, liveBot.room, botsOnly.room, trio.room, botsNow.room] }));
   await start(fighting(TIME));
   const frames = (s) => s.events.filter((e) => e.name === 'arena').map((e) => e.data);
   const newest = (s) => frames(s).pop();
@@ -524,7 +536,19 @@ async function main() {
   ok(lastSk(lookOn).id === 1 && lastSk(lookOn).taken <= 1 && lastSk(lookOn).loot.length === lastSk(lookOn).taken && lastSk(lookOn).loot.every((l) => l.res === null) && !frames(lookOn).length, 'without a fight to watch');
   ok(lastSk(lookOn).role === null && lastSk(lookOn).sides.length === 2 && lookOn.state.game.players.every((p) => arena.isHero(p.hero)), 'a raid from an older save is fought by its two sides, each as a character');
   ok(lookOn.state.game.players[botsOnly.gull].cards === 5 - lastSk(lookOn).taken && lookOn.state.game.turn.step !== 'skirmish', 'and the game goes on');
+  ok(Array.isArray(lastSk(lookOn).haul) && !lastSk(lookOn).haul.length, 'a raid from before there were wrecks has none');
   lookOn.close();
+  // as it is saved today: a whole minute, all three in it, and what the sea brought is handed out of the bank
+  const seaSide = stream(botsNow.code, A);
+  await seaSide.wait((x) => x.state && x.state.game && lastSk(x), 'a raid among three bots is settled by itself too', 3000);
+  const fromSea = lastSk(seaSide).haul, afterSea = seaSide.state.game;
+  ok(lastSk(seaSide).sides.length === 3 && lastSk(seaSide).taken <= 1 && !frames(seaSide).length && afterSea.options.raidTime === 60, 'the whole table was in it, for the minute a table plays unless it chooses otherwise');
+  ok(Array.isArray(fromSea) && fromSea.length >= 1 && fromSea.length <= 2 && fromSea.every((l) => l.res === null && [0, 1, 2].includes(l.pi)), 'the bots brought home what the wrecks held, and somebody watching is told who, not what');
+  ok(afterSea.players.reduce((n, p) => n + p.cards, 0) === 5 + fromSea.length && afterSea.players[botsNow.gull].cards === 5 - lastSk(seaSide).taken + fromSea.filter((l) => l.pi === botsNow.gull).length,
+    'those cards are in their hands, on top of what the raid moved');
+  const seaLine = afterSea.log.map((l) => l.text).filter((t) => /raid/.test(t)).pop();
+  ok(/ From the wrecks: \S+ saves [12] cards?( and \S+ saves 1 card)?\.$/.test(seaLine), 'and the table is told: ' + seaLine);
+  seaSide.close();
 
   let [la, lb, lw] = await table(live.code);
   ok(la.state.game.options.raids === 'live' && la.state.skirmishTime === TIME && skOf(la) === null && !frames(la).length, 'no live raid is being fought yet');
@@ -588,6 +612,8 @@ async function main() {
   const landed = frames(tc)[0];
   const beachOf = (i) => arena.beachAt(isle3, landed.f[i][0], landed.f[i][1]);
   ok(landed.f.length === 3 && landed.lead === trio.ann && landed.guard === trio.ben && beachOf(trio.cy) === trio.cy && beachOf(trio.ann) === trio.ann && beachOf(trio.ben) === -1, 'each raider lands on a beach of their own');
+  ok(landed.f.every((f) => f[10] === arena.HEARTS && f[11] === 0 && f[12] === 0) && landed.n === TIME && landed.shut === TIME && landed.fog === TIME * (1 - arena.FOG.share) && Array.isArray(landed.x) && !landed.x.length && landed.hauled === 0,
+    'everybody has their hearts, and a raid as short as this test\'s has its stores open all through and no wreck');
   ok(Array.isArray(newest(tb).pool) && newest(tc).pool === undefined && newest(ta).pool === undefined, 'and only Ben is shown his stores');
   ok(await steer(ta, '&n=1' + to(isle3.lands[trio.ann])) === 204 && await steer(tb, '&n=1' + to(isle3.village)) === 204 && await steer(tc, '&n=1' + to(isle3.village)) === 204, 'Ann and Ben stay where they are, and Cy sets off');
   await ta.wait((x) => newest(x).ph === 1 && Math.hypot(newest(x).f[trio.cy][0] - landed.f[trio.cy][0], newest(x).f[trio.cy][1] - landed.f[trio.cy][1]) > 0.5, 'which the others see', READY + 2000);
