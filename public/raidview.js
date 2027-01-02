@@ -101,7 +101,9 @@ const TideRaidView = (() => {
   // o: { plan, seed, sides: [colour of each side], mySide, me, watching,
   //      villages: [{ side, color, name }] (whose each village is), home (the village I live in, or -1),
   //      figs: [{ hero, color, name, side, home }], resources: [...], storeColors: [...],
-  //      title, short, hero: { id, name, passive } }
+  //      title, short, hero: { id, name, passive },
+  //      and in an attack on a neighbour: attack (1: on the stores, 2: on the buildings), marks (how many
+  //      buildings are at stake), boats: [{ color, ink, name, mine }] (whoever looks on, with rocks to throw) }
   function open(canvas, o) {
     const ctx = canvas.getContext('2d', { alpha: false });
     const w = o.plan;
@@ -139,12 +141,19 @@ const TideRaidView = (() => {
     let countShown = '', countAt = 0, overAt = 0, cheered = 0, mapPic = null, mapKey = '', firstT = null;
     const gotShown = w.villages.map(() => 0), gotAt = w.villages.map(() => -9); // for each village: how many of its cards are gone, and when the last one went
     let haulShown = 0, haulAt = -9, heartsShown = 9, heartAt = -9;
+    let underShown = 36; // how far down the screen what is written at the top reached when it was last drawn
     const confetti = [];                  // it falls over the screen when I have won
     const shouts = [];                    // what is called out across the screen: { s, ink, t }
     const wrecked = [];                   // for each wreck: when this screen first saw it ashore
     const fogPats = new Map();            // the fog, as patterns to fill the screen with
     let fogSince = null, shutSince = null; // when the fog began to roll in, and when the stores were shut, by this screen's clock
     const DRIFT = 8000;                   // a wreck is seen coming in for so long (ms)
+    // An attack on a neighbour: which huts can be broken (and when each was), the boats of whoever looks on, and the rocks in the air.
+    const marks = o.attack === 2 ? A.MARKS.slice(0, o.marks || 0) : [];
+    const brokeAt = marks.map(() => -9), smokeAt = marks.map(() => 0);
+    let brokeShown = 0, brokeLast = -9;
+    const fleet = (o.boats || []).map((b, i) => ({ ...b, i, threwAt: -9, rocks: null, lostAt: -9 }));
+    const flying = new Map();             // each rock in the air: when this screen first saw it, and how long it had left then
     const shout = (str, ink = P.W) => { if (!shouts.some((q) => q.s === str)) shouts.push({ s: str, ink, t: 0 }); };
 
     // ---- the size of things
@@ -302,6 +311,47 @@ const TideRaidView = (() => {
           puffs(px, py + 6, 8, 44);
           if (seen(px, py, 80)) shake = Math.max(shake, 3);
           shout('A WRECK IS ASHORE!', P.U);
+          break;
+        }
+        // a rock is thrown from a boat, lands, and may knock somebody down; a building gives way
+        case 'throw': {
+          const b = scene && scene.boats ? scene.boats[e[3]] : null;
+          if (fleet[e[3]]) fleet[e[3]].threwAt = t;
+          if (b) wave(b.x * U, b.y * U + 8, 3, 12, P.W, 0.35);
+          break;
+        }
+        case 'rock': {
+          const px = e[3] * U, py = e[4] * U;
+          if (Math.hypot(e[3] - w.c.x, e[4] - w.c.y) > w.R) { // into the water
+            wave(px, py, 2, 14, P.W, 0.45);
+            sparks(px, py, 7, [P.W, P.U, X.SEA.glint], 55);
+          } else {
+            puffs(px, py + 2, 7, 36);
+            sparks(px, py - 2, 7, [P.l, P.g, P.d], 65);
+            wave(px, py + 2, 2, A.ROCK.r * U, P.l, 0.3);
+          }
+          if (seen(px, py, 40)) shake = Math.max(shake, 1.2);
+          break;
+        }
+        case 'stoned':
+          if (!who || !p) break;
+          if (e[3]) { who.blockAt = t; flashAt('ting', p.x, p.y - 8, 0.2); word('BLOCK!', p.x, p.y - 26, P.U); break; }
+          who.hurtAt = t;
+          flashAt('pow', p.x, p.y - 8, 0.24);
+          word(mine(e[1]) ? 'ROCKED!' : 'BONK!', p.x, p.y - 28, P.l, { big: mine(e[1]) });
+          if (mine(e[1])) { shake = Math.max(shake, 4); hurt = 0.7; }
+          break;
+        case 'break': {
+          const j = marks.indexOf(e[2] - A.MARK), m = j < 0 ? null : w.huts[marks[j]];
+          if (!m) break;
+          const px = m.x * U, py = m.y * U;
+          brokeAt[j] = t;
+          puffs(px, py, 16, 80, { life: 0.6 });
+          sparks(px, py - 10, calm ? 8 : 18, [P.b, P.m, P.s, P.l], 90);
+          wave(px, py + 4, 4, 34, P.R, 0.5, { thick: 2 });
+          shake = Math.max(shake, 5);
+          word('BROKEN!', px, py - 30, P.R, { big: true, life: 1.2 });
+          shout('A BUILDING IS BROKEN', P.R);
           break;
         }
         case 'shut':
@@ -610,6 +660,12 @@ const TideRaidView = (() => {
       whole = k <= kFar;
       camX = s.cam.x * U;
       camY = s.cam.y * U;
+      if (s.keep && !whole) {
+        // something that is never off the screen (my own boat): clear of the clock above it and of the edge below
+        const ax = Math.max(0, W / k / 2 - 4 * U), up = Math.max(0, H / k / 2 - underShown * hk / k - 1.5 * U), down = Math.max(0, H / k / 2 - 2.8 * U);
+        camX = clamp(camX, s.keep.x * U - ax, s.keep.x * U + ax);
+        camY = clamp(camY, s.keep.y * U - down, s.keep.y * U + up);
+      }
       camPX = Math.round(camX * k);
       camPY = Math.round(camY * k);
       shake = calm ? 0 : Math.max(0, shake - dt * 22); // (no shaking with animations switched off)
@@ -671,6 +727,41 @@ const TideRaidView = (() => {
       w.stores.forEach((st, i) => {
         if (busy.has(i)) ringAt(st.x * U, st.y * U, A.STORE * U + 1 + Math.round(Math.sin(t * 10)), P.Y, 0.9, 3, 1);
       });
+      // an attack on the buildings: a ring round each that still stands, which shakes while somebody is at it
+      const done = (j) => !!(s.marks && s.marks[j]);
+      const atWall = new Set();
+      s.figs.forEach((fig) => { if (fig && fig.store >= A.MARK && fig.grab > 0) atWall.add(fig.store - A.MARK); });
+      marks.forEach((hi, j) => {
+        const hh = w.huts[hi];
+        if (!hh || done(j) || s.over) return;
+        const r = (hh.r + A.BODY + A.BREAK.near) * U;
+        if (atWall.has(hi)) ringAt(hh.x * U, hh.y * U, r + Math.round(Math.sin(t * 12)), P.R, 0.95, 3, 2);
+        else {
+          // (bold enough to be found at a glance)
+          ringAt(hh.x * U, hh.y * U, r, o.mySide >= 0 && o.mySide === o.lead ? P.Y : P.W, Math.floor(t * 2.5) % 2 ? 0.95 : 0.65, 3, 2);
+        }
+      });
+      // how far a rock flies from my own boat
+      (s.boats || []).forEach((b, i) => { if (fleet[i] && fleet[i].mine && b.rocks > 0 && !s.over) ringAt(b.x * U, b.y * U, A.ROCK.range * U, P.W, 0.22, 7, 1); });
+      // a rock is held back for somebody: the ring round them is how far off it may land, and it closes in
+      (s.boats || []).forEach((b, i) => {
+        const fig = b.at >= 0 ? s.figs[b.at] : null;
+        if (!fig || s.over) return;
+        ringAt(fig.x * U, fig.y * U, Math.round(A.spreadOf((b.aim / 100) * A.ROCK.aim) * U), fleet[i] ? fleet[i].color : P.W, 0.9, 3, 1);
+      });
+      // and where one that is in the air comes down
+      const aloft = new Set();
+      for (const r of s.rocks || []) {
+        const key = r[0] + ',' + r[1];
+        aloft.add(key);
+        if (!flying.has(key)) flying.set(key, { t0: t, left: r[4] / 1000, T: Math.max(0.05, r[5] / 1000), x: r[0] * U, y: r[1] * U, fx: r[2] * U, fy: r[3] * U });
+        const m = flying.get(key), u = clamp(1 - (m.left - (t - m.t0)) / m.T, 0, 1);
+        ringAt(m.x, m.y, A.ROCK.r * U, P.k, 0.35 + 0.4 * u, 2, 1);
+        ctx.fillStyle = 'rgba(20,12,24,' + (0.18 + 0.3 * u).toFixed(2) + ')';
+        const sw = Math.round(2 + 4 * u);
+        ctx.fillRect(sx(m.x - sw), sy(m.y), sw * 2 * k, 2 * k);
+      }
+      for (const key of flying.keys()) if (!aloft.has(key)) flying.delete(key);
       // what the sea has brought: a ring where a wreck lies (or is about to), and what it is
       const shut = s.shutIn !== undefined && s.shutIn <= 0; // the stores are shut
       (s.wrecks || []).forEach((x, i) => {
@@ -742,10 +833,40 @@ const TideRaidView = (() => {
         const ax = Math.round(d.x * U), ay = Math.round(d.y * U);
         if (seen(ax, ay, 40)) list.push({ y: ay, z: 0, draw: () => stand(pic(d.kind), ax, ay + (d.kind === 'bush' || d.kind === 'rock' ? 4 : 2)) });
       }
-      for (const hh of w.huts) {
+      w.huts.forEach((hh, hi) => {
         const ax = Math.round(hh.x * U), ay = Math.round(hh.y * U);
-        if (seen(ax, ay, 50)) list.push({ y: ay + hh.r * U * 0.5, z: 0, draw: () => stand(pic('hut', (vils[hh.v || 0] || {}).color), ax, ay + Math.round(hh.r * U * 0.62)) });
-      }
+        if (!seen(ax, ay, 50)) return;
+        const c = pic('hut', (vils[hh.v || 0] || {}).color), base = ay + Math.round(hh.r * U * 0.62);
+        const j = marks.indexOf(hi);
+        if (j >= 0 && done(j)) {
+          // broken: its walls stand, its roof lies about, and it smokes
+          const cut = Math.round(c.height * 0.55), left = c.height - cut;
+          if (!calm && t - smokeAt[j] > 0.28) { smokeAt[j] = t; parts.push({ kind: 'smoke', x: ax + rnd(-6, 6), y: base - left, z: 0, vx: rnd(-3, 3), vy: 0, vz: rnd(9, 16), g: 0, t: 0, life: rnd(0.8, 1.3), pick: Math.floor(rnd(0, 3)) }); }
+          list.push({ y: ay + hh.r * U * 0.5, z: 0, draw: () => {
+            ctx.drawImage(c, 0, cut, c.width, left, sx(ax) - Math.round((c.width * k) / 2), sy(base - left), c.width * k, left * k);
+            centre(pic('plank'), ax - 7, base - left - 1, 1, 1, -0.35);
+            centre(pic('plank'), ax + 6, base - left + 1, 1, 1, 0.5);
+            stand(pic('plank'), ax + 13, base + 2);
+          } });
+          return;
+        }
+        const shakeX = atWall.has(hi) ? Math.round(Math.sin(t * 40)) : 0; // somebody is at its wall
+        list.push({ y: ay + hh.r * U * 0.5, z: 0, draw: () => stand(c, ax + shakeX, base) });
+        if (j >= 0 && !s.over) {
+          // one that may be broken: a mark bobs above its roof
+          const bob = calm ? 0 : Math.round(Math.abs(Math.sin(t * 3.4 + j)) * 2);
+          list.push({ y: ay + hh.r * U * 0.5 + 0.5, z: 0, draw: () => centre(pic('mine'), ax, base - c.height - 4 - bob, 2, 1) });
+        }
+      });
+      // the boats of whoever looks on
+      (s.boats || []).forEach((b, i) => {
+        const a = fleet[i];
+        if (!a) return;
+        const ax = b.x * U, ay = b.y * U;
+        if (!seen(ax, ay, 50)) return;
+        const kick = t - a.threwAt < 0.18 ? 2 : 0; // it rocks as the stone leaves it
+        list.push({ y: ay + 10, z: 0, draw: () => stand(pic('boat', a.color), ax, ay + 10 + kick + Math.round(Math.sin(t * 1.7 + i * 2.3) * 1.2)) });
+      });
       w.lands.forEach((l, side) => {
         if (!l) return;
         for (const e of [-1, 1]) {
@@ -864,6 +985,11 @@ const TideRaidView = (() => {
         ctx.restore();
         ctx.globalAlpha = 1;
       }
+      for (const m of flying.values()) {
+        const u = clamp(1 - (m.left - (t - m.t0)) / m.T, 0, 1);
+        const x = m.fx + (m.x - m.fx) * u, y = m.fy + (m.y - m.fy) * u - Math.sin(u * Math.PI) * (14 + m.T * 22);
+        centre(pic('stone'), x, y - 6, 1, 1, u * 11);
+      }
       for (let i = beams.length - 1; i >= 0; i--) {
         const v = beams[i];
         v.t += dt;
@@ -980,6 +1106,21 @@ const TideRaidView = (() => {
           const bob = Math.round(Math.abs(Math.sin(t * 4.2)) * 2);
           centre(pic('mine'), ax, ay - 14 - bob - (fig.grab > 0 ? 6 : 0), 1, 1);
         }
+      });
+      (s.boats || []).forEach((b, i) => {
+        const a = fleet[i];
+        if (!a) return;
+        const ax = b.x * U, ay = b.y * U;
+        if (!seen(ax, ay, 40)) return;
+        const c = textPic(a.mine ? 'YOU' : a.name, a.mine ? P.k : a.ink, null);
+        if (c) plateAt(c, ax, ay + 13, a.mine ? P.Y : a.color);
+        // the rocks it has left, under its name
+        if (a.rocks !== null && b.rocks < a.rocks) a.lostAt = t;
+        a.rocks = b.rocks;
+        const n = Math.max(b.rocks, a.most = Math.max(a.most || 0, b.rocks)), on = pic('stonePip'), off = pic('stoneOff'), ww = on.width * lk;
+        const x0 = sx(ax) - Math.round((n * ww + (n - 1) * lk) / 2), y0 = sy(ay + 13) + ((c ? c.height : 6) + 4) * lk;
+        for (let q = 0; q < n; q++) ctx.drawImage(q < b.rocks ? on : off, x0 + q * (ww + lk), y0, ww, on.height * lk);
+        if (a.mine && !s.over) centre(pic('mine'), ax, ay - 22 - Math.round(Math.abs(Math.sin(t * 4.2)) * 2), 1, 1);
       });
       for (let i = pops.length - 1; i >= 0; i--) {
         const p = pops[i];
@@ -1170,8 +1311,9 @@ const TideRaidView = (() => {
       const showMap = o.watching ? !whole : s.cam.z > 0.8;
       const mapSize = 38;
       const wrecks = s.wrecks || [], seaCards = wrecks.reduce((n, x) => n + (x[6] || 1), 0);
-      const LW = 25; // in front of each row: what it is, and how long until it changes
-      const pw = Math.max(storeW, seaCards * 12) + LW + 2, ph = seaCards ? 31 : 16;
+      // (In an attack on a neighbour nothing is shut and nothing comes from the sea: it lists the cards, or the buildings.)
+      const LW = o.attack ? 2 : 25; // in front of each row: what it is, and how long until it changes
+      const pw = o.attack === 2 ? marks.length * 13 + 3 : Math.max(storeW, seaCards * 12) + LW + 2, ph = o.attack === 2 ? 14 : seaCards ? 31 : 16;
       let lx = R - (showMap ? mapSize + 4 : 0) - pw, ly = T;
       // on a narrow screen it would lie on the clock: then it goes under the small map
       const crowded = showMap && lx - 2 < mid + cw / 2 + 3;
@@ -1196,9 +1338,18 @@ const TideRaidView = (() => {
         if (secs) { const str = String(secs); write(str, lx + 19.5 - widthOf(str) / 2, y + 5, ink); }
       };
       const shutIn = s.shutIn === undefined ? null : s.shutIn, open = shutIn !== null && shutIn > 0 && !s.over;
-      lead(ly, 'lock', open ? 0.5 : 1, open ? Math.ceil(shutIn / 1000) : 0, shutIn <= 5000 && Math.floor(t * 4) % 2 ? P.R : P.Y);
+      if (!o.attack) lead(ly, 'lock', open ? 0.5 : 1, open ? Math.ceil(shutIn / 1000) : 0, shutIn <= 5000 && Math.floor(t * 4) % 2 ? P.R : P.Y);
+      if (o.attack === 2) {
+        const n = marks.filter((hi, j) => s.marks && s.marks[j]).length;
+        if (n !== brokeShown) { if (n > brokeShown) brokeLast = t; brokeShown = n; }
+        marks.forEach((hi, j) => {
+          const c = pic(j < n ? 'houseOff' : 'house'), pop = j === n - 1 && t - brokeLast < 0.25 ? 2 : 1; // (as many broken ones as there are, from the left)
+          const ww = c.width * hk * pop, hh = c.height * hk * pop;
+          ctx.drawImage(c, hx(lx + 2 + j * 13 + 6) - Math.round(ww / 2), hx(ly + 7) - Math.round(hh / 2), ww, hh);
+        });
+      }
       let gx0 = 0;
-      groups.forEach((g, i) => {
+      if (o.attack !== 2) groups.forEach((g, i) => {
         if (!g.cap) return;
         slots(g.cap, g.got, ly, gotAt[i], 'cardBack', 'cardSlot', gx0);
         if (g.color) { // whose village these are out of
@@ -1248,6 +1399,15 @@ const TideRaidView = (() => {
           ctx.fillRect(hx(x - 1), hx(y - 1), hx(2), hx(2));
           if (fig.carry) { ctx.fillStyle = P.Y; ctx.fillRect(hx(x - 1), hx(y - 4), hx(2), hx(2)); }
         });
+        (s.boats || []).forEach((b, i) => {
+          const a = fleet[i];
+          if (!a) return;
+          const x = mx + clamp(m(b.x), 1, mapSize - 1), y = my + clamp(m(b.y), 1, mapSize - 1);
+          ctx.fillStyle = a.mine && Math.floor(t * 3) % 2 ? P.W : P.k;
+          ctx.fillRect(hx(x - 2), hx(y - 1.5), hx(4), hx(3));
+          ctx.fillStyle = a.color;
+          ctx.fillRect(hx(x - 1), hx(y - 0.5), hx(2), hx(1));
+        });
         // the part of it that the screen shows
         const vx = m(camX / U - W / 2 / k / U), vy = m(camY / U - H / 2 / k / U), vw = m(W / k / U), vh = m(H / k / U);
         ctx.fillStyle = 'rgba(255,255,255,.75)';
@@ -1268,6 +1428,7 @@ const TideRaidView = (() => {
         lines.forEach((l, i) => write(l, gm - widthOf(l) / 2, gy + 2 + i * 7, P.w));
         under = gy + lines.length * 7 + 3;
       }
+      underShown = under;
 
       // the countdown
       if (s.count !== undefined && s.count !== countShown && !s.over) { countShown = s.count; countAt = t; }
@@ -1295,7 +1456,7 @@ const TideRaidView = (() => {
       // how to steer, until it has been done
       const counting = /^\d+$/.test(s.count || '');
       if (s.how && !s.over && !counting) {
-        const lines = wrap(s.how, Math.min(SW - 24, 230));
+        const lines = wrap(s.how, Math.min(SW - 24, s.howWidth || 230));
         const hy = B - 30 - lines.length * 7;
         lines.forEach((l, i) => write(l, mid - widthOf(l) / 2, hy + i * 7, P.W));
       }

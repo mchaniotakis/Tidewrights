@@ -25,6 +25,7 @@ const TideStyles = (() => {
     hut: { timber: 1, reed: 1, fish: 2 },
     keep: { stone: 2, pearl: 2, fish: 1 },
     lore: { pearl: 1, stone: 1, reed: 1 },
+    attack: { timber: 1, stone: 1 }, // (an attack on a neighbour: see "attacks" in game/engine.js)
   }, {
     walkway: 'walkway', walkways: 'walkways', hut: 'hut', huts: 'huts',
     keep: 'keep', keeps: 'keeps', lore: 'lore', cardLabel: 'Lore',
@@ -41,6 +42,7 @@ const TideStyles = (() => {
     hut: { brick: 1, lumber: 1, wool: 1, grain: 1 },
     keep: { ore: 3, grain: 2 },
     lore: { ore: 1, wool: 1, grain: 1 },
+    attack: { lumber: 1, ore: 1 },
   }, {
     walkway: 'road', walkways: 'roads', hut: 'settlement', huts: 'settlements',
     keep: 'city', keeps: 'cities', lore: 'development', cardLabel: 'Dev card',

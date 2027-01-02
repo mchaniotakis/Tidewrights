@@ -346,6 +346,20 @@ html.calm #sea i, html.nowaves #sea i { animation: none; }
 .bbtn.off > .ic.piece, .bbtn.off > .t, .bbtn.off > .left { opacity: .5; }
 .bbtn.on { border-color: var(--accent); background: #3a3212; }
 .bbtn .left { font-size: .72rem; color: var(--muted); font-weight: 700; text-align: right; white-space: nowrap; }
+.bbtn.attack .ic.piece { color: var(--danger); }
+.pcard .stats .peace { color: #fff; font-size: .8rem; line-height: 1; }
+/* a building broken in an attack: grey, with the rolls it still sits out */
+#board g.hurt > g { filter: grayscale(1) brightness(.62); }
+.hurt-dot { fill: var(--danger); stroke: #0a1a21; stroke-width: 1.6; pointer-events: none; }
+.hurt-n { fill: #fff; font-size: 11px; font-weight: 800; pointer-events: none; }
+/* whom to attack, and what for */
+.choice.foes .foe { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line, rgba(255,255,255,.14)); border-radius: 10px; }
+.choice.foes .foe.peace { opacity: .6; }
+.foe-name { display: flex; align-items: center; gap: 8px; }
+.foe-name .muted { margin-left: auto; font-size: .8rem; }
+.choice.foes .act-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.choice.foes .btn { justify-content: flex-start; text-align: left; }
+.choice.foes .btn small { display: block; font-weight: 600; opacity: .75; font-size: .72rem; }
 .act-row { display: grid; grid-template-columns: 1fr 1.3fr; gap: 6px; }
 
 /* ---------------------------------------------------------- board art */
@@ -782,6 +796,10 @@ html.noblur * { backdrop-filter: none !important; -webkit-backdrop-filter: none 
 .ar-btn.strike { right: 0; bottom: 0; }
 .ar-btn.small { right: 98px; bottom: 0; }
 .ar-btn.big { right: 34px; bottom: 116px; }
+/* from a boat, at an attack on a neighbour: a button for each of the two, to throw a rock at */
+.ar-btn.rock0 { right: 104px; bottom: 0; }
+.ar-btn.rock1 { right: 0; bottom: 0; }
+#arena.afloat .ar-pad { height: 120px; }
 .ar-btn.hit canvas { animation: ar-hit .25s steps(3); }
 .ar-btn.no canvas { animation: ar-no .22s steps(4); }
 .ar-btn.up canvas { animation: ar-up .42s steps(5); }

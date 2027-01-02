@@ -5,7 +5,7 @@
 
 const { generateBoard, shuffle } = require('./board');
 const styles = require('../public/styles');
-const { HERO_IDS, heroId, WRECKS, HEROES, TRAINING, TRAIN_IDS, trainList } = require('../public/arena');
+const { HERO_IDS, heroId, WRECKS, HEROES, TRAINING, TRAIN_IDS, trainList, DUEL } = require('../public/arena');
 // Saves from before teams existed kept the style under "mode".
 const rulesFor = (state) => styles.get(state.options.style || state.options.mode);
 
@@ -191,7 +191,7 @@ function actors(state) {
     }
     return out;
   }
-  if (state.turn.step === 'skirmish' && state.skirmish) return sidesOf(state.skirmish).sides.flat();
+  if (state.turn.step === 'skirmish' && state.skirmish) return sidesOf(state.skirmish).sides.flat().concat(state.skirmish.watch || []); // (whoever watches an attack has rocks to throw)
   return [state.turn.player];
 }
 
@@ -277,7 +277,7 @@ function ownHuts(state, pi) {
 }
 
 function hints(state, pi) {
-  const h = { huts: [], walkways: [], keeps: [], fog: [] };
+  const h = { huts: [], walkways: [], keeps: [], fog: [], attack: [] };
   if (pi < 0) return h;
   if (state.phase === 'setup') {
     if (currentPlayer(state) !== pi) return h;
@@ -292,6 +292,7 @@ function hints(state, pi) {
     if (p.pieces.walkway > 0) h.walkways = legalWalkways(state, pi);
     if (p.pieces.hut > 0) h.huts = legalHuts(state, pi, false);
     if (p.pieces.keep > 0) h.keeps = ownHuts(state, pi);
+    if (!state.turn.attacked) h.attack = attackTargets(state, pi); // the neighbours who could be attacked (see "attacks")
   }
   return h;
 }
@@ -366,7 +367,7 @@ function checkWin(state) {
 
 function newTurn(state, pi) {
   const number = state.turn ? state.turn.number + 1 : 1;
-  state.turn = { player: pi, number, step: 'roll', dice: null, lorePlayed: false, free: 0, discards: {}, raidTargets: [], resume: 'main' };
+  state.turn = { player: pi, number, step: 'roll', dice: null, lorePlayed: false, attacked: false, free: 0, discards: {}, raidTargets: [], resume: 'main' };
   state.trade = null;
 }
 
@@ -627,6 +628,7 @@ function skirmishSetup(state) {
     trained: Object.fromEntries(all.map((i) => [i, trainedOf(state, i)])),
     resources: rulesFor(state).resources.slice(),
     auto: all.filter((i) => state.players[i].bot),
+    ...attackSetup(state, k),
   };
 }
 
@@ -680,7 +682,7 @@ function brawlLog(state, k, loot, haul) {
 // cards out of the wrecks that somebody brought home: only what the sea had in
 // store for this raid, and only to somebody who was in it. Returns whether
 // there was a raid to settle.
-function settleSkirmish(state, loot, haul) {
+function settleSkirmish(state, loot, haul, hurt) {
   if (!state || state.phase !== 'play' || !state.turn || state.turn.step !== 'skirmish') return false;
   if (!state.skirmish) { finishFog(state); return true; } // a raid with nothing to fight over must never hold the game up
   const k = sidesOf(state.skirmish);
@@ -708,14 +710,169 @@ function settleSkirmish(state, loot, haul) {
   }
   state.lastSkirmish = { id: k.id, turn: state.turn.number, leader: k.leader, sides: k.sides, lead: k.lead, hosts: k.hosts, loot: took, taken: took.length, haul: saved };
   state.skirmish = null;
-  brawlLog(state, k, took, saved);
+  if (k.attack) settleAttack(state, k, took, hurt);
+  else brawlLog(state, k, took, saved);
   finishFog(state);
   return true;
+}
+
+// ---------------------------------------------------------------- attacks
+//
+// Where raids are fought live, a player may attack a neighbour on their own
+// turn: somebody who is not on their side and has a building on a tile where
+// they have one too. It is a fight of half a minute between the two of them
+// alone (public/arena.js has it). Everybody else looks on from a boat, with a
+// rock or two to throw. The attacker says what they have come for: to plunder,
+// which is a raid on the neighbour's stores for up to 2 cards (3 from somebody
+// with a keep on a tile they share), or to break buildings: up to 2 of the
+// neighbour's buildings on the tiles they share. A broken building gathers
+// nothing for as many rolls as there are players (its `hurt` counts them
+// down). It still stands, and is worth its renown.
+//
+// An attack has a price (costs.attack), which is paid whatever comes of it. A
+// player attacks once in a turn at most, and whoever was attacked cannot be
+// attacked again until they have ended a turn of their own (`truce`).
+//
+// The fight is kept like a live raid, and the game waits in the same step: a
+// `skirmish` with two sides of one player each (the attacker's first) and the
+// attacked player's village, and on top of that `attack` ({ aim: 'plunder' or
+// 'sabotage', marks: the corners of the buildings that can be broken }) and
+// `watch` (who looks on). settleSkirmish() takes its result too.
+
+// How much an attack can take or break, and how many rocks each watcher has: at a table of up to four, and at a bigger one.
+const ATTACK = { loot: 2, keep: 3, marks: 2, rocks: { few: 2, many: 1 } };
+const canAttack = (state) => raidMode(state) === 'live';
+
+// What an attack by `pi` on `t` could be about: how many cards could go, and which of the buildings on the
+// tiles they share could be broken (keeps first). null when the two are no neighbours.
+function attackOn(state, pi, t) {
+  const owns = (h, who) => h.verts.some((v) => state.buildings[v] && state.buildings[v].owner === who);
+  const shared = state.board.hexes.filter((h) => owns(h, pi) && owns(h, t));
+  if (!shared.length) return null;
+  const theirs = [...new Set(shared.flatMap((h) => h.verts))].filter((v) => state.buildings[v] && state.buildings[v].owner === t);
+  const isKeep = (v) => (state.buildings[v].kind === 'keep' ? 1 : 0);
+  const sound = theirs.filter((v) => !(state.buildings[v].hurt > 0)).sort((x, y) => isKeep(y) - isKeep(x) || x - y);
+  return { loot: Math.min(theirs.some(isKeep) ? ATTACK.keep : ATTACK.loot, handSize(state.players[t].hand)), marks: sound.slice(0, ATTACK.marks) };
+}
+
+// Whom `pi` could attack: each neighbour, with what there is to take and to break, and whether they are left in peace for now.
+function attackTargets(state, pi) {
+  const out = [];
+  if (!canAttack(state) || !isInt(pi) || !state.players[pi]) return out;
+  state.players.forEach((_, t) => {
+    const o = allied(state, pi, t) ? null : attackOn(state, pi, t);
+    if (o) out.push({ pi: t, loot: o.loot, marks: o.marks.length, truce: !!state.players[t].truce });
+  });
+  return out;
+}
+
+function startAttack(state, pi, a) {
+  if (!canAttack(state)) fail('There are no attacks at this table: its raids are not fought live.');
+  if (state.turn.attacked) fail('You can attack only once in a turn.');
+  const t = a.target;
+  if (!isInt(t) || !state.players[t] || t === pi) fail('Pick whom to attack.');
+  if (allied(state, pi, t)) fail('You cannot attack your own side.');
+  if (a.aim !== 'plunder' && a.aim !== 'sabotage') fail('Plunder their stores, or break their buildings: pick one.');
+  const o = attackOn(state, pi, t);
+  if (!o) fail('You can only attack a neighbour: somebody with a building on a tile where you have one too.');
+  if (state.players[t].truce) fail(nm(state, t) + ' was attacked not long ago, and is left in peace until after their next turn.');
+  if (a.aim === 'plunder' && !o.loot) fail(nm(state, t) + ' has nothing to take.');
+  if (a.aim === 'sabotage' && !o.marks.length) fail(nm(state, t) + ' has no building left to break there.');
+  const p = state.players[pi], cost = rulesFor(state).costs.attack;
+  if (!canAfford(p.hand, cost)) fail('You cannot afford an attack.');
+  pay(p.hand, cost);
+  state.turn.attacked = true;
+  state.trade = null; // an offer that was open is off
+  state.players[t].truce = true;
+  state.duelSeq = (state.duelSeq || 0) + 1;
+  const watch = state.players.map((_, i) => i).filter((i) => i !== pi && i !== t);
+  state.skirmish = {
+    id: state.duelSeq, leader: pi, sides: [[pi], [t]], lead: 0,
+    hosts: [{ pi: t, cap: a.aim === 'plunder' ? o.loot : 0 }], wreck: [],
+    attack: { aim: a.aim, marks: a.aim === 'sabotage' ? o.marks : [] }, watch,
+  };
+  state.turn.resume = 'main';
+  state.turn.step = 'skirmish';
+  log(state, pi, nm(state, pi) + ' attacks ' + nm(state, t) + (a.aim === 'plunder' ? ' to plunder their stores.' : ' to break their buildings.')
+    + (watch.length ? ' Everybody else takes to the boats, with rocks to throw.' : ''));
+}
+
+// What the fight needs to know on top of a raid's setup, when it is an attack (see create() in public/arena.js).
+function attackSetup(state, k) {
+  if (!k.attack) return null;
+  const watch = Array.isArray(k.watch) ? k.watch.filter((i) => state.players[i]) : [];
+  const a = k.sides[0][0], d = k.sides[1][0];
+  const rocks = state.players.length > 4 ? ATTACK.rocks.many : ATTACK.rocks.few;
+  // Whom a boat the game steers throws at: the opponent of its teammate, and otherwise whoever of the two is ahead
+  // (the attacker, when they are level).
+  const at = (i) => (allied(state, i, a) ? d : allied(state, i, d) ? a : standing(state, a, false) >= standing(state, d, false) ? a : d);
+  return {
+    time: DUEL.time,
+    attack: { aim: k.attack.aim, marks: (k.attack.marks || []).length },
+    watch: watch.map((i) => ({ pi: i, rocks, at: at(i) })),
+    auto: k.sides.flat().concat(watch).filter((i) => state.players[i].bot),
+  };
+}
+
+// An attack is over: `took` lists the cards that went (they have been handed over), `hurt` which of the buildings
+// at stake were broken (their places in `marks`). Only a building of the attacked player's that still stood
+// can be broken.
+function settleAttack(state, k, took, hurt) {
+  const A = k.leader, D = k.hosts[0].pi, aim = k.attack.aim;
+  const marks = Array.isArray(k.attack.marks) ? k.attack.marks : [];
+  const broke = [];
+  if (aim === 'sabotage') {
+    for (const m of Array.isArray(hurt) ? hurt : []) {
+      const v = isInt(m) ? marks[m] : undefined, b = v === undefined ? null : state.buildings[v];
+      if (!b || b.owner !== D || b.hurt > 0 || broke.includes(v)) continue;
+      b.hurt = state.players.length; // it sits out one roll for each player
+      broke.push(v);
+    }
+  }
+  state.lastSkirmish.attack = { aim, marks, hurt: broke };
+  state.lastSkirmish.watch = Array.isArray(k.watch) ? k.watch : [];
+  const { terms } = rulesFor(state);
+  const L = nm(state, A), V = nm(state, D);
+  const back = (what) => log(state, D, V + ' beats back ' + L + "'s attack. Nothing is " + what + '.', {
+    [A]: V + ' beats back your attack. Nothing is ' + what + '.',
+    [D]: 'You beat back ' + L + "'s attack. Nothing is " + what + '.',
+  });
+  if (aim === 'sabotage') {
+    if (!broke.length) return back('broken');
+    const kinds = broke.map((v) => state.buildings[v].kind);
+    const what = kinds.length === 1 ? 'a ' + terms[kinds[0]] : kinds[0] === kinds[1] ? 'two ' + terms[kinds[0] + 's'] : 'a ' + terms[kinds[0]] + ' and a ' + terms[kinds[1]];
+    const tail = ': ' + (broke.length > 1 ? 'they gather' : 'it gathers') + ' nothing for the next ' + state.players.length + ' rolls.';
+    return log(state, A, L + ' breaks ' + what + ' of ' + V + "'s" + tail, {
+      [A]: 'You break ' + what + ' of ' + V + "'s" + tail,
+      [D]: L + ' breaks ' + what + ' of yours' + tail,
+    });
+  }
+  if (!took.length) return back('taken');
+  const loot = emptyHand(rulesFor(state));
+  for (const l of took) loot[l.res]++;
+  const what = fmtCards(loot), n = took.length;
+  const priv = {};
+  for (const i of [...side(state, A), ...side(state, D)]) priv[i] = L + ' plunders ' + V + ' and takes ' + what + '.';
+  priv[A] = 'You plunder ' + V + ' and take ' + what + '.';
+  priv[D] = L + ' plunders you and takes ' + what + '.';
+  return log(state, A, L + ' plunders ' + V + ' and takes ' + n + (n > 1 ? ' cards.' : ' card.'), priv);
+}
+
+// A roll has been made: every broken building is one roll nearer to being mended.
+function mend(state) {
+  const done = new Set();
+  for (const v of Object.keys(state.buildings)) {
+    const b = state.buildings[v];
+    if (!(b.hurt > 0)) continue;
+    if (--b.hurt <= 0) { delete b.hurt; done.add(b.owner); }
+  }
+  if (done.size) log(state, null, listOf([...done].sort((a, b) => a - b).map((i) => nm(state, i))) + (done.size > 1 ? ' have' : ' has') + ' mended what was broken.');
 }
 
 function produce(state, sum) {
   const gains = state.players.map(() => emptyHand(rulesFor(state)));
   let any = false;
+  const idle = new Set(); // whose broken buildings would have gathered something
   for (const h of state.board.hexes) {
     if (h.number !== sum || h.id === state.fog) continue;
     const res = rulesFor(state).terrain[h.terrain].res;
@@ -723,13 +880,15 @@ function produce(state, sum) {
     for (const v of h.verts) {
       const b = state.buildings[v];
       if (!b) continue;
+      if (b.hurt > 0) { idle.add(b.owner); continue; } // broken in an attack: it gathers nothing until it is mended
       gains[b.owner][res] += b.kind === 'keep' ? 2 : 1;
       any = true;
     }
   }
+  const missed = idle.size ? ' ' + listOf([...idle].sort((a, b) => a - b).map((i) => nm(state, i))) + (idle.size > 1 ? ' have' : ' has') + ' a broken building that gathers nothing.' : '';
   if (!any) {
     const fogged = state.board.hexes.some((h) => h.number === sum && h.id === state.fog);
-    log(state, null, fogged ? 'The fog smothers the harvest. Nothing is gathered.' : 'Nothing is gathered.');
+    log(state, null, (fogged ? 'The fog smothers the harvest. Nothing is gathered.' : 'Nothing is gathered.') + missed);
     return;
   }
   const parts = [];
@@ -738,7 +897,7 @@ function produce(state, sum) {
     for (const r of rulesFor(state).resources) state.players[i].hand[r] += g[r];
     parts.push(nm(state, i) + ' +' + fmtCards(g));
   });
-  log(state, null, parts.join(' · '));
+  log(state, null, parts.join(' · ') + (missed ? '.' + missed : ''));
 }
 
 // ---------------------------------------------------------------- actions
@@ -795,6 +954,8 @@ const ACTIONS = {
     t.dice = [d1, d2];
     const sum = d1 + d2;
     log(state, pi, nm(state, pi) + ' rolls ' + sum + ' (' + d1 + ' + ' + d2 + ').');
+    if (sum !== 7) produce(state, sum);
+    mend(state); // (a broken building sits out so many rolls, whatever they are)
     if (sum === 7) {
       t.discards = {};
       state.players.forEach((p, i) => {
@@ -812,7 +973,6 @@ const ACTIONS = {
       }
       return;
     }
-    produce(state, sum);
     if (d1 === d2 && state.options.fairWinds) {
       t.step = 'boon';
       log(state, pi, 'Fair winds! ' + nm(state, pi) + ' rolled doubles and may take one resource of their choice.');
@@ -1118,8 +1278,15 @@ const ACTIONS = {
     log(state, pi, nm(state, pi) + ' gives ' + fmtCards(cards) + ' to ' + them.name + '.');
   },
 
+  // An attack on a neighbour (see "attacks"): `target` is whom, and `aim` is 'plunder' or 'sabotage'.
+  attack(state, pi, a, rng) {
+    requireTurn(state, pi, ['main']);
+    startAttack(state, pi, a, rng);
+  },
+
   endTurn(state, pi) {
     requireTurn(state, pi, ['main']);
+    delete state.players[pi].truce; // whoever was attacked has had a turn in peace
     newTurn(state, (pi + 1) % state.players.length);
   },
 };
@@ -1168,10 +1335,18 @@ function skirmishView(state, pi, seated, raw) {
   const at = (i) => k.sides.findIndex((x) => x.includes(i));
   const you = seated ? at(pi) : -1;
   const hosts = k.hosts.map((o) => ({ pi: o.pi, side: at(o.pi), cap: o.cap }));
+  const watch = Array.isArray(k.watch) ? k.watch : [];
   const out = {
     id: k.id, leader: k.leader, sides: k.sides, lead: k.lead, hosts,
-    you, role: you < 0 ? null : hosts.some((o) => o.side === you) ? 'guard' : 'raid',
+    you, role: you < 0 ? (seated && watch.includes(pi) ? 'watch' : null) : hosts.some((o) => o.side === you) ? 'guard' : 'raid',
   };
+  // An attack on a neighbour: what it is after, the buildings at stake (and, once it is over, the ones
+  // that were broken), and who looks on from the boats.
+  if (k.attack) {
+    const marks = Array.isArray(k.attack.marks) ? k.attack.marks : [];
+    out.attack = { aim: k.attack.aim, marks: marks.map((v) => ({ v, kind: state.buildings[v] ? state.buildings[v].kind : 'hut' })), ...(Array.isArray(k.attack.hurt) ? { hurt: k.attack.hurt } : null) };
+    out.watch = watch;
+  }
   if (k.loot) {
     const named = you >= 0 || state.phase === 'over';
     const shown = (list) => list.map((l) => ({ pi: l.pi, res: named ? l.res : null, ...(l.from === undefined ? {} : { from: l.from }) }));
@@ -1212,6 +1387,7 @@ function viewFor(state, pi) {
         team: teamOf(state, i),
         hero: heroOf(state, i),
         trained: trainedOf(state, i), // what their character has learned: everybody saw the card played
+        truce: !!p.truce, // they were attacked not long ago, and are left in peace until after their next turn
         cards: handSize(p.hand),
         loreCount: p.lore.length,
         scouts: p.scouts,
@@ -1252,6 +1428,7 @@ function viewFor(state, pi) {
 module.exports = {
   rulesFor, PIECES, LORE_TYPES, GameError,
   createGame, applyAction, viewFor, normalizeOptions, raidMode, raidTime, RAID_TIMES, settleDuel, skirmishSetup, settleSkirmish, heroOf, trainedOf, TRAINING_CARDS,
+  ATTACK, attackTargets,
   teamOf, teamsOn, allied, mates, goal, standing,
   currentPlayer, actors, score, hints, handSize, canAfford, bankRate, storehouseCap,
   canPlaceHut, canPlaceWalkway, legalHuts, legalWalkways, setupWalkways, ownHuts, longestChain,

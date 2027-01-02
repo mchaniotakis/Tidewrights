@@ -435,7 +435,7 @@ function scheduleArena(room) {
   if (!k) return;
   const setup = E.skirmishSetup(room.game);
   const a = { id: k.id, run: crypto.randomBytes(6).toString('hex'), sim: null, timer: null, last: Date.now(), gone: new Map() };
-  if (!setup || setup.auto.length === setup.sides.flat().length) {
+  if (!setup || setup.auto.length === setup.sides.flat().length + (setup.watch ? setup.watch.length : 0)) { // (whoever watches an attack from a boat counts too)
     // Only bots in it (or nothing to fight over): they have it out among
     // themselves, and the table hears how it went.
     room.arena = a;
@@ -456,7 +456,7 @@ function arenaTick(room, a) {
   const dt = Math.min(0.25, Math.max(0, (now - a.last) / 1000));
   a.last = now;
   // The game steers for a bot, and for a player whose page has been gone for a moment.
-  for (const f of a.sim.figures) {
+  for (const f of a.sim.figures.concat(a.sim.boats)) {
     const p = room.game.players[f.pi];
     const here = !p.bot && isConnected(room, room.seats.find((s) => s.id === p.id) || {});
     if (here) { a.gone.delete(f.pi); continue; }
@@ -478,9 +478,10 @@ function arenaTick(room, a) {
     if (!a.sim.over && (ws ? ws.bufferedAmount : c.res.writableLength) > 16384) continue;
     const pi = playerIndex(room, seatByToken(room, c.token));
     const fig = pi < 0 ? null : a.sim.figures.find((f) => f.pi === pi);
+    const boat = pi < 0 || fig ? null : arena.boatOf(a.sim, pi); // (whoever watches an attack steers a boat)
     const view = fig ? fig.side : -1;
     if (!made[view]) made[view] = { ...arena.frame(a.sim, view), run: a.run };
-    const frame = fig ? { ...made[view], control: arena.controls(fig, c.casts) } : made[view];
+    const frame = fig || boat ? { ...made[view], control: arena.controls(fig || boat, c.casts) } : made[view];
     if (c.steered) { frame.ack = c.steered; frame.elapsed = frame.t - c.steeredAt; }
     const data = JSON.stringify(frame);
     if (ws) ws.send(data);
@@ -488,12 +489,12 @@ function arenaTick(room, a) {
   }
   if (a.sim.over) settleArena(room, arena.outcome(a.sim));
 }
-// `how` is how the fight ended: { loot, haul } (see outcome() in public/arena.js).
+// `how` is how the fight ended: { loot, haul }, and after an attack on a neighbour's buildings `hurt` (see outcome() in public/arena.js).
 function settleArena(room, how) {
   stopArena(room);
   const snapshot = JSON.stringify(room.game);
   try {
-    E.settleSkirmish(room.game, how.loot || [], how.haul || []);
+    E.settleSkirmish(room.game, how.loot || [], how.haul || [], how.hurt || []);
   } catch (err) {
     room.game = JSON.parse(snapshot); // never leave a half-settled raid behind
     console.error('Unexpected error while settling a live raid', err);
@@ -502,8 +503,10 @@ function settleArena(room, how) {
   changed(room);
 }
 // A player steers their figure: "go there" (x, y), "strike" (s) and "use an
-// ability" (a: 1 for the small one, 2 for the big one). The call names the
-// stream of the page it comes from, which says who is steering.
+// ability" (a: 1 for the small one, 2 for the big one). Whoever watches an
+// attack steers a boat: "go there", "hold a rock back for this figure" (ra) and
+// "throw it at this figure" (rt). The call names the stream of the page it
+// comes from, which says who is steering.
 function steer(conn, q) {
   const room = conn.room;
   const a = rooms.get(room.code) === room ? room.arena : null;
@@ -521,7 +524,9 @@ function steer(conn, q) {
     conn.steeredAt = Math.round(a.sim.t * 1000);
   }
   const strike = q.get('s') === '1', small = q.get('a') === '1', big = q.get('a') === '2';
-  if (!fresh && !strike && !small && !big) return true;
+  const figure = (k) => (/^\d$/.test(q.get(k) || '') ? Number(q.get(k)) : undefined);
+  const aim = figure('ra'), hurl = figure('rt');
+  if (!fresh && !strike && !small && !big && aim === undefined && hurl === undefined) return true;
   if ((small || big) && Number.isSafeInteger(n) && n > 0) {
     const slot = big ? 1 : 0;
     conn.casts ||= [0, 0];
@@ -536,6 +541,7 @@ function steer(conn, q) {
   return arena.input(a.sim, pi, {
     x: fresh ? x : NaN, y: fresh ? y : NaN, strike, small, big, viewTime,
     heading: q.has('h') ? Number(q.get('h')) : undefined,
+    aim, hurl,
   });
 }
 

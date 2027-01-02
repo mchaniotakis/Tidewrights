@@ -154,6 +154,9 @@ function mainAction(state, pi, rng) {
     if (!hurts || goal === 'lore') return { type: 'buyLore' };
   }
 
+  const war = attackAction(state, pi, h, rng);
+  if (war) return war;
+
   // Trade surplus with the market toward the current goal.
   const cost = costs[goal];
   const miss = missing(hand, cost);
@@ -166,6 +169,21 @@ function mainAction(state, pi, rng) {
     }
   }
   return giftAction(state, pi, cost) || { type: 'endTurn' };
+}
+
+// An attack on a neighbour, now and then: when it can pay for one, on whoever of its neighbours is ahead.
+// It is keener with cards to spare, and keenest when that neighbour is about to win. It goes for the
+// stores when there is enough in them, and for the buildings otherwise (or for a change).
+function attackAction(state, pi, h, rng) {
+  const t = state.turn;
+  const targets = (h.attack || []).filter((o) => !o.truce && (o.loot > 0 || o.marks > 0));
+  if (!targets.length || !E.canAfford(state.players[pi].hand, E.rulesFor(state).costs.attack)) return null;
+  if (t.botMood === undefined) t.botMood = rng(); // how warlike it feels this turn: made up once
+  const target = best(targets, (o) => E.standing(state, o.pi, false) * 2 + o.loot, rng);
+  const keen = E.standing(state, target.pi, false) >= E.goal(state) - 3 ? 0.6 : E.handSize(state.players[pi].hand) >= 6 ? 0.3 : 0.1;
+  if (t.botMood > keen) return null;
+  const aim = !target.marks ? 'plunder' : target.loot < 2 || rng() < 0.3 ? 'sabotage' : 'plunder';
+  return { type: 'attack', target: target.pi, aim };
 }
 
 // Team games: cards this bot is not saving for go to a teammate who is short of them.

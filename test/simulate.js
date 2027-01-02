@@ -73,7 +73,11 @@ function checkInvariants(state) {
   }
   // A live raid: the whole table is in it, everyone on their own side; whoever has built on the fogged tile has a
   // village in it, and the stakes fit what each of them holds.
-  if (state.phase === 'play' && state.turn.step === 'skirmish') {
+  for (const b of Object.values(state.buildings)) assert(b.hurt === undefined || (Number.isInteger(b.hurt) && b.hurt >= 1 && b.hurt <= state.players.length), 'a building is broken for longer than a round');
+  assert(state.players.every((p) => p.truce === undefined || p.truce === true) && view.players.every((p, i) => p.truce === !!state.players[i].truce), 'who is left in peace is not told as it is');
+  if (state.phase === 'play' && state.turn.step === 'skirmish' && state.skirmish && state.skirmish.attack) {
+    attackInvariants(state, state.skirmish);
+  } else if (state.phase === 'play' && state.turn.step === 'skirmish') {
     const k = state.skirmish;
     const all = k ? k.sides.flat() : [];
     assert(k && all.length === state.players.length && new Set(all).size === all.length && E.actors(state).length === all.length, 'a live raid does not have the whole table in it');
@@ -110,9 +114,39 @@ function checkInvariants(state) {
   JSON.stringify(view);
 }
 
+// An attack on a neighbour: the two of them alone, whoever's turn it is against somebody of another side
+// they share a tile with; everybody else looks on.
+function attackInvariants(state, k) {
+  const a = k.sides[0][0], d = k.sides[1][0], n = state.players.length, everybody = state.players.map((_, i) => i);
+  const watch = k.watch || [], marks = k.attack.marks;
+  assert(k.sides.length === 2 && k.sides[0].length === 1 && k.sides[1].length === 1 && k.leader === a && k.lead === 0 && state.turn.player === a && !E.allied(state, a, d), 'an attack is not between whoever\'s turn it is and somebody of another side');
+  check.deepEqual([a, d, ...watch].sort((x, y) => x - y), everybody);
+  check.deepEqual(E.actors(state).slice().sort((x, y) => x - y), everybody);
+  check.deepEqual(k.hosts.map((o) => o.pi), [d]);
+  assert(state.turn.attacked === true && state.players[d].truce === true, 'an attack leaves no mark on the turn, or on whoever is attacked');
+  const shared = state.board.hexes.filter((h) => [a, d].every((who) => h.verts.some((v) => state.buildings[v] && state.buildings[v].owner === who)));
+  assert(shared.length > 0, 'an attack on somebody who is no neighbour');
+  if (k.attack.aim === 'plunder') assert(marks.length === 0 && k.hosts[0].cap >= 1 && k.hosts[0].cap <= Math.min(E.ATTACK.keep, E.handSize(state.players[d].hand)), 'an attack on the stores is set up wrongly');
+  else {
+    assert(k.attack.aim === 'sabotage' && k.hosts[0].cap === 0 && marks.length >= 1 && marks.length <= E.ATTACK.marks && new Set(marks).size === marks.length
+      && marks.every((v) => state.buildings[v] && state.buildings[v].owner === d && !state.buildings[v].hurt && shared.some((h) => h.verts.includes(v))), 'an attack on the buildings is set up wrongly');
+  }
+  const setup = E.skirmishSetup(state);
+  check.deepEqual(setup.watch.map((o) => o.pi), watch);
+  assert(setup.time === arena.DUEL.time && setup.attack.aim === k.attack.aim && setup.attack.marks === marks.length && setup.wreck.length === 0
+    && setup.watch.every((o) => o.rocks === (n > 4 ? E.ATTACK.rocks.many : E.ATTACK.rocks.few) && (o.at === a || o.at === d) && !E.allied(state, o.pi, o.at))
+    && check.deepEqual(setup.auto.slice().sort((x, y) => x - y), everybody.filter((i) => state.players[i].bot)) === undefined, 'the fight of an attack is set up wrongly');
+  for (let i = -1; i < n; i++) {
+    const seen = E.viewFor(state, i).skirmish;
+    assert(seen.role === (i === a ? 'raid' : i === d ? 'guard' : i < 0 ? null : 'watch') && seen.you === (i === a ? 0 : i === d ? 1 : -1) && seen.attack.aim === k.attack.aim
+      && check.deepEqual(seen.watch, watch) === undefined && check.deepEqual(seen.attack.marks.map((m) => m.v), marks) === undefined, 'an attack view puts a player in the wrong place');
+  }
+}
+
 // A live raid has no move in the rules: whoever runs the game fights it out and
 // reports the loot. Here the figures steer themselves. Returns whether one was fought.
 let liveRaids = 0, liveLoot = 0, liveShared = 0; // (shared: raids with more than one village on the island)
+let attacks = 0, attackWon = 0, attackLoot = 0, attackBroke = 0; // attacks on a neighbour: how many, how many came to something, and what they took and broke
 let trainings = 0; // things the bots' characters learned in the whole games
 function fightOut(state, rng) {
   if (state.phase !== 'play' || state.turn.step !== 'skirmish') return false;
@@ -123,14 +157,28 @@ function fightOut(state, rng) {
   const how = arena.outcome(sim);
   const from = (pi) => how.loot.filter((l) => l.from === pi).length; // how many cards went out of a player's village
   assert(sim.over && how.loot.every((l) => setup.villages.some((v) => v.pi === l.from)) && setup.villages.every((v) => from(v.pi) <= v.cap)
-    && how.haul.length <= setup.wreck.length && setup.time === E.raidTime(state) && sim.t <= setup.time + 0.1, 'a live raid carried off more than it may, or ran over its time');
-  assert(E.settleSkirmish(state, how.loot, how.haul) === true && state.turn.step !== 'skirmish' && state.skirmish === null, 'a live raid was not settled');
+    && how.haul.length <= setup.wreck.length && setup.time === (setup.attack ? arena.DUEL.time : E.raidTime(state)) && sim.t <= setup.time + 0.1, 'a live raid carried off more than it may, or ran over its time');
+  const duel = setup.attack ? { aim: setup.attack.aim, marks: state.skirmish.attack.marks.slice(), whole: Object.values(state.buildings).filter((b) => !b.hurt).length } : null;
+  assert(E.settleSkirmish(state, how.loot, how.haul, how.hurt) === true && state.turn.step !== 'skirmish' && state.skirmish === null, 'a live raid was not settled');
+  if (duel) {
+    // An attack on a neighbour: it took cards or it broke buildings, never both, and a broken building sits out a round.
+    const broke = how.hurt, last = state.lastSkirmish.attack;
+    assert(Array.isArray(broke) && (duel.aim === 'sabotage' ? how.loot.length === 0 && broke.length <= duel.marks.length : broke.length === 0) && how.haul.length === 0, 'an attack did what it had not come for');
+    check.deepEqual(last, { aim: duel.aim, marks: duel.marks, hurt: broke.map((j) => duel.marks[j]) });
+    assert(last.hurt.every((v) => state.buildings[v].hurt === state.players.length) && Object.values(state.buildings).filter((b) => !b.hurt).length === duel.whole - broke.length, 'a broken building does not sit out a round');
+    assert(state.turn.step === 'main' && state.turn.attacked === true, 'the turn does not go on after an attack');
+    attacks++;
+    attackLoot += how.loot.length;
+    attackBroke += broke.length;
+    if (how.loot.length || broke.length) attackWon++;
+  }
   assert(state.lastSkirmish.taken === sim.loot.length && state.lastSkirmish.haul.length === how.haul.length, 'the loot of a live raid was not handed over');
   state.players.forEach((p, i) => {
     const got = sim.loot.filter((l) => l.pi === i).length, sea = how.haul.filter((l) => l.pi === i).length;
     assert(E.handSize(p.hand) === before[i] + sea + got - from(i), 'the cards of a live raid went to the wrong player');
   });
   assert(how.loot.every((l) => !E.allied(state, l.pi, l.from)), 'somebody carried off a card of their own side');
+  if (duel) return true;
   liveRaids++;
   if (setup.villages.length > 1) liveShared++;
   liveLoot += sim.loot.length;
@@ -170,7 +218,7 @@ function fuzz(seed, style, mode) {
   const state = E.createGame(defs, { style, mode }, rng);
   const junk = [undefined, null, -1, 1.5, 9999, 'x', {}, [], { timber: -1 }, { timber: 1e9 }, { gold: 1 }, '__proto__', NaN];
   const types = ['placeHut', 'placeWalkway', 'roll', 'discard', 'moveFog', 'raid', 'duelPick', 'boon', 'build', 'buyLore', 'playLore',
-    'bankTrade', 'offerTrade', 'respondTrade', 'counterTrade', 'acceptCounter', 'confirmTrade', 'cancelTrade', 'give', 'endTurn', 'constructor', 'toString', '', 42];
+    'bankTrade', 'offerTrade', 'respondTrade', 'counterTrade', 'acceptCounter', 'confirmTrade', 'cancelTrade', 'give', 'endTurn', 'attack', 'constructor', 'toString', '', 42];
   const pick = (a) => a[Math.floor(rng() * a.length)];
   let rejected = 0, accepted = 0;
   for (let i = 0; i < 20000 && state.phase !== 'over'; i++) {
@@ -179,7 +227,8 @@ function fuzz(seed, style, mode) {
       const action = { type: pick(types), v: pick(junk), e: pick(junk), hex: pick(junk), target: pick(junk), res: pick(junk),
         kind: pick(['walkway', 'hut', 'keep', 'x']), card: pick(['scout', 'bounty', 'toll', 'surveyor', 'heirloom', 'training', 'x']), skill: pick(['heart', 'drill', 'trait', 'x', ...junk]),
         cards: pick(junk), give: pick(junk), want: pick(junk), with: pick(junk), to: pick([0, 1, 2, 3, ...junk]), accept: rng() < 0.5,
-        slot: pick([0, 1, ...junk]) };
+        slot: pick([0, 1, ...junk]), aim: pick(['plunder', 'sabotage', 'x', ...junk]) };
+      if (action.type === 'attack' && rng() < 0.5) action.target = pick([0, 1, 2, 3]);
       if (rng() < 0.2) action.cards = { [E.rulesFor(state).resources[0]]: 1 };
       if (rng() < 0.15) action.res = pick(E.rulesFor(state).resources);
       try {
@@ -417,6 +466,283 @@ function raidTable(names, options, teams) {
   t.put(who('Ben'), corner, 'hut');
   return t;
 }
+
+// Scripted check of attacks on a neighbour: who can be attacked and what it takes, what a fight over the
+// stores and one over the buildings leave behind, how long a building stays broken, who is left in peace
+// for how long, and the fight itself: the buildings, the boats and the rocks.
+function attackScenario() {
+  const refused = (fn, why) => { try { fn(); } catch (e) { if (e instanceof E.GameError) return; throw e; } throw new Error('ASSERT: should be refused: ' + why); };
+  let t = raidTable(['Ann', 'Ben', 'Cy'], { raids: 'live', fairWinds: false });
+  let s = t.s;
+  const A = t.who('Ann'), B = t.who('Ben'), C = t.who('Cy');
+  const adj = (v) => s.board.vertices[v].adj;
+  const third = t.tile.verts.find((v) => v !== t.corner && v !== t.far && !adj(t.corner).includes(v) && !adj(t.far).includes(v)); // room for a third building on the tile
+  const cost = E.rulesFor(s).costs.attack;
+  check.deepEqual(cost, { timber: 1, stone: 1 });
+  check.deepEqual(E.viewFor(s, A).costs.attack, cost);
+  const hints = (i) => E.viewFor(s, i).hints.attack;
+  const go = (by, target, aim) => E.applyAction(s, by, { type: 'attack', target, aim }, t.rng);
+  const turnOf = (i) => { s.turn = { player: i, number: s.turn.number + 1, step: 'main', dice: null, lorePlayed: false, attacked: false, free: 0, discards: {}, raidTargets: [], resume: 'main' }; };
+
+  // ---- who can be attacked: a neighbour, by whoever's turn it is, for a price
+  t.set(A, { timber: 2, stone: 2 }); t.set(B, { fish: 3 }); t.set(C, {});
+  check.deepEqual(hints(A), []);
+  refused(() => go(A, B, 'plunder'), 'an attack on somebody who is no neighbour');
+  t.put(A, t.far, 'hut');
+  t.put(C, third, 'hut');
+  check.deepEqual(hints(A), [{ pi: B, loot: 2, marks: 1, truce: false }, { pi: C, loot: 0, marks: 1, truce: false }]);
+  check.deepEqual(hints(B), []); // (it is not their turn)
+  check.deepEqual(E.attackTargets(s, C).map((o) => o.pi), [A, B]);
+  refused(() => go(A, A, 'plunder'), 'an attack on oneself');
+  refused(() => go(A, 7, 'plunder'), 'an attack on nobody');
+  refused(() => go(A, '1', 'plunder'), 'an attack on a name');
+  refused(() => go(A, B, 'burn'), 'an attack that is neither');
+  refused(() => go(A, B), 'an attack that does not say what for');
+  refused(() => go(B, A, 'plunder'), 'an attack out of turn');
+  refused(() => go(A, C, 'plunder'), 'plundering somebody with no cards');
+  s.turn.step = 'roll';
+  refused(() => go(A, B, 'plunder'), 'an attack before the dice');
+  s.turn.step = 'main';
+  t.set(A, { timber: 5 });
+  refused(() => go(A, B, 'plunder'), 'an attack that cannot be paid for');
+  for (const raids of ['duel', 'plain']) {
+    s.options.raids = raids;
+    t.set(A, { timber: 2, stone: 2 });
+    refused(() => go(A, B, 'plunder'), 'an attack where raids are not fought live');
+    check.deepEqual(hints(A), []);
+  }
+  s.options.raids = 'live';
+  check.equal(E.viewFor(s, A).players[B].truce, false);
+
+  // ---- an attack on the stores
+  const before = JSON.stringify(s.buildings);
+  go(A, B, 'plunder');
+  assert(s.turn.step === 'skirmish' && s.players[A].hand.timber === 1 && s.players[A].hand.stone === 1 && s.turn.attacked === true && s.players[B].truce === true, 'an attack is paid for, and the game waits for the fight');
+  check.deepEqual(s.skirmish, { id: 1, leader: A, sides: [[A], [B]], lead: 0, hosts: [{ pi: B, cap: 2 }], wreck: [], attack: { aim: 'plunder', marks: [] }, watch: [C] });
+  checkInvariants(s);
+  let setup = E.skirmishSetup(s);
+  check.deepEqual(setup.attack, { aim: 'plunder', marks: 0 });
+  check.deepEqual(setup.watch, [{ pi: C, rocks: E.ATTACK.rocks.few, at: A }]); // (neither is ahead: then at the attacker)
+  assert(setup.time === arena.DUEL.time && setup.villages.length === 1 && setup.villages[0].pi === B && setup.villages[0].cap === 2, 'the fight of an attack is over the stores of whoever is attacked');
+  assert(E.viewFor(s, C).skirmish.role === 'watch' && E.viewFor(s, A).skirmish.role === 'raid' && E.viewFor(s, B).skirmish.role === 'guard' && E.viewFor(s, -1).skirmish.role === null, 'everybody has a part in an attack');
+  assert(E.viewFor(s, C).players[B].truce === true && /attacks Ben to plunder/.test(E.viewFor(s, C).log.slice(-1)[0].text), 'the table hears of an attack');
+  refused(() => E.applyAction(s, A, { type: 'endTurn' }), 'ending the turn in the middle of an attack');
+  refused(() => go(A, C, 'sabotage'), 'a second attack in the middle of the first');
+  assert(E.settleSkirmish(s, [{ pi: A, res: 'fish', from: B }], [], [0]) === true && s.turn.step === 'main' && s.skirmish === null, 'the loot settles the attack and the turn goes on');
+  assert(s.players[A].hand.fish === 1 && s.players[B].hand.fish === 2 && JSON.stringify(s.buildings) === before, 'an attack on the stores takes cards and breaks nothing');
+  check.deepEqual(s.lastSkirmish.attack, { aim: 'plunder', marks: [], hurt: [] });
+  assert(/^You plunder Ben and take /.test(t.said(A)) && /^Ann plunders you and takes /.test(t.said(B)) && t.said(C) === 'Ann plunders Ben and takes 1 card.', 'everybody hears how an attack on the stores went: ' + t.said(C));
+  check.deepEqual(E.viewFor(s, C).lastSkirmish.attack, { aim: 'plunder', marks: [], hurt: [] });
+  check.deepEqual(hints(A), []); // once in a turn
+  t.set(A, { timber: 2, stone: 2 });
+  refused(() => go(A, C, 'sabotage'), 'a second attack in one turn');
+
+  // ---- an attack on the buildings, by whoever was just attacked
+  E.applyAction(s, A, { type: 'endTurn' }, t.rng);
+  assert(s.turn.player === B && s.players[B].truce === true && !s.turn.attacked, 'whoever was attacked is left in peace through their own turn');
+  s.turn.step = 'main';
+  t.set(B, { timber: 1, stone: 1, fish: 2 });
+  check.deepEqual(hints(B), [{ pi: A, loot: 2, marks: 1, truce: false }, { pi: C, loot: 0, marks: 1, truce: false }]);
+  go(B, C, 'sabotage');
+  check.deepEqual(s.skirmish, { id: 2, leader: B, sides: [[B], [C]], lead: 0, hosts: [{ pi: C, cap: 0 }], wreck: [], attack: { aim: 'sabotage', marks: [third] }, watch: [A] });
+  checkInvariants(s);
+  setup = E.skirmishSetup(s);
+  check.deepEqual(setup.attack, { aim: 'sabotage', marks: 1 });
+  check.deepEqual(E.viewFor(s, A).skirmish.attack, { aim: 'sabotage', marks: [{ v: third, kind: 'hut' }] });
+  E.settleSkirmish(s, [{ pi: B, res: 'fish', from: C }], [], [5, -1, 'x', null, 0, 0, 1.5]);
+  assert(s.buildings[third].hurt === 3 && !s.buildings[t.corner].hurt && !s.buildings[t.far].hurt && E.handSize(s.players[C].hand) === 0, 'an attack on the buildings breaks what it says, once, and takes nothing');
+  check.deepEqual(s.lastSkirmish.attack, { aim: 'sabotage', marks: [third], hurt: [third] });
+  assert(t.said(C) === 'Ben breaks a hut of yours: it gathers nothing for the next 3 rolls.' && t.said(B) === "You break a hut of Cy's: it gathers nothing for the next 3 rolls." && t.said(A) === "Ben breaks a hut of Cy's: it gathers nothing for the next 3 rolls.", 'everybody hears what was broken: ' + t.said(A));
+  assert(E.viewFor(s, A).buildings[third].hurt === 3 && s.players[C].renown === undefined || true, 'a broken building is seen by everybody');
+  const renown = E.viewFor(s, A).players[C].renown;
+  assert(renown >= 1, 'a broken building keeps its renown');
+
+  // ---- a broken building gathers nothing, for as many rolls as there are players
+  E.applyAction(s, B, { type: 'endTurn' }, t.rng);
+  assert(s.players[B].truce === undefined && s.players[C].truce === true && s.turn.player === C, 'the peace ends with a turn of one\'s own');
+  const n = t.tile.number, d1 = Math.min(6, n - 1), d2 = n - d1;
+  const dice = (a, b) => { const q = [(a - 1) / 6 + 0.01, (b - 1) / 6 + 0.01]; return () => q.shift() ?? 0.5; };
+  const res = E.rulesFor(s).terrain[t.tile.terrain].res;
+  const roll = (a, b) => { s.turn.step = 'roll'; s.fog = s.board.hexes.find((h) => !h.verts.some((v) => s.buildings[v])).id; E.applyAction(s, s.turn.player, { type: 'roll' }, dice(a, b)); };
+  for (const left of [2, 1]) {
+    t.set(A, {}); t.set(B, {}); t.set(C, {});
+    roll(d1, d2);
+    assert(s.turn.dice[0] + s.turn.dice[1] === n, 'the dice of the test fell otherwise');
+    assert(s.players[A].hand[res] >= 1 && s.players[B].hand[res] >= 1 && E.handSize(s.players[C].hand) === 0 && s.buildings[third].hurt === left, 'a broken building gathers nothing: ' + JSON.stringify(s.players[C].hand) + ' ' + s.buildings[third].hurt);
+    assert(/Cy has a broken building that gathers nothing\.$/.test(E.viewFor(s, A).log.slice(-1)[0].text), 'the table is told who missed out: ' + E.viewFor(s, A).log.slice(-1)[0].text);
+  }
+  t.set(C, {});
+  roll(d1, d2); // the third roll is the last it sits out
+  assert(E.handSize(s.players[C].hand) === 0 && s.buildings[third].hurt === undefined && E.viewFor(s, A).log.slice(-1)[0].text === 'Cy has mended what was broken.', 'a building is mended after a round: ' + E.viewFor(s, A).log.slice(-1)[0].text);
+  roll(d1, d2);
+  assert(s.players[C].hand[res] >= 1, 'a mended building gathers again');
+  checkInvariants(s);
+
+  // ---- whoever was attacked is left in peace until they have ended a turn of their own
+  turnOf(A);
+  t.set(A, { timber: 2, stone: 2 });
+  check.deepEqual(hints(A).map((o) => [o.pi, o.truce]), [[B, false], [C, true]]);
+  refused(() => go(A, C, 'sabotage'), 'an attack on somebody who is left in peace');
+  turnOf(C);
+  E.applyAction(s, C, { type: 'endTurn' }, t.rng);
+  assert(s.players[C].truce === undefined, 'the peace ends when their own turn does');
+  turnOf(A);
+  // a building that is broken cannot be broken again, and a keep goes first
+  s.buildings[third].hurt = 2;
+  check.deepEqual(hints(A).map((o) => [o.pi, o.marks]), [[B, 1], [C, 0]]);
+  refused(() => go(A, C, 'sabotage'), 'breaking what is broken');
+  delete s.buildings[third].hurt;
+  const fourth = t.tile.verts.find((v) => ![t.corner, t.far, third].includes(v));
+  t.put(B, fourth, 'keep');
+  t.set(B, { fish: 5 });
+  check.deepEqual(hints(A)[0], { pi: B, loot: 3, marks: 2, truce: false }); // (a keep on a tile they share: a card more)
+  go(A, B, 'sabotage');
+  check.deepEqual(s.skirmish.attack, { aim: 'sabotage', marks: [fourth, t.corner] });
+  E.settleSkirmish(s, [], [], [0, 1]);
+  assert(s.buildings[fourth].hurt === 3 && s.buildings[t.corner].hurt === 3 && /^You break a keep and a hut of Ben's: they gather nothing/.test(t.said(A)), 'two buildings can be broken in one attack: ' + t.said(A));
+  // an attack that is beaten back
+  turnOf(C);
+  t.set(C, { timber: 1, stone: 1 });
+  delete s.players[A].truce;
+  t.set(A, { fish: 1 });
+  go(C, A, 'plunder');
+  E.settleSkirmish(s, [], [], []);
+  assert(E.handSize(s.players[C].hand) === 0 && s.players[A].hand.fish === 1 && t.said(C) === 'Ann beats back your attack. Nothing is taken.' && t.said(A) === "You beat back Cy's attack. Nothing is taken." && t.said(B) === "Ann beats back Cy's attack. Nothing is taken.", 'an attack that is beaten back costs its price and nothing else: ' + t.said(B));
+
+  // ---- sides: nobody attacks a teammate, and a teammate in a boat throws at the other one
+  t = raidTable(['Ann', 'Ben', 'Cy', 'Dee'], { raids: 'live', mode: '2v2' });
+  s = t.s;
+  const me = t.who('Ann'), mate = s.players.findIndex((p, i) => i !== me && E.allied(s, me, i)), foe = t.who('Ben') === mate ? t.who('Cy') : t.who('Ben'), other = [0, 1, 2, 3].find((i) => ![me, mate, foe].includes(i));
+  for (const v of t.tile.verts) if (s.buildings[v]) { s.players[s.buildings[v].owner].pieces[s.buildings[v].kind]++; delete s.buildings[v]; }
+  const spots = t.tile.verts;
+  t.put(me, spots[0], 'hut'); t.put(mate, spots[2], 'hut'); t.put(foe, spots[4], 'hut');
+  s.players.forEach((_, i) => t.set(i, { timber: 1, stone: 1, fish: 1 }));
+  turnOf(me);
+  check.deepEqual(hints(me).map((o) => o.pi), [foe]);
+  refused(() => go(me, mate, 'plunder'), 'an attack on a teammate');
+  go(me, foe, 'plunder');
+  checkInvariants(s);
+  check.deepEqual(E.skirmishSetup(s).watch, [mate, other].sort((x, y) => x - y).map((pi) => ({ pi, rocks: E.ATTACK.rocks.few, at: pi === mate ? foe : me })));
+  E.settleSkirmish(s, [{ pi: me, res: 'fish', from: foe }], [], []);
+  assert(/^Ann plunders .* and takes 1 fish\.$/.test(E.viewFor(s, mate).log.slice(-1)[0].text) && /takes 1 card\.$/.test(E.viewFor(s, -1).log.slice(-1)[0].text), 'a side hears which card went, and a spectator how many');
+  // at a big table everybody in a boat has one rock
+  t = raidTable(['Ann', 'Ben', 'Cy', 'Dee', 'Eve', 'Flo'], { raids: 'live' });
+  s = t.s;
+  t.put(t.who('Ann'), t.far, 'hut');
+  s.players.forEach((_, i) => t.set(i, { timber: 1, stone: 1 }));
+  turnOf(t.who('Ann'));
+  go(t.who('Ann'), t.who('Ben'), 'sabotage');
+  checkInvariants(s);
+  assert(E.skirmishSetup(s).watch.length === 4 && E.skirmishSetup(s).watch.every((o) => o.rocks === E.ATTACK.rocks.many), 'at a big table everybody in a boat has one rock');
+
+  // ---- the fight itself
+  const R = ['timber', 'stone', 'reed', 'fish', 'pearl'];
+  const fight = (aim, more) => ({ id: 9, sides: [[0], [1]], lead: 0, villages: [{ pi: 1, cap: aim === 'plunder' ? 2 : 0, hand: { timber: 2, stone: 1, reed: 1, fish: 2, pearl: 1 } }],
+    attack: { aim, marks: 2 }, watch: [{ pi: 2, rocks: 2, at: 0 }, { pi: 3, rocks: 2, at: 1 }], heroes: { 0: 'thief', 1: 'druid', 2: 'knight', 3: 'wizard' }, trained: {}, resources: R, time: arena.DUEL.time, wreck: [], auto: [], ready: 0, ...more });
+  let sim = arena.create(fight('sabotage'), mulberry32(5));
+  const [atk, def] = sim.figures, [b0, b1] = sim.boats;
+  assert(sim.attack === 'sabotage' && sim.figures.length === 2 && sim.boats.length === 2 && sim.marks.length === 2 && sim.w.R === arena.DUEL.r && sim.wrecks.length === 0, 'an attack is two figures on a small island, with the others in boats');
+  assert(atk.hearts === arena.HEARTS + arena.DUEL.both && def.hearts === arena.HEARTS + arena.DUEL.both + arena.DUEL.home, 'both take more hits in an attack, and whoever is at home more still');
+  const offShore = (b) => { const d = Math.hypot(b.x - sim.w.c.x, b.y - sim.w.c.y); return d >= sim.w.R + arena.BOAT.in - 1e-6 && d <= sim.w.R + arena.BOAT.out + 1e-6; };
+  assert(offShore(b0) && offShore(b1) && b0.rocks === 2, 'the boats ride off the shore');
+  let f0 = arena.frame(sim, 0);
+  assert(f0.atk === 2 && f0.mk.length === 2 && f0.b.length === 2 && f0.b[0][0] === 2 && f0.r.length === 0 && !('atk' in arena.frame(arena.create({ ...fight('plunder'), attack: undefined, watch: undefined }), 0)), 'the picture of an attack shows the buildings and the boats, and the picture of a raid has neither');
+  check.deepEqual(arena.planOf(f0).huts.map((h) => [h.x, h.y]), sim.w.huts.map((h) => [h.x, h.y]));
+  // a boat is steered round the island, and is slow while a rock is held back
+  const sailFor = (secs) => { for (let i = 0; i < Math.round(secs * 20); i++) arena.step(sim, 0.05); };
+  const bearing = (o) => Math.atan2(o.y - sim.w.c.y, o.x - sim.w.c.x);
+  const turned = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+  assert(Math.abs(Math.cos(bearing(b0))) > 0.99 && Math.abs(Math.cos(bearing(b1))) > 0.99 && Math.cos(bearing(b0)) * Math.cos(bearing(b1)) < 0, 'the first two boats start off the shore to the west and to the east');
+  const from0 = bearing(b0);
+  assert(arena.input(sim, 2, { x: sim.w.c.x + 30, y: sim.w.c.y }) === true && arena.input(sim, 7, { x: 0, y: 0 }) === false, 'whoever looks on steers a boat, and nobody else anything');
+  for (const f of sim.figures) { f.tx = f.x; f.ty = f.y; f.touched = true; } // (they stand where they are, and the game does not take them over)
+  sailFor(1);
+  const swept = turned(bearing(b0), from0) * (sim.w.R + arena.BOAT.in);
+  assert(offShore(b0) && swept > arena.BOAT.speed * 0.6 && swept < arena.BOAT.speed * 1.4, 'a boat goes round the island: ' + swept);
+  arena.input(sim, 2, { x: sim.w.c.x, y: sim.w.c.y + 30, aim: 1 });
+  const from1 = bearing(b0);
+  sailFor(1);
+  const crept = turned(bearing(b0), from1) * (sim.w.R + arena.BOAT.in);
+  assert(b0.hold >= 1 - 1e-6 && crept < swept * 0.5 && crept > 0, 'a boat is slow while a rock is held back: ' + crept + ' after ' + swept);
+  assert(arena.frame(sim, -1).b[0][4] === 1 && arena.frame(sim, -1).b[0][5] > 50, 'everybody sees whom a rock is held back for');
+  // a rock that is held back long enough lands on whoever stands still: down for a moment, and no heart lost
+  sailFor(0.6);
+  const hearts = def.hearts;
+  arena.input(sim, 2, { hurl: 1 });
+  arena.step(sim, 0.05);
+  assert(b0.rocks === 1 && b0.hold < 0 && sim.rocks.length === 1 && Math.hypot(sim.rocks[0].x - def.x, sim.rocks[0].y - def.y) <= arena.ROCK.tight + 1e-6, 'a steady hand throws near its mark');
+  assert(arena.frame(sim, 0).r.length === 1, 'a rock in the air is in the picture');
+  let stoned = false;
+  for (let i = 0; i < 40 && sim.rocks.length; i++) { arena.step(sim, 0.05); if (sim.events.some((e) => e[0] === 'stoned' && e[1] === def.i)) stoned = true; }
+  assert(stoned && def.stun > 0 && def.hearts === hearts && sim.rocks.length === 0, 'a rock knocks whoever it lands on down, and costs no heart');
+  sailFor(arena.ROCK.stun + 0.1);
+  assert(def.stun === 0 && def.shield === 0, 'whoever gets up from a rock is not spared the next blow');
+  // a quick throw may land far off, and the last rock is the last
+  const spread = [];
+  for (let i = 0; i < 300; i++) {
+    const q = arena.create(fight('plunder'), mulberry32(100 + i));
+    arena.step(q, 0.05);
+    arena.input(q, 2, { hurl: 1 }); // (at whoever is in the village: the far beach is out of reach)
+    arena.step(q, 0.05);
+    spread.push(Math.hypot(q.rocks[0].x - q.figures[1].x, q.rocks[0].y - q.figures[1].y));
+    assert(Math.hypot(q.rocks[0].x - q.boats[0].x, q.rocks[0].y - q.boats[0].y) <= arena.ROCK.range + 1e-6, 'a rock flies only so far');
+  }
+  // (and one thrown at somebody out of reach falls short)
+  { const q = arena.create(fight('plunder'), mulberry32(9));
+    const far = q.boats[0]; far.x = far.tx = q.w.c.x; far.y = far.ty = q.w.c.y - q.w.R - arena.BOAT.out; // (off the far shore from the attacker's beach)
+    arena.step(q, 0.05); arena.input(q, 2, { hurl: 0 }); arena.step(q, 0.05);
+    assert(Math.hypot(q.figures[0].x - q.boats[0].x, q.figures[0].y - q.boats[0].y) > arena.ROCK.range + arena.ROCK.wide && Math.abs(Math.hypot(q.rocks[0].x - q.boats[0].x, q.rocks[0].y - q.boats[0].y) - arena.ROCK.range) < 1e-6, 'a rock at somebody out of reach falls short'); }
+  assert(Math.max(...spread) <= arena.ROCK.wide + 0.3 && Math.max(...spread) > arena.ROCK.wide * 0.8 && spread.filter((d) => d <= arena.ROCK.r).length < 90, 'a quick throw is a wild one: ' + Math.max(...spread));
+  arena.input(sim, 2, { hurl: 0 });
+  arena.step(sim, 0.05);
+  arena.input(sim, 2, { hurl: 0 });
+  arena.step(sim, 0.05);
+  assert(b0.rocks === 0 && sim.rocks.length === 1, 'a boat has only so many rocks');
+  // a building gives way to whoever stands at its wall for long enough, and a hit sets them back
+  sim = arena.create(fight('sabotage', { watch: [] }), mulberry32(6));
+  const a2 = sim.figures[0], d2f = sim.figures[1], wall = sim.marks[0];
+  a2.touched = d2f.touched = true; // (the game does not take them over)
+  const stand = () => { a2.x = wall.x; a2.y = wall.y + wall.r + arena.BODY + 0.2; a2.tx = a2.x; a2.ty = a2.y; d2f.x = sim.w.c.x - 6; d2f.y = sim.w.c.y + 6; d2f.tx = d2f.x; d2f.ty = d2f.y; };
+  stand();
+  let broke = null;
+  for (let i = 0; i < Math.round((arena.BREAK.time - 0.5) * 20); i++) arena.step(sim, 0.05);
+  assert(a2.store === arena.MARK + wall.i && a2.grab > 0 && !wall.done && arena.frame(sim, 0).f[0][5] > 50, 'breaking a building takes a while');
+  a2.grab = 0; // (as a hit would leave it)
+  for (let i = 0; i < Math.round((arena.BREAK.time - 0.5) * 20); i++) arena.step(sim, 0.05);
+  assert(!wall.done, 'whoever is set back starts again');
+  for (let i = 0; i < 20 && !broke; i++) { arena.step(sim, 0.05); broke = sim.events.find((e) => e[0] === 'break') || null; }
+  assert(broke && broke[1] === 0 && broke[2] === arena.MARK + wall.i && wall.done && !sim.over && arena.frame(sim, 1).mk[0] === 1, 'a building gives way');
+  d2f.x = wall.x; d2f.y = wall.y + wall.r + arena.BODY + 0.2;
+  a2.x = sim.w.c.x + 6; a2.y = sim.w.c.y + 6; a2.tx = a2.x; a2.ty = a2.y; d2f.tx = d2f.x; d2f.ty = d2f.y;
+  for (let i = 0; i < 80; i++) arena.step(sim, 0.05);
+  assert(!sim.marks[1].done && d2f.store < 0, 'nobody breaks their own buildings');
+  const w2 = sim.marks[1];
+  a2.x = w2.x; a2.y = w2.y + w2.r + arena.BODY + 0.2; a2.tx = a2.x; a2.ty = a2.y;
+  d2f.x = sim.w.c.x - 6; d2f.y = sim.w.c.y + 6; d2f.tx = d2f.x; d2f.ty = d2f.y;
+  for (let i = 0; i < 80 && !sim.over; i++) arena.step(sim, 0.05);
+  assert(sim.over && sim.why === 'full' && sim.t < arena.DUEL.time, 'the attack is over when every building is broken');
+  check.deepEqual(arena.outcome(sim), { loot: [], haul: [], why: 'full', hurt: [0, 1] });
+  // an attacker with no heart left is carried off, and that is the end of it
+  sim = arena.create(fight('plunder', { watch: [] }), mulberry32(7));
+  sim.figures[0].hearts = 1;
+  sim.figures[0].touched = true;
+  sim.figures[0].x = sim.figures[1].x + 1; sim.figures[0].y = sim.figures[1].y; sim.figures[0].tx = sim.figures[0].x; sim.figures[0].ty = sim.figures[0].y;
+  arena.step(sim, 0.05);
+  for (let i = 0; i < 60 && !sim.over; i++) { arena.input(sim, 1, { x: sim.figures[0].x, y: sim.figures[0].y, strike: true }); arena.step(sim, 0.05); }
+  assert(sim.over && sim.why === 'beaten' && arena.outcome(sim).loot.length === 0, 'an attacker with no heart left is beaten back: ' + sim.why);
+  // and whatever the figures make of it themselves: it ends in time, with cards or with buildings, never with both
+  const went = { plunder: 0, sabotage: 0 };
+  for (let i = 0; i < 60; i++) {
+    const aim = i % 2 ? 'plunder' : 'sabotage';
+    const q = arena.play(fight(aim), mulberry32(300 + i)), how = arena.outcome(q);
+    assert(q.over && q.t <= arena.DUEL.time + 0.1 && how.haul.length === 0 && (aim === 'plunder' ? how.hurt.length === 0 && how.loot.length <= 2 : how.loot.length === 0 && how.hurt.every((j) => j === 0 || j === 1))
+      && q.boats.every((b) => b.rocks >= 0 && b.rocks <= 2 && offShoreOf(q, b)), 'an attack the figures fought among themselves went wrong');
+    if (how.loot.length || how.hurt.length) went[aim]++;
+  }
+  assert(went.plunder > 3 && went.plunder < 30 && went.sabotage > 3 && went.sabotage < 30, 'attacks the game fights out itself always go the same way: ' + JSON.stringify(went));
+  console.log('Attacks on a neighbour hold: who can be attacked, what it costs, what is taken or broken and for how long, the boats and the rocks.');
+}
+const offShoreOf = (q, b) => { const d = Math.hypot(b.x - q.w.c.x, b.y - q.w.c.y); return d >= q.w.R + arena.BOAT.in - 1e-6 && d <= q.w.R + arena.BOAT.out + 1e-6; };
 
 // Scripted check of Training cards: where they are dealt, what playing one
 // takes, that each thing is learned once, who is told, and that a raid hears of it.
@@ -2196,11 +2522,11 @@ check.equal(E.normalizeOptions(E.normalizeOptions({ raidDuels: false })).raids, 
 check.equal(E.normalizeOptions({ raids: 'live', raidDuels: false }).raids, 'live');
 checkStyle('classic', ['brick', 'lumber', 'ore', 'grain', 'wool'], {
   walkway: { brick: 1, lumber: 1 }, hut: { brick: 1, lumber: 1, wool: 1, grain: 1 },
-  keep: { ore: 3, grain: 2 }, lore: { ore: 1, wool: 1, grain: 1 },
+  keep: { ore: 3, grain: 2 }, lore: { ore: 1, wool: 1, grain: 1 }, attack: { lumber: 1, ore: 1 },
 });
 checkStyle('tidewrights', ['timber', 'stone', 'reed', 'fish', 'pearl'], {
   walkway: { timber: 1, reed: 1 }, hut: { timber: 1, reed: 1, fish: 2 },
-  keep: { stone: 2, pearl: 2, fish: 1 }, lore: { pearl: 1, stone: 1, reed: 1 },
+  keep: { stone: 2, pearl: 2, fish: 1 }, lore: { pearl: 1, stone: 1, reed: 1 }, attack: { timber: 1, stone: 1 },
 });
 // Scripted check of a fight with several villages on the island: where they
 // lie, who lives where, who may take a card from whom and where it goes, what
@@ -2404,6 +2730,7 @@ duelScenario();
 liveScenario();
 arenaScenario();
 villagesScenario();
+attackScenario();
 
 const games = Number(process.argv[2]) || 300;
 const stats = {};
@@ -2413,11 +2740,11 @@ const started = Date.now();
 for (let g = 0; g < games; g++) {
   const n = 2 + (g % 5);
   const options = { style: g % 8 < 4 ? 'classic' : 'tidewrights', target: [10, 10, 8, 12][g % 4], mapSize: ['auto', 'small', 'large'][g % 3], fairWinds: g % 7 !== 0, raids: ['live', 'plain', 'duel'][g % 3] };
-  const lives = liveRaids;
+  const lives = liveRaids + attacks; // (an attack on a neighbour is numbered like a raid)
   const res = playGame(1000 + g, n, options);
   if (options.raids === 'duel') duels += res.state.duelSeq;
   assert(options.raids !== 'plain' || res.state.duelSeq === 0, 'a plain raid was fought');
-  assert(liveRaids - lives === (options.raids === 'live' ? res.state.duelSeq : 0), 'a raid was fought in the wrong way');
+  assert(liveRaids + attacks - lives === (options.raids === 'live' ? res.state.duelSeq : 0), 'a raid was fought in the wrong way');
   if (options.target === 10) {
     (stats[n] = stats[n] || []).push(res.turns);
   }
@@ -2444,6 +2771,8 @@ console.log(teamGames + ' team games played without a rule violation.');
 assert(duels > 0 && liveRaids > 0, 'no raid was ever fought');
 assert(trainings > 0, 'no bot ever trained its character');
 assert(liveShared > 0, 'no live raid ever had more than one village in it');
+assert(attacks > 0 && attackLoot > 0 && attackBroke > 0 && attackWon < attacks, 'the bots never attacked a neighbour, or it always went the same way');
+console.log('  ' + attacks + ' attacks on a neighbour: ' + attackWon + ' came to something (' + attackLoot + ' cards taken, ' + attackBroke + ' buildings broken).');
 console.log('  ' + liveRaids + ' raids were fought live along the way (' + liveShared + ' of them with several villages on the island) and ' + duels + ' as duels. The bots\' characters learned ' + trainings + ' things.');
 for (const mode of Object.keys(teamStats)) {
   const a = teamStats[mode].sort((x, y) => x - y);

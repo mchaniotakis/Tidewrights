@@ -264,10 +264,56 @@ villages you and one bot have a village each while the third comes from the
 beach. It is a raid on a keep (at most 2 cards from a village), with the
 wrecks and the fog, and it lasts as long as the table's raids.
 
+Two more choices try an attack on a neighbour (see below): **Attack**, where
+you break two buildings of a bot while another bot throws rocks at you from a
+boat, and **Rocks**, where two bots fight and you are the one in the boat,
+with three rocks.
+
 Nothing is at stake and nothing of it is kept: the fight runs in your own
 browser, with the same code the server runs (`public/arena.js`), and the table
 hears nothing of it. The × at the top right, or Escape, ends it, and so does
 the start of the game. You can change your character and try again.
+
+#### Attacking a neighbour
+
+Where raids are fought live, there is a second way to fight, and it needs no
+fog. On your own turn, once you have rolled, the **Attack** row of the build
+list lets you attack a **neighbour**: somebody who is not on your side and has
+a building on a tile where you have one too.
+
+- An attack costs 1 timber + 1 stone (1 lumber + 1 ore in the classic style),
+  paid at once and whatever comes of it. You can attack once in a turn.
+- You say what you have come for. **Plunder**: up to 2 cards from their
+  stores, or 3 from somebody with a keep on a tile you share. **Break**: up
+  to 2 of their buildings on the tiles you share.
+- It is a fight of 30 seconds between the two of you alone, in the
+  neighbour's village on a small island. There are no wrecks and no fog, and
+  the stores are never shut.
+- To break a building, stand at its wall for 3 seconds. A hit stops you and
+  you start again. A **broken building** still stands, keeps its renown and
+  can still be raised to a keep, but it gathers nothing for as many rolls as
+  there are players at the table (one full round). On the board it is grey,
+  with the number of rolls left.
+- Both fighters have a heart more than in a raid, and the one who is attacked
+  has another on top. An attacker who loses every heart is carried off and
+  the attack is over: what was carried home or broken by then counts.
+- **Everybody else looks on from a boat** (teammates too), with rocks to
+  throw at either of the two: 2 each at a table of up to four, 1 each at five
+  or six. A boat sails round the island: point the stick (or the arrow keys)
+  to the side of the island you want to be on. A rock flies 12 paces at most,
+  so sail close. Hold a fighter's button (Q or E) to aim and let go to throw:
+  the ring round them shows how far off the rock may land. It closes in over
+  a second and a half, and your boat is slow while you hold. A rock knocks a
+  figure down for a moment and costs no heart, and whoever keeps moving is
+  hard to hit.
+- Whoever was attacked is **left in peace** (a white flag on their card):
+  nobody can attack them again until they have ended a turn of their own.
+  The fog can still raid them.
+
+Between two bots of equal strength about two attacks in three come to
+something: a plunder carries off 0.9 cards on average, and an attack on two
+buildings breaks 0.8 of them. Bots attack now and then, more often when a
+neighbour is close to winning.
 
 ### Raid duels
 
@@ -434,14 +480,14 @@ only. The server limits how many tables and requests one visitor can make.
 - `public/vendor/` - three.js and cannon-es (both MIT), bundled for the 3D dice
 - `render.yaml`, `Dockerfile` - hosting
 - `test/simulate.js` - plays hundreds of bot games to check the rules, and
-  thousands of raids
+  thousands of raids and attacks
 - `test/raidnet.js` - checks strike timing, lag compensation and input replay
 - `test/pixels.js` - checks that every picture of a live raid builds, and that
   every character has a body, a weapon and an icon for each ability
 - `test/dice.js` - throws the 3D dice hundreds of times and checks they land on
   the numbers asked for
 - `test/server.js` - starts the server and checks codes, rejoining, recovery,
-  the raid clock and live raids
+  the raid clock, live raids and an attack on a neighbour
 
 Run `npm ci` once, then run all the tests with `npm test`.
 

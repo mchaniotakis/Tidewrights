@@ -31,6 +31,16 @@
 // big one (see HEROES). During the game a character can be trained, which
 // makes it stronger in every raid that follows (see TRAINING).
 //
+// An attack on a neighbour is a fight of its own (see "attacks" in
+// game/engine.js): only the two of them are on a small island, for half a
+// minute. The attacker has come either to plunder, which is a raid on the
+// stores as above, or to break buildings: then the stores are shut, and the
+// attacker stands at a building of the village until it gives way. There is
+// no wreck and no fog. Everybody else rides a boat around the island with a
+// rock or two to throw: a rock knocks down whoever it lands on for a moment,
+// costs no heart and no card, and is none too accurate. Holding it back before
+// the throw makes it land nearer its mark, but the boat is slow meanwhile.
+//
 // This file is the whole fight and nothing else: no clock, no network. The
 // server calls step() several times a second with the time that has passed and
 // sends frame() to the screens; a browser uses move() to show its own figure
@@ -75,6 +85,21 @@ const TideArena = (() => {
   const FOG = { last: 15, share: 0.25, see: 4.5 }; // the fog: it comes so long before the end (but for no more than this share of the raid), and one sees this far in it
   const IDLE = 2.5;                // a person who has not touched their figure by now is played for
   const VIEW = 10;                 // paces a screen shows across its shorter side
+  // An attack on a neighbour: the island is this big, its village lies this much nearer the attacker's beach, and it lasts so long.
+  // Both of them take `both` more hits than in a raid, and whoever is attacked fights at home and takes `home`
+  // more still. An attacker who has no heart left is carried off for good (`last`): the attack is beaten back
+  // there and then.
+  const DUEL = { r: 9.5, lead: 0, time: 30, both: 1, home: 1, last: 1 };
+  const BREAK = { time: 3, near: 0.5 }; // seconds at a building to break it, and how near its wall one stands for that
+  const MARK = 100;                // a figure's `store` from here on is a building it is breaking
+  const MARKS = [0, 1, 4];         // which huts of the village the buildings at stake are: the two on the attacker's side first
+  // Whoever watches an attack rides a boat on the water around the island: between so far and so far from the
+  // shore, at this speed, and at this share of it while a rock is held back.
+  const BOAT = { speed: 3.2, slow: 0.35, in: 0.9, out: 1.9 };
+  // A rock: it flies so far at most and so fast (for so long at least), lands within so many paces of its mark when
+  // thrown at once and within so many when held back for `aim` seconds, and knocks down for `stun` seconds whoever
+  // is within `r` of where it lands.
+  const ROCK = { range: 12, speed: 13, least: 0.45, wide: 3.2, tight: 0.5, aim: 1.4, r: 1, stun: 0.9 };
 
   // What the abilities do, in paces and seconds.
   const CHARGE = { dist: 3.5, time: 0.3, knock: 1.4, aim: 4.5, cone: 0.5 };
@@ -198,13 +223,14 @@ const TideArena = (() => {
   // `villages` are the villages ({ x, y, side }), `stores` the stores of all of
   // them, five each and one village after the other ({ x, y, v }: v is its
   // village), `lands` the beach of every side that has no village, `mid` the
-  // spot the villages lie around, and `village` the first village.
-  function plan(count, sides, lead, hosts) {
+  // spot the villages lie around, and `village` the first village. `duel` says
+  // that it is an attack on a neighbour: a small island for the two of them.
+  function plan(count, sides, lead, hosts, duel) {
     const owners = (Array.isArray(hosts) ? hosts : [hosts]).filter((s) => Number.isInteger(s) && s >= 0 && s < sides);
     if (!owners.length) owners.push(-1); // (a village that is nobody's: everybody has a beach)
     const V = owners.length, many = V > 1;
     const ring = many ? Math.max(RING.least, RING.apart / 2 / Math.sin(Math.PI / V)) : 0;
-    const R = Math.min(ISLAND.max, ISLAND.r + ISLAND.per * count) + (many ? ring - RING.room : 0);
+    const R = duel ? DUEL.r : Math.min(ISLAND.max, ISLAND.r + ISLAND.per * count) + (many ? ring - RING.room : 0);
     const size = 2 * (R + RIM);
     const c = { x: size / 2, y: size / 2 };
     const at = (o, a, d) => ({ x: o.x + Math.cos(a) * d, y: o.y + Math.sin(a) * d });
@@ -219,7 +245,7 @@ const TideArena = (() => {
     order.forEach((s, k) => { lands[s] = { a: turn(k), half, ...at(c, turn(k), R - 1) }; });
     // One village lies in the middle, nearer the fog mover's beach. Several lie in a ring, evenly to
     // the left and right of that beach, so that it is as far to the two that are nearest.
-    const mid = { x: c.x, y: c.y + (!many ? LEAD : order.length && order[0] === lead ? LEAD / 2 : 0) };
+    const mid = { x: c.x, y: c.y + (duel ? DUEL.lead : !many ? LEAD : order.length && order[0] === lead ? LEAD / 2 : 0) };
     const first = -Math.PI / 2 + (V % 2 ? 0 : Math.PI / V);
     const villages = owners.map((side, k) => ({ side, ...(many ? at(mid, first + (k * 2 * Math.PI) / V, ring) : mid) }));
     const village = villages[0];
@@ -276,10 +302,21 @@ const TideArena = (() => {
     return true;
   }
 
+  // A boat keeps to the water around the island.
+  function afloat(f, w) {
+    let dx = f.x - w.c.x, dy = f.y - w.c.y, d = Math.hypot(dx, dy);
+    if (d < 1e-6) { dx = 0; dy = -1; d = 1; }
+    const r = clamp(d, w.R + BOAT.in, w.R + BOAT.out);
+    f.x = w.c.x + (dx / d) * r;
+    f.y = w.c.y + (dy / d) * r;
+    return null;
+  }
+
   // Keeps a point (with the side it is on) out of the huts and walls, on the
   // island, and off everybody else's beach. Returns what was in the way, if
   // a hut or a wall was.
   function settle(f, w) {
+    if (f.boat) return afloat(f, w);
     let wall = null;
     // Out of a wall may be into a hut, so look again. Where the two leave no
     // room between them, the hut has the last word: it is the one that stays.
@@ -318,7 +355,7 @@ const TideArena = (() => {
   // Tells a figure where to go: the nearest spot to (x, y) it can stand on.
   function aim(f, x, y) {
     const w = f.w;
-    const p = { x: clamp(x, 0, w.size), y: clamp(y, 0, w.size), side: f.side };
+    const p = { x: clamp(x, 0, w.size), y: clamp(y, 0, w.size), side: f.side, boat: f.boat };
     settle(p, w);
     f.tx = p.x;
     f.ty = p.y;
@@ -327,12 +364,13 @@ const TideArena = (() => {
   // Whether a figure has learned this (see TRAINING).
   const knows = (f, k) => !!(f.up && f.up[k]);
   // The hits it takes, how long it waits for an ability, and how long it needs at a store or a wreck.
-  const heartsOf = (f) => HEARTS + (knows(f, 'heart') ? 1 : 0);
+  const heartsOf = (f) => HEARTS + (knows(f, 'heart') ? 1 : 0) + (f.more || 0);
   const waitOf = (f, slot) => WAIT[f.hero][slot ? 'big' : 'small'] * (knows(f, 'drill') ? DRILL : 1);
   const grabTime = (f) => GRAB * (f.hero === 'thief' ? (knows(f, 'trait') ? MASTER.grab : 0.5) : 1);
 
   // How fast a figure walks right now.
   function pace(f) {
+    if (f.boat) return BOAT.speed * (f.hold >= 0 ? BOAT.slow : 1); // a boat, and slowly while its rock is held back
     if (f.root > 0) return 0;
     let v = !f.carry ? SPEED : f.hero === 'ranger' ? (knows(f, 'trait') ? SPEED : LIGHT) : LOADED;
     if (f.haste > 0) v *= SPRINT.speed;
@@ -352,6 +390,7 @@ const TideArena = (() => {
   // One figure walks towards where it was told to go, around anything in its
   // way. The browser runs this too, for the player's own figure.
   function move(f, dt) {
+    if (f.boat) return sail(f, dt);
     const d = face(f);
     if (!d) return;
     const step = Math.min(d, pace(f) * dt);
@@ -370,6 +409,22 @@ const TideArena = (() => {
     f.x += wx * lost;
     f.y += wy * lost;
     settle(f, f.w);
+  }
+
+  // A boat goes round the island to where it was told to go, by the shorter way.
+  function sail(f, dt) {
+    const c = f.w.c;
+    const r = Math.hypot(f.x - c.x, f.y - c.y) || 1, rt = Math.hypot(f.tx - c.x, f.ty - c.y);
+    const a = Math.atan2(f.y - c.y, f.x - c.x);
+    const turn = rt < 1e-6 ? 0 : turnTo(Math.atan2(f.ty - c.y, f.tx - c.x), a);
+    const step = pace(f) * dt, arc = Math.abs(turn) * r;
+    if (step <= 0 || (arc < 1e-3 && Math.abs(rt - r) < 1e-3)) return;
+    const way = turn < 0 ? -1 : 1;
+    const na = a + way * (Math.min(arc, step) / r), nr = r + clamp(rt - r, -step, step);
+    f.x = c.x + Math.cos(na) * nr;
+    f.y = c.y + Math.sin(na) * nr;
+    if (arc >= 1e-3) { f.dx = -Math.sin(na) * way; f.dy = Math.cos(na) * way; }
+    afloat(f, f.w);
   }
 
   // One of its own abilities has carried a figure here from (fx, fy). It
@@ -395,8 +450,15 @@ const TideArena = (() => {
   // works on its own copy). A raid on one player can also be given as `guard`
   // (their side: the village is its first player's), `cap` and `hand`. `auto`
   // lists the players the game steers from the start.
+  //
+  // An attack on a neighbour has `attack` as well: { aim: 'plunder' or
+  // 'sabotage', marks: how many buildings can be broken }, two sides of one
+  // player each, the attacker's first, and the attacked player's village. And
+  // `watch` lists who looks on from a boat: { pi, rocks (how many they have),
+  // at (the player they would throw at, when the game steers their boat) }.
   function create(setup, rng = Math.random) {
     const resources = setup.resources.slice(0, 5);
+    const duel = setup.attack && (setup.attack.aim === 'plunder' || setup.attack.aim === 'sabotage') ? setup.attack.aim : null;
     const ready = Number.isFinite(setup.ready) && setup.ready >= 0 ? setup.ready : READY;
     const sides = setup.sides.map((s) => s.slice());
     const sideOf = (pi) => sides.findIndex((s) => s.includes(pi));
@@ -409,21 +471,22 @@ const TideArena = (() => {
       const held = resources.reduce((n, r) => n + pool[r], 0);
       villages.push({
         i: villages.length, pi: o.pi, side: sideOf(o.pi),
-        cap: Math.max(0, Math.min(Number.isInteger(o.cap) ? o.cap : 1, held)), // how many cards may be carried off from it
+        cap: duel === 'sabotage' ? 0 : Math.max(0, Math.min(Number.isInteger(o.cap) ? o.cap : 1, held)), // how many cards may be carried off from it
         pool,   // what is still in its stores
         got: 0, // how many of its cards have been carried off
       });
     }
-    const w = plan(sides.reduce((n, s) => n + s.length, 0), sides.length, setup.lead, villages.map((v) => v.side));
+    const w = plan(sides.reduce((n, s) => n + s.length, 0), sides.length, setup.lead, villages.map((v) => v.side), !!duel);
     villages.forEach((v, k) => { v.x = w.villages[k].x; v.y = w.villages[k].y; });
     const many = villages.length > 1;
     const time = Number.isFinite(setup.time) && setup.time > 0 ? setup.time : TIME;
     const opens = many ? STORES_FAR : STORES;
-    const shutAt = Math.min(time, Math.max(opens.least, time * opens.share));
+    // (In an attack the stores are open to the end, or not at all when the attacker has come to break buildings.)
+    const shutAt = duel ? (duel === 'plunder' ? time : 0) : Math.min(time, Math.max(opens.least, time * opens.share));
     // The first wreck comes ashore near the beach of whoever moved the fog (their raid, their luck), the last one far from it.
     const far = (p) => Math.round(Math.abs(turnTo(p.a, Math.PI / 2)) * 100);
     const spots = w.shore.map((p) => ({ p, r: rng() })).sort((p, q) => far(p.p) - far(q.p) || p.r - q.r).map((x) => x.p);
-    const flotsam = (Array.isArray(setup.wreck) ? setup.wreck : []).filter((r) => resources.includes(r));
+    const flotsam = (Array.isArray(setup.wreck) && !duel ? setup.wreck : []).filter((r) => resources.includes(r));
     const wrecks = [];
     for (const k of WRECKS) {
       const cards = flotsam.splice(0, k.cards);
@@ -439,7 +502,7 @@ const TideArena = (() => {
       cap: villages.reduce((n, v) => n + v.cap, 0), // how many cards may be carried off in all
       time,
       shutAt,           // until then a card can be taken out of a store
-      fogAt: time - Math.min(FOG.last, time * FOG.share), // from then on nobody sees far
+      fogAt: duel ? time + 1 : time - Math.min(FOG.last, time * FOG.share), // from then on nobody sees far (in an attack: never)
       ready,
       t: -ready,        // seconds since everybody was let go (negative during the countdown)
       over: false,
@@ -455,6 +518,12 @@ const TideArena = (() => {
       wrecks,           // what the sea brings: { x, y, a, at, cards: [res...], n (how many it came with), landed }
       clouds: [],       // fog banks: { x, y, side, t }
       events: [],       // what happened in the last step, for the screens
+      attack: duel,     // an attack on a neighbour: 'plunder' or 'sabotage' (null: a raid)
+      // the buildings the attacker has come to break: { i, x, y, r, done }
+      marks: duel !== 'sabotage' ? [] : MARKS.slice(0, clamp(Math.floor(Number(setup.attack.marks) || 1), 1, MARKS.length))
+        .map((k, i) => ({ i, x: w.huts[k].x, y: w.huts[k].y, r: w.huts[k].r, done: false })),
+      boats: [],        // whoever watches an attack: { i, pi, x, y, rocks, hold (seconds the rock has been held back, or -1), at (the figure it is meant for) }
+      rocks: [],        // rocks in the air: { x, y (where it lands), fx, fy (where it was thrown), t (seconds to go), T (of so many), by (whose) }
     };
     const auto = setup.auto || [];
     const heroes = setup.heroes || {};
@@ -481,7 +550,8 @@ const TideArena = (() => {
           up: Object.fromEntries(trainList(trained[pi]).map((t) => [t, true])), // what it has learned
           x, y, tx: x, ty: y, dx: fx, dy: fy,
           hx: x, hy: y,            // where it landed: it is carried back there when it has no heart left
-          hearts: HEARTS + (trainList(trained[pi]).includes('heart') ? 1 : 0), away: 0, // hits it can still take, and the seconds it is out of the fight for
+          more: !duel ? 0 : DUEL.both + (guard ? DUEL.home : 0), // (in an attack on a neighbour: it takes more hits)
+          hearts: HEARTS + (trainList(trained[pi]).includes('heart') ? 1 : 0) + (!duel ? 0 : DUEL.both + (guard ? DUEL.home : 0)), away: 0, // hits it can still take, and the seconds it is out of the fight for
           stun: 0, shield: 0, cd: 0, a1: 0, a2: 0,
           haste: 0, slip: 0, root: 0, slow: 0, blind: 0, mute: 0, block: 0, dash: null,
           carry: null, sea: false, from: -1, // the card it carries, whether that is out of a wreck, and otherwise out of which village
@@ -497,20 +567,41 @@ const TideArena = (() => {
             wait: rng() * 0.3, store: -1, react: null, cast: null,
             bold: guard && many && (together.length > 1 ? n % 2 === 1 : s === setup.lead || rng() < 0.5),
             patience: guard && many ? 4 + rng() * 8 : 0, calm: 0, out: false,
+            mark: -1, // (in an attack: the building it is going for)
           },
         });
       });
     });
+    // Whoever watches an attack starts off the shore to the west or to the east (on a wide screen all of the
+    // island is seen from there), away from the attacker's beach.
+    for (const o of duel && Array.isArray(setup.watch) ? setup.watch : []) {
+      if (!o || !Number.isInteger(o.pi) || sideOf(o.pi) >= 0 || sim.boats.some((b) => b.pi === o.pi)) continue;
+      const n = sim.boats.length, k = Math.floor(n / 2), off = (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.55;
+      const a = n % 2 ? -off : Math.PI + off;
+      const r = w.R + (BOAT.in + BOAT.out) / 2, x = w.c.x + Math.cos(a) * r, y = w.c.y + Math.sin(a) * r;
+      const like = sim.figures.findIndex((f) => f.pi === o.at);
+      sim.boats.push({
+        i: n, pi: o.pi, boat: true, side: -1, w,
+        x, y, tx: x, ty: y, dx: 0, dy: 1,
+        rocks: clamp(Math.floor(Number(o.rocks) || 0), 0, 9),
+        hold: -1, at: -1, loose: false, // the rock it holds back: for how long, meant for which figure, and whether it is let fly in this step
+        auto: auto.includes(o.pi), touched: false,
+        // (like: whom the game would have it throw at; wait: how long until it next thinks of throwing; aim: how long it holds this rock back)
+        brain: { like: like >= 0 ? like : Math.floor(rng() * sim.figures.length), wait: 2 + rng() * 7, aim: 0 },
+      });
+    }
     return sim;
   }
 
   const figureOf = (sim, pi) => sim.figures.find((f) => f.pi === pi) || null;
+  const boatOf = (sim, pi) => (sim.boats || []).find((b) => b.pi === pi) || null;
 
   // A player steers: where to go, whether to strike, and which ability to
   // use. From then on the figure is theirs alone.
   function input(sim, pi, what) {
     const f = figureOf(sim, pi);
-    if (!f || sim.over || !what) return false;
+    if (!f) return helm(sim, boatOf(sim, pi), what);
+    if (sim.over || !what) return false;
     if (!f.touched || f.auto) { f.tx = f.x; f.ty = f.y; } // it stops where the game had walked it to
     if (Number.isFinite(what.x) && Number.isFinite(what.y)) {
       // Actions repeat the current destination. Only a new destination
@@ -538,9 +629,29 @@ const TideArena = (() => {
     return true;
   }
 
-  // The game takes over a figure whose player has gone.
+  // Whoever watches an attack steers a boat: where to go, a rock held back for
+  // one of the two on the island (`aim`: which figure) and a rock let fly
+  // (`hurl`: at which figure; at once, if none was held back for them).
+  function helm(sim, b, what) {
+    if (!b || sim.over || !what) return false;
+    if (!b.touched || b.auto) { b.tx = b.x; b.ty = b.y; b.hold = -1; b.loose = false; } // it stops where the game had taken it, and no rock is in the air by mistake
+    if (Number.isFinite(what.x) && Number.isFinite(what.y)) aim(b, what.x, what.y);
+    if (sim.t >= 0 && b.rocks > 0) { // nothing done during the countdown is saved up
+      const fig = (k) => Number.isInteger(k) && !!sim.figures[k];
+      if (fig(what.aim) && b.hold < 0) { b.hold = 0; b.at = what.aim; }
+      if (fig(what.hurl)) {
+        if (b.hold < 0 || b.at !== what.hurl) { b.hold = 0; b.at = what.hurl; }
+        b.loose = true;
+      }
+    }
+    b.touched = true;
+    b.auto = false;
+    return true;
+  }
+
+  // The game takes over a figure (or a boat) whose player has gone.
   function away(sim, pi) {
-    const f = figureOf(sim, pi);
+    const f = figureOf(sim, pi) || boatOf(sim, pi);
     if (f) f.auto = true;
   }
 
@@ -649,6 +760,69 @@ const TideArena = (() => {
     settle(o, sim.w);
     sim.events.push(['hit', f.i, o.i, lost ? 1 : 0, o.hearts]);
     if (gone) sim.events.push(['out', o.i, f.i]);
+    if (gone && sim.attack && !o.guard && DUEL.last && !sim.preview) { sim.over = true; sim.why = 'beaten'; } // an attacker does not come back
+  }
+
+  // ---- rocks from the boats
+
+  // A rock lands on a figure. It is down for a moment, and whatever it had its hands on is let go: it costs no
+  // heart and no card, and whoever gets up from it is not spared the next blow. (The Knight's shield stops a rock
+  // as it stops a blow.)
+  function stone(sim, o) {
+    if (o.hero === 'knight' && o.block <= 0) {
+      o.block = knows(o, 'trait') ? MASTER.block : BLOCK;
+      sim.events.push(['stoned', o.i, null, 1]);
+      return;
+    }
+    o.stun = ROCK.stun * (o.hero === 'barbarian' ? (knows(o, 'trait') ? MASTER.stun : 0.5) : 1);
+    sim.stoned = (sim.stoned || 0) + 1;
+    o.rocked = true;
+    o.store = -1;
+    o.grab = 0;
+    o.dash = null;
+    o.haste = 0;
+    sim.events.push(['stoned', o.i, null, 0]);
+  }
+
+  // How far from its mark a rock may land that has been held back for so long.
+  const spreadOf = (hold) => ROCK.wide + (ROCK.tight - ROCK.wide) * clamp(hold / ROCK.aim, 0, 1);
+
+  // A boat lets its rock fly at where its mark stands right now: somewhere near that, and only so far.
+  function hurl(sim, b, rng) {
+    const o = sim.figures[b.at];
+    if (!o || b.rocks <= 0) return false;
+    const a = rng() * 2 * Math.PI, off = Math.sqrt(rng()) * spreadOf(b.hold);
+    let x = o.x + Math.cos(a) * off, y = o.y + Math.sin(a) * off;
+    let d = Math.hypot(x - b.x, y - b.y);
+    if (d > ROCK.range) { x = b.x + ((x - b.x) / d) * ROCK.range; y = b.y + ((y - b.y) / d) * ROCK.range; d = ROCK.range; }
+    const T = Math.max(ROCK.least, d / ROCK.speed);
+    sim.rocks.push({ x, y, fx: b.x, fy: b.y, t: T, T, by: b.i });
+    b.rocks--;
+    sim.events.push(['throw', null, null, b.i]);
+    return true;
+  }
+
+  // A boat nobody is steering: it keeps near whom it is after, and now and then throws a rock at them, sooner
+  // when they stand still with their hands full.
+  function sailor(sim, b, dt, rng) {
+    const br = b.brain;
+    const o = sim.figures[br.like] || sim.figures[0];
+    if (!o) return;
+    // (each boat keeps a little to its own side of whoever it follows, so that two of them do not sail as one)
+    const c = b.w.c, lean = (b.i % 2 ? 1 : -1) * Math.ceil(b.i / 2) * 0.3;
+    const a = Math.atan2(o.y - c.y, o.x - c.x) + lean, d = Math.hypot(o.x - c.x, o.y - c.y);
+    aim(b, c.x + Math.cos(a) * d, c.y + Math.sin(a) * d);
+    if (sim.t < 0.5 || b.rocks <= 0) return;
+    if (b.hold >= 0) {
+      if (b.hold >= br.aim) { b.loose = true; br.wait = 4 + rng() * 7; }
+      return;
+    }
+    br.wait -= dt;
+    const busy = o.grab > 0;
+    if (dist(b, o) > ROCK.range - 1 || !canBeHit(o) || (br.wait > 0 && !(busy && br.wait <= 2))) return;
+    b.hold = 0;
+    b.at = o.i;
+    br.aim = 0.25 + rng() * (ROCK.aim - 0.2);
   }
 
   // ---- the abilities: each says whether it was used
@@ -966,7 +1140,27 @@ const TideArena = (() => {
       if (coming && coming.at - sim.t <= 12) { wait(coming); return true; }
       return false;
     };
-    if (f.carry && f.guard && !many) {
+    const marks = sim.marks.filter((m) => !m.done); // (an attack on the buildings: the ones that still stand)
+    if (sim.marks.length) {
+      const foe = nearest(foes, f);
+      if (!marks.length) { const h = homePoint(f); gx = h.x; gy = h.y; }
+      else if (!f.guard) {
+        // The attacker: to the building that is near and that the defender is far from, and stay with it once chosen.
+        const free = !foe || foe.stun > 0.6; // nobody can come for a moment
+        if (!marks.some((m) => m.i === b.mark) || (free && b.wait <= 0 && f.grab <= 0)) {
+          b.mark = (b.mark < 0 ? marks[Math.floor(rng() * marks.length)] : nearest(marks, f)).i; // (the first one: either)
+          b.wait = 1.5;
+        }
+        const m = marks.find((o) => o.i === b.mark);
+        // Somebody in the way who can strike: have it out with them first. Otherwise to the wall.
+        if (foe && foe.stun <= 0 && dist(foe, f) <= 2.2 && f.grab <= 0 && f.cd <= 0.3) { gx = foe.x; gy = foe.y; } else { gx = m.x; gy = m.y; }
+      } else if (foe) {
+        // The defender: at whoever is at a wall, and otherwise between them and the building they are nearest to.
+        const m = nearest(marks, foe), d = dist(m, foe) || 1;
+        if (d <= m.r + BODY + BREAK.near + 1.2) { gx = foe.x; gy = foe.y; }
+        else { const stand = m.r + BODY + 0.5; gx = m.x + ((foe.x - m.x) / d) * stand; gy = m.y + ((foe.y - m.y) / d) * stand; }
+      } else { gx = w.village.x; gy = w.village.y; }
+    } else if (f.carry && f.guard && !many) {
       // A single village's defender with a card out of a wreck: to the middle of the village with it.
       gx = w.village.x;
       gy = w.village.y;
@@ -1073,7 +1267,7 @@ const TideArena = (() => {
     if (was < 0) { sim.events.push(['go']); dt = sim.t; }
     const w = sim.w;
     // Somebody who has not touched their figure by now is played for, until they do.
-    if (sim.t >= IDLE) for (const f of sim.figures) if (!f.touched) f.auto = true;
+    if (sim.t >= IDLE) for (const f of sim.figures.concat(sim.boats)) if (!f.touched) f.auto = true;
 
     for (const f of sim.figures) {
       for (const k of TIMERS) if (f[k] > 0) f[k] = Math.max(0, f[k] - dt);
@@ -1087,7 +1281,7 @@ const TideArena = (() => {
       }
       if (f.stun > 0) {
         f.stun = Math.max(0, f.stun - dt);
-        if (f.stun === 0) f.shield = SHIELD;
+        if (f.stun === 0) { if (f.rocked) f.rocked = false; else f.shield = SHIELD; } // (whoever gets up from a rock is not spared the next blow)
       }
     }
     // What the sea brings, and the fog.
@@ -1096,7 +1290,7 @@ const TideArena = (() => {
       x.landed = true;
       sim.events.push(['wreck', null, null, k]);
     });
-    if (was < sim.shutAt && sim.t >= sim.shutAt) sim.events.push(['shut']);
+    if (!sim.attack && was < sim.shutAt && sim.t >= sim.shutAt) sim.events.push(['shut']);
     if (was < sim.fogAt && sim.t >= sim.fogAt) sim.events.push(['fog']);
     for (const o of w.walls) o.t -= dt;
     if (w.walls.some((o) => o.t <= 0)) w.walls = w.walls.filter((o) => o.t > 0);
@@ -1105,6 +1299,24 @@ const TideArena = (() => {
     for (const c of sim.cards) c.t += dt;
 
     for (const f of sim.figures) if (f.auto) think(sim, f, dt, rng);
+
+    // The boats of whoever watches, and the rocks thrown from them.
+    for (const b of sim.boats) {
+      if (b.auto) sailor(sim, b, dt, rng);
+      if (b.hold >= 0) { b.hold += dt; if (b.hold > ROCK.aim + 2.5) b.loose = true; } // (a rock is not held back for ever)
+      move(b, dt);
+      if (!b.loose) continue;
+      b.loose = false;
+      if (b.hold >= 0) hurl(sim, b, rng);
+      b.hold = -1;
+    }
+    for (let k = sim.rocks.length - 1; k >= 0; k--) {
+      const r = sim.rocks[k];
+      if ((r.t -= dt) > 0) continue;
+      sim.rocks.splice(k, 1);
+      sim.events.push(['rock', null, null, Math.round(r.x * 100) / 100, Math.round(r.y * 100) / 100]);
+      for (const o of sim.figures) if (canBeHit(o) && dist(o, r) <= ROCK.r) stone(sim, o);
+    }
 
     // Abilities, in the order of the figures.
     for (const f of sim.figures) {
@@ -1195,14 +1407,31 @@ const TideArena = (() => {
         }
         continue;
       }
-      // With free hands: at a store of somebody else's village, or at a wreck that has come ashore.
+      // With free hands: at a store of somebody else's village, or at a wreck that has come ashore. (An
+      // attacker who has come to break buildings: at the wall of one that still stands.)
       let k = -1;
       if (!f.dash && f.root <= 0) {
-        k = w.stores.findIndex((s) => sim.villages[s.v].side !== f.side && dist(s, f) <= STORE);
-        if (k < 0) { const x = sim.wrecks.findIndex((o) => o.landed && o.cards.length && dist(o, f) <= STORE); if (x >= 0) k = NS + x; }
+        if (sim.marks.length) {
+          const m = f.guard ? null : nearest(sim.marks.filter((o) => !o.done && dist(o, f) <= o.r + BODY + BREAK.near), f);
+          if (m) k = MARK + m.i;
+        } else {
+          k = w.stores.findIndex((s) => sim.villages[s.v].side !== f.side && dist(s, f) <= STORE);
+          if (k < 0) { const x = sim.wrecks.findIndex((o) => o.landed && o.cards.length && dist(o, f) <= STORE); if (x >= 0) k = NS + x; }
+        }
       }
       if (k < 0) { f.store = -1; f.grab = 0; continue; }
       if (f.store !== k) { f.store = k; f.grab = 0; }
+      if (k >= MARK) {
+        // It gives way when somebody has stood at it for long enough in one go.
+        f.grab += dt;
+        if (f.grab < BREAK.time) continue;
+        sim.marks.find((m) => m.i === k - MARK).done = true;
+        f.grab = 0;
+        f.store = -1;
+        f.broke = (f.broke || 0) + 1;
+        sim.events.push(['break', f.i, k]);
+        continue;
+      }
       const v = k < NS ? sim.villages[w.stores[k].v] : null;
       if (v && !stockedAt(sim, v)) { f.grab = 0; continue; }
       f.grab += dt;
@@ -1229,8 +1458,9 @@ const TideArena = (() => {
 
     // It runs its full time, unless there is nothing left to carry off: the
     // stores can lose no more, and the sea has given all it had.
-    if (sim.t >= sim.time) { sim.over = true; sim.why = 'time'; }
-    else if (!atStake(sim) && !adrift(sim)) { sim.over = true; sim.why = 'full'; } // before its time: nothing is left to carry off
+    // (An attack on the buildings: until they are all broken.)
+    if (sim.over) { /* (an attacker was carried off: see hit()) */ } else if (sim.t >= sim.time) { sim.over = true; sim.why = 'time'; }
+    else if (sim.marks.length ? sim.marks.every((m) => m.done) : !atStake(sim) && !adrift(sim)) { sim.over = true; sim.why = 'full'; } // before its time: nothing is left to carry off
     if (sim.over) sim.events.push(['over', sim.why]);
     return sim;
   }
@@ -1249,7 +1479,7 @@ const TideArena = (() => {
   // later movement packet cannot be mistaken for an ability confirmation.
   function controls(f, casts = [0, 0]) {
     return {
-      casts, wait: [Math.ceil(f.a1 * 1000), Math.ceil(f.a2 * 1000)], stun: Math.ceil(f.stun * 1000),
+      casts, wait: [Math.ceil((f.a1 || 0) * 1000), Math.ceil((f.a2 || 0) * 1000)], stun: Math.ceil((f.stun || 0) * 1000), // (a boat has neither)
       angle: Math.atan2(f.dy, f.dx), target: [f.tx, f.ty],
     };
   }
@@ -1285,7 +1515,18 @@ const TideArena = (() => {
   function frame(sim, view) {
     const n = (v) => Math.round(v * 100) / 100;
     const card = (res) => (view < 0 ? 9 : 1 + sim.resources.indexOf(res));
+    // An attack on a neighbour has more to show: what it is after (1: the stores, 2: the buildings), which
+    // buildings are broken, the boats (whose, where, rocks left, the figure its rock is held back for or -1, how
+    // far along that is, and whether the game steers it) and the rocks in the air (where it lands, where it was
+    // thrown, how long it still flies, and of how long).
+    const more = !sim.attack ? null : {
+      atk: sim.attack === 'sabotage' ? 2 : 1,
+      mk: sim.marks.map((m) => (m.done ? 1 : 0)),
+      b: sim.boats.map((b) => [b.pi, n(b.x), n(b.y), b.rocks, b.hold >= 0 ? b.at : -1, b.hold >= 0 ? Math.round(clamp(b.hold / ROCK.aim, 0, 1) * 100) : 0, b.auto ? 1 : 0]),
+      r: sim.rocks.map((r) => [n(r.x), n(r.y), n(r.fx), n(r.fy), Math.round(r.t * 1000), Math.round(r.T * 1000)]),
+    };
     return {
+      ...more,
       id: sim.id,
       t: Math.round(sim.t * 1000),
       n: Math.round(sim.time * 1000),
@@ -1300,7 +1541,7 @@ const TideArena = (() => {
       who: sim.figures.map((f) => [f.pi, f.side, HERO_IDS.indexOf(f.hero), trainMask(Object.keys(f.up)), f.home]), // (the last two: what it has learned, and the village it lives in)
       f: sim.figures.map((f) => (!sim.over && !sees(sim, view, f) ? 0 : [ // (once it is over, everybody sees how it stands)
         n(f.x), n(f.y), flagsOf(f), f.carry ? card(f.carry) : 0, f.store,
-        Math.round(clamp(f.grab / grabTime(f), 0, 1) * 100),
+        Math.round(clamp(f.grab / (f.store >= MARK ? BREAK.time : grabTime(f)), 0, 1) * 100),
         Math.round(f.cd * 100), Math.round(f.a1 * 10), Math.round(f.a2 * 10), f.took,
         f.hearts, f.hauled, Math.ceil(f.away * 10),
         f.carry && !f.sea ? f.from + 1 : 0, // out of which village its card is: 1 for the first (0: it has none, or one out of a wreck)
@@ -1319,16 +1560,20 @@ const TideArena = (() => {
   }
 
   // The island a picture shows.
-  const planOf = (f) => plan(f.who.length, f.who.reduce((m, x) => Math.max(m, x[1] + 1), 0), f.lead, Array.isArray(f.vil) ? f.vil.map((v) => v[1]) : f.guard);
+  const planOf = (f) => plan(f.who.length, f.who.reduce((m, x) => Math.max(m, x[1] + 1), 0), f.lead, Array.isArray(f.vil) ? f.vil.map((v) => v[1]) : f.guard, !!f.atk);
 
   // How it ended: who carried off which card and whose it was, in the order
   // they got away, and who brought home which card out of a wreck.
-  const outcome = (sim) => ({ loot: sim.loot.map((l) => ({ pi: l.pi, res: l.res, from: l.from })), haul: sim.haul.map((l) => ({ pi: l.pi, res: l.res })), why: sim.why });
+  // (After an attack on a neighbour, `hurt` lists which of the buildings at stake were broken.)
+  const outcome = (sim) => ({
+    loot: sim.loot.map((l) => ({ pi: l.pi, res: l.res, from: l.from })), haul: sim.haul.map((l) => ({ pi: l.pi, res: l.res })), why: sim.why,
+    ...(sim.attack ? { hurt: sim.marks.map((m, j) => (m.done ? j : -1)).filter((j) => j >= 0) } : null), // (which of the buildings at stake: the first, the second…)
+  });
 
   // A whole raid with nobody steering, for the tests and for a table where
   // nobody can be reached.
   function play(setup, rng = Math.random, dt = 1 / 15) {
-    const sim = create({ ...setup, ready: 0, auto: setup.sides.flat() }, rng);
+    const sim = create({ ...setup, ready: 0, auto: setup.sides.flat().concat((setup.watch || []).map((o) => o.pi)) }, rng);
     for (let i = 0; !sim.over && i < 100000; i++) step(sim, dt, rng);
     return sim;
   }
@@ -1350,6 +1595,21 @@ const TideArena = (() => {
     const any = () => resources[Math.floor(rng() * resources.length)];
     const guard = role === 'guard' ? 0 : 1;
     const hand = () => Object.fromEntries(resources.map((r) => [r, 1 + Math.floor(rng() * 2)]));
+    // An attack on a neighbour, to try. As 'attack' the player has come to break two buildings of the second
+    // figure's, and the third throws rocks from a boat. As 'rocks' the other two have it out over the stores,
+    // and the player has the boat. It lasts as long as an attack does.
+    if (role === 'attack' || role === 'rocks') {
+      const me = role === 'attack';
+      return {
+        id: PRACTICE_ID + Math.floor(rng() * 1e6),
+        sides: me ? [[0], [1]] : [[1], [2]], lead: 0,
+        villages: [{ pi: me ? 1 : 2, cap: 2, hand: hand() }],
+        attack: { aim: me ? 'sabotage' : 'plunder', marks: 2 },
+        watch: [me ? { pi: 2, rocks: 2, at: 0 } : { pi: 0, rocks: 3 }],
+        heroes: { 0: mine, 1: others[0], 2: others[1] }, trained: {},
+        resources, auto: [1, 2], time: DUEL.time, wreck: [],
+      };
+    }
     const what = role === 'both' ? { lead: 2, villages: [{ pi: 0, cap: 2, hand: hand() }, { pi: 1, cap: 2, hand: hand() }] }
       : { lead: guard === 0 ? 1 : 0, guard, cap: 2, hand: hand() };
     return {
@@ -1367,6 +1627,7 @@ const TideArena = (() => {
     TICK_MS, REWIND_MS, remember, controls, face, previewCast, previewCharge,
     BODY, SPEED, LOADED, LIGHT, REACH, SHORT, COOLDOWN, STUN, SHIELD, KNOCK, GRAB, STORE, PICK, LOOSE, RIM, ISLAND, BEACH, SPREAD, LEAD, RING, STORES_FAR, WATCH, READY, TIME, IDLE, VIEW,
     HEARTS, AWAY, LIE, STORES, WRECKS, WRECK_LEAST, DRIFT, DROP, FOG,
+    DUEL, BREAK, MARK, MARKS, BOAT, ROCK, spreadOf, boatOf,
     CHARGE, WHIRL, SPRINT, SLIP, GAFF, NET, RIP, SLOW, BLOCK, SHOVE, WALL, STEP, BANK, VEIL, SNATCH, SAND,
     HEROES, HERO_IDS, isHero, heroId, KIT, WAIT, FLAG,
     DRILL, MASTER, TRAINING, TRAIN_IDS, trainList, trainMask, trainOf, trainText, knows, heartsOf, waitOf, grabTime,

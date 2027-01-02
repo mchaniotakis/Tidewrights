@@ -520,7 +520,22 @@ async function main() {
     return { code: 'LVEDDD', ann, ben, cy, tile: corner.hexes[0], room: { code: 'LVEDDD', options: game.options, game, seq: 3, rev: 1,
       seats: [{ id: 's1', token: A, name: 'Ann', color: 'red', bot: false }, { id: 's2', token: B, name: 'Ben', color: 'blue', bot: false }, { id: 's3', token: C, name: 'Cy', color: 'orange', bot: false }] } };
   })();
-  fs.writeFileSync(path.join(DIR, 'save.json'), JSON.stringify({ v: 2, rooms: [live.room, liveBot.room, botsOnly.room, trio.room, botsNow.room] }));
+  // And another table of three, where Ann and Ben each have a hut on the same tile: they are neighbours, and it is Ann's turn to build.
+  const feud = (() => {
+    const game = E.createGame([{ id: 's1', name: 'Ann', color: 'red', hero: 'barbarian' }, { id: 's2', name: 'Ben', color: 'blue', hero: 'ranger' }, { id: 's3', name: 'Cy', color: 'orange', hero: 'druid' }], { raids: 'live' });
+    const [ann, ben, cy] = ['s1', 's2', 's3'].map((id) => game.players.findIndex((p) => p.id === id));
+    const tile = game.board.hexes.find((h) => h.id !== game.fog);
+    game.phase = 'play';
+    game.turn = { player: ann, number: 2, step: 'main', dice: [3, 4], lorePlayed: false, free: 0, discards: {}, raidTargets: [], resume: 'main', attacked: false };
+    game.buildings[tile.verts[0]] = { owner: ann, kind: 'hut' };
+    game.buildings[tile.verts[3]] = { owner: ben, kind: 'hut' };
+    game.players[ann].pieces.hut--;
+    game.players[ben].pieces.hut--;
+    for (const p of game.players) for (const r of Object.keys(p.hand)) p.hand[r] = 2;
+    return { code: 'LVEFFF', ann, ben, cy, room: { code: 'LVEFFF', options: game.options, game, seq: 3, rev: 1,
+      seats: [{ id: 's1', token: A, name: 'Ann', color: 'red', bot: false }, { id: 's2', token: B, name: 'Ben', color: 'blue', bot: false }, { id: 's3', token: C, name: 'Cy', color: 'orange', bot: false }] } };
+  })();
+  fs.writeFileSync(path.join(DIR, 'save.json'), JSON.stringify({ v: 2, rooms: [live.room, liveBot.room, botsOnly.room, trio.room, botsNow.room, feud.room] }));
   await start(fighting(TIME));
   const frames = (s) => s.events.filter((e) => e.name === 'arena').map((e) => e.data);
   const newest = (s) => frames(s).pop();
@@ -653,7 +668,32 @@ async function main() {
   await ta.wait((x) => newest(x).ph === 1 && Math.hypot(newest(x).f[trio.cy][0] - landed.f[trio.cy][0], newest(x).f[trio.cy][1] - landed.f[trio.cy][1]) > 0.5, 'which the others see', READY + 2000);
   for (const s of [ta, tb, tc]) await s.wait((x) => !skOf(x) && lastSk(x), 'the raid of three is settled when time is up', READY + TIME + 3000);
   ok(lastSk(tc).role === 'raid' && lastSk(tc).taken === 0 && tc.state.game.turn.step === 'main' && tc.state.game.players[trio.ben].cards === 5, 'and the game goes on');
-  for (const s of [la, lb, lw, ta, tb, tc]) s.close();
+  // an attack on a neighbour: the two of them fight, and the third is in a boat with rocks to throw
+  const [fa, fb, fc] = await table(feud.code);
+  ok(fa.state.game.hints.attack.length === 1 && fa.state.game.hints.attack[0].pi === feud.ben && fa.state.game.hints.attack[0].marks === 1 && !fb.state.game.hints.attack.length, 'at a table of neighbours, Ann is told whom she can attack');
+  ok(!(await move(B, { type: 'attack', target: feud.ann, aim: 'plunder' }, feud.code)).ok && !(await move(A, { type: 'attack', target: feud.cy, aim: 'plunder' }, feud.code)).ok, 'nobody attacks out of turn, or somebody who is no neighbour');
+  ok((await move(A, { type: 'attack', target: feud.ben, aim: 'sabotage' }, feud.code)).ok, 'Ann attacks Ben, to break his hut');
+  for (const s of [fa, fb, fc]) await s.wait((x) => skOf(x) && frames(x).length > 0, 'and all three are sent the fight');
+  ok(skOf(fa).role === 'raid' && skOf(fb).role === 'guard' && skOf(fc).role === 'watch' && skOf(fc).you === -1 && skOf(fc).attack.aim === 'sabotage' && skOf(fc).attack.marks.length === 1 && skOf(fc).watch.join() === String(feud.cy),
+    'Ann attacks, Ben defends, and Cy looks on');
+  ok(fa.state.game.players[feud.ann].cards === 8 && fa.state.game.players[feud.ben].truce === true && fa.state.game.waiting.length === 3, 'the attack is paid for at once, Ben will be left in peace after it, and the game waits for all three');
+  const met = frames(fc)[0];
+  ok(met.atk === 2 && met.mk.length === 1 && met.mk[0] === 0 && met.f.length === 2 && met.b.length === 1 && met.b[0][0] === feud.cy && met.b[0][3] === 2 && met.r.length === 0 && met.n === TIME,
+    'the picture of it has the two of them, the hut at stake, and Cy\'s boat with two rocks');
+  ok(met.f[0][10] === arena.HEARTS + arena.DUEL.both && met.f[1][10] === arena.HEARTS + arena.DUEL.both + arena.DUEL.home, 'both have more hearts than in a raid, and Ben one more');
+  const sea = arena.planOf(met);
+  ok(await steer(fc, '&n=1' + to({ x: sea.c.x, y: sea.c.y - sea.R - 1 })) === 204, 'Cy steers his boat');
+  await fc.wait((x) => newest(x).ph === 1, 'the fight begins', READY + 2000);
+  ok(await steer(fc, '&rt=1') === 204, 'and throws a rock at Ben');
+  await fa.wait((x) => newest(x).b[0][3] === 1 && Math.hypot(newest(x).b[0][1] - met.b[0][1], newest(x).b[0][2] - met.b[0][2]) > 0.3, 'which everybody sees: the boat has moved and has one rock left', 2000);
+  ok(frames(fa).some((f) => f.r && f.r.length === 1), 'and the rock was seen in the air');
+  ok(await steer(fc, '&rt=7') === 204 && await steer(fa, '&rt=1') === 204, 'a rock at nobody, or from somebody who has none, is not an error');
+  for (const s of [fa, fb, fc]) await s.wait((x) => !skOf(x) && lastSk(x), 'the attack is settled when time is up', READY + TIME + 3000);
+  ok(lastSk(fc).role === 'watch' && lastSk(fc).attack.aim === 'sabotage' && Array.isArray(lastSk(fc).attack.hurt) && lastSk(fc).attack.hurt.length === 0 && fc.state.game.turn.step === 'main' && fc.state.game.turn.player === feud.ann,
+    'nobody went near the hut, so nothing is broken, and Ann\'s turn goes on');
+  ok(newest(fa).b[0][3] === 1, 'the rock thrown at nobody was never thrown');
+  ok(!(await move(A, { type: 'attack', target: feud.ben, aim: 'plunder' }, feud.code)).ok && fa.state.game.players[feud.ben].truce === true && !fa.state.game.hints.attack.length, 'and she cannot attack a second time in her turn');
+  for (const s of [la, lb, lw, ta, tb, tc, fa, fb, fc]) s.close();
   await stop();
 
   // a raid that is won: Ann fetches a card and carries it home, while at another table she leaves her figure to the game
@@ -737,7 +777,7 @@ async function main() {
 }
 
 main().then(() => {
-  console.log('Server: ' + checks + ' checks passed (table codes, rejoining, repeated requests, lost-table recovery, limits, characters, the raid clock, live raids).');
+  console.log('Server: ' + checks + ' checks passed (table codes, rejoining, repeated requests, lost-table recovery, limits, characters, the raid clock, live raids, an attack on a neighbour).');
 }, (err) => {
   console.error(err.message || err);
   process.exitCode = 1;

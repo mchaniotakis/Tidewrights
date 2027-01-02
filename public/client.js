@@ -22,7 +22,9 @@ const LORE = {
 // The cards a game has: Training only where raids are fought live.
 const loreTypes = (live) => Object.keys(LORE).filter((t) => t !== 'training' || live);
 const BUILD = ['walkway', 'hut', 'keep', 'lore'];
+const ATTACK_LOOT = { hut: 2, keep: 3 }; // how many cards an attack on a neighbour can take (see "attacks" in game/engine.js)
 // How many seconds a live raid is fought for at this table. (A game from before that could be chosen has half a minute.)
+const raidSecsOf = (secs) => (S.skirmishTime > 0 ? Math.round(S.skirmishTime / 1000) : secs); // (an attack on a neighbour has a length of its own)
 const raidSecs = () => (S.skirmishTime > 0 ? Math.round(S.skirmishTime / 1000) : S.game ? S.game.options.raidTime || 30 : S.options.raidTime || 60);
 // How a raid is settled: the host chooses in the lobby.
 const RAID_HINTS = {
@@ -619,7 +621,7 @@ function noticeChanges(prev, g) {
     tone([523, 784]);
     if (navigator.vibrate) { try { navigator.vibrate(120); } catch (e) { /* ignore */ } }
   }
-  document.title = waitingNow ? '\u25B6 ' + (g.duel || g.skirmish ? 'Raid!' : 'Your turn') + ' \u00B7 Tidewrights' : 'Tidewrights';
+  document.title = waitingNow ? '\u25B6 ' + (g.skirmish && g.skirmish.attack ? 'Attack!' : g.duel || g.skirmish ? 'Raid!' : 'Your turn') + ' \u00B7 Tidewrights' : 'Tidewrights';
 
   // How long the table has been quiet (drives the Nudge button).
   const quietKey = g.id + '|' + topN + '|' + g.waiting.join(',') + '|' + (g.trade ? g.trade.id + JSON.stringify(g.trade.responses) : '');
@@ -912,6 +914,7 @@ function infoContent(g, inf) {
   const market = b.vertices[inf.id].market;
   return [head(bd.kind, (bd.owner === g.you ? 'Your ' : owner.name + "'s ") + rules.terms[bd.kind], colorOf(owner)), h('div', { class: 'info-lines' },
     allyOf(g, bd.owner) && h('div', { text: owner.name + ` is your teammate: this ${rules.terms[bd.kind]} does not block your ${rules.terms.walkways}.` }),
+    bd.hurt > 0 && h('div', { text: 'Broken in an attack: it gathers nothing for the next ' + bd.hurt + (bd.hurt === 1 ? ' roll.' : ' rolls.') }),
     h('div', { text: bd.kind === 'keep' ? 'Worth 2 renown. Gathers 2 from each tile around it and stores 1 extra card through the fog.' : 'Worth 1 renown. Gathers 1 from each tile around it.' }),
     market && h('div', { text: 'Sits on a market corner: ' + (market === 'any' ? '3 of a kind for 1.' : '2 ' + market + ' for 1.') }))];
 }
@@ -1637,6 +1640,12 @@ function renderPieces() {
     const bd = g.buildings[v];
     const node = buildingShape(b.vertices[v], bd.kind, colorOf(g.players[bd.owner]), ui.fresh.has(bd.kind[0] + v) ? 'pop' : null);
     node.addEventListener('click', (ev) => { ev.stopPropagation(); tapInfo('building', Number(v)); });
+    if (bd.hurt > 0) { // broken in an attack: it is grey, and says for how many rolls it still gathers nothing
+      node.classList.add('hurt');
+      const n = sv('text', { class: 'hurt-n', x: 13, y: -9, 'text-anchor': 'middle' });
+      n.textContent = String(bd.hurt);
+      node.append(sv('circle', { class: 'hurt-dot', cx: 13, cy: -13, r: 8.5 }), n);
+    }
     layers.build.append(node);
   }
   layers.fog.append(fogShadow(b.hexes[g.fog]));
@@ -1985,7 +1994,7 @@ function renderTop() {
   if (g.phase === 'over') {
     el = h('div', { class: 'pill' }, ic('star'), h('span', { text: winText(g) }));
   } else if (g.you >= 0 && g.waiting.includes(g.you)) {
-    el = h('div', { class: 'pill me' }, h('span', { text: g.phase === 'setup' ? 'Your move' : (g.turn.step === 'discard' ? 'Discard cards' : g.turn.step === 'duel' || g.turn.step === 'skirmish' ? 'Raid!' : 'Your turn') }));
+    el = h('div', { class: 'pill me' }, h('span', { text: g.phase === 'setup' ? 'Your move' : (g.turn.step === 'discard' ? 'Discard cards' : g.turn.step === 'skirmish' && g.skirmish && g.skirmish.attack ? 'Attack!' : g.turn.step === 'duel' || g.turn.step === 'skirmish' ? 'Raid!' : 'Your turn') }));
   } else {
     const p = g.players[g.current];
     el = h('div', { class: 'pill' }, h('span', { class: 'dot', style: 'background:' + colorOf(p) }),
@@ -2018,12 +2027,13 @@ function renderPlayers() {
     }
     if (wayfinder) titles.push(h('span', { class: 'tag gold', text: 'Wayfinder +2' }));
     if (fogwarden) titles.push(h('span', { class: 'tag gold', text: 'Fogwarden +2' }));
+    if (p.truce) titles.push(h('span', { class: 'tag', title: 'Was attacked not long ago: nobody can attack them again until after their next turn', text: 'In peace' }));
     box.append(h('div', {
       class: 'pcard' + (g.current === i && g.phase !== 'over' ? ' turn' : '') + (offline ? ' off' : '') + (i === g.you ? ' me' : '') + (allyOf(g, i) ? ' ally' : ''),
       onclick: () => openModal({ type: 'player', i }),
     },
       (discarding || dueling || raiding || offline) && h('span', { class: 'wait', text: discarding ? 'Discarding' : dueling ? (g.duel.strike.who.includes(i) ? 'Striking' : 'Guarding')
-        : raiding ? (g.skirmish.hosts.some((o) => g.skirmish.sides[o.side].includes(i)) ? 'Defending' : 'Raiding') : 'Offline' }),
+        : raiding ? ((g.skirmish.watch || []).includes(i) ? 'In a boat' : g.skirmish.hosts.some((o) => g.skirmish.sides[o.side].includes(i)) ? 'Defending' : g.skirmish.attack ? 'Attacking' : 'Raiding') : 'Offline' }),
       h('div', { class: 'head' },
         h('span', { class: 'dot', style: 'background:' + colorOf(p) }),
         h('span', { class: 'pname' }, p.name, i === g.you && h('small', { text: ' (you)' }), allyOf(g, i) && h('small', { text: ' (ally)' }), p.bot && h('small', { text: ' \u00B7 bot' })),
@@ -2034,7 +2044,9 @@ function renderPlayers() {
         h('span', { title: 'Resource cards in hand' }, ic('cards'), p.cards),
         h('span', { title: `${capitalize(rules.terms.lore)} cards` }, ic('lore'), p.loreCount),
         h('span', { class: 'x' + (fogwarden ? ' held' : ''), title: 'Scouts sent' + (fogwarden ? ' \u00B7 Fogwarden +2' : '') }, ic('scout'), p.scouts),
-        h('span', { class: 'x' + (wayfinder ? ' held' : ''), title: `Longest ${rules.terms.walkway} chain` + (wayfinder ? ' \u00B7 Wayfinder +2' : '') }, ic('chain'), p.chain)),
+        h('span', { class: 'x' + (wayfinder ? ' held' : ''), title: `Longest ${rules.terms.walkway} chain` + (wayfinder ? ' \u00B7 Wayfinder +2' : '') }, ic('chain'), p.chain),
+        // (attacked not long ago: a white flag, on every size of card)
+        p.truce && h('span', { class: 'peace', title: 'Was attacked not long ago: nobody can attack them again until after their next turn', text: '\u2691' })),
       h('div', { class: 'titles' }, titles)));
   });
   if (g.current !== null && g.current !== undefined) {
@@ -2159,6 +2171,10 @@ function statusOf(g) {
     if (d.side && g.waiting.includes(me)) return { text: d.side === 'strike' ? 'Raid! Pick a store to strike.' : 'Raid! Pick a store to guard.' };
     return { text: (d.leader === me ? 'You raid ' : name(d.leader) + ' raids ') + (d.victim === me ? 'you' : name(d.victim)), wait: true };
   }
+  if (t.step === 'skirmish' && g.skirmish && g.skirmish.attack) {
+    const k = g.skirmish, d = k.hosts[0].pi;
+    return { text: (k.leader === me ? 'You attack ' : name(k.leader) + ' attacks ') + (d === me ? 'you' : name(d)) + ': the fight is on', wait: !k.role };
+  }
   if (t.step === 'skirmish' && g.skirmish) {
     const k = g.skirmish;
     const prey = k.hosts.filter((o) => o.side !== k.lead).map((o) => (o.pi === me ? 'you' : name(o.pi)));
@@ -2205,6 +2221,15 @@ function buildBlock(g, kind) {
     if (!g.deckCount) return `The ${rules.terms.lore} deck is empty.`;
   }
   return missingText(p.hand, cost);
+}
+// Why I cannot attack a neighbour right now (null when I can).
+function attackBlock(g) {
+  if (g.turn.attacked) return 'You can attack only once in a turn.';
+  const list = g.hints.attack || [];
+  if (!list.length) return 'You have no neighbour to attack: nobody ' + (g.teams ? 'of the other side ' : 'else ') + 'has a building on a tile where you have one.';
+  if (list.every((o) => o.truce)) return (list.length > 1 ? 'Your neighbours were' : g.players[list[0].pi].name + ' was') + ' attacked not long ago, and ' + (list.length > 1 ? 'are' : 'is') + ' left in peace until after their next turn.';
+  if (!list.some((o) => !o.truce && (o.loot > 0 || o.marks > 0))) return 'There is nothing to take and nothing left to break.';
+  return missingText(g.players[g.you].hand, g.costs.attack);
 }
 function loreBlock(g, card) {
   const me = g.you;
@@ -2304,7 +2329,19 @@ function renderPanel() {
         h('span', { class: 't', text: kind === 'lore' ? rules.terms.cardLabel : buildName(kind) }),
         h('span', { class: 'cost' }, free ? h('span', { class: 'free', text: 'FREE' }) : rules.resources.flatMap((r) => Array.from({ length: cost[r] || 0 }, (_, n) => h('span', { class: n < hand[r] ? null : 'need' }, ic(r))))),
         h('span', { class: 'left' }, String(left), h('small', { text: ' left' })));
-    })));
+    }), g.options.raids === 'live' && g.costs.attack && (() => {
+      // an attack on a neighbour: once in a turn, where raids are fought live
+      const block = myMain ? attackBlock(g) : null, cost = g.costs.attack;
+      const label = 'Attack a neighbour \u00B7 ' + costText(cost);
+      return h('button', {
+        title: label, 'aria-label': label, disabled: !myMain, class: 'bbtn attack' + (block ? ' off' : ''),
+        onclick: () => (block ? toast(block, 'err') : openModal({ type: 'attack' })),
+      },
+        ic('strike', 'piece'),
+        h('span', { class: 't', text: 'Attack' }),
+        h('span', { class: 'cost' }, rules.resources.flatMap((r) => Array.from({ length: cost[r] || 0 }, (_, n) => h('span', { class: n < hand[r] ? null : 'need' }, ic(r))))),
+        h('span', { class: 'left' }, myMain && g.turn.attacked ? '0' : '1', h('small', { text: ' a turn' })));
+    })()));
   }
 
   const cards = h('div', { class: 'hand' }, rules.resources.map((r) => {
@@ -2423,6 +2460,30 @@ function modalDiscard(g) {
     h('button', { class: 'btn primary big', text: total === need ? 'Discard ' + need + ' cards' : 'Pick ' + (need - total) + ' more', disabled: total !== need,
       onclick: async () => { if (await act({ type: 'discard', cards: d })) S.ui.discard = {}; } }),
   ], { forced: true });
+}
+
+// Whom to attack, and what for.
+function modalAttack(g) {
+  const list = g.hints.attack || [];
+  const block = attackBlock(g);
+  const go = async (target, aim) => { if (await act({ type: 'attack', target, aim })) closeModal(); };
+  const n = g.players.length;
+  return sheet('Attack a neighbour', 'strike', [
+    h('p', { text: 'A fight of ' + raidSecsOf(A.DUEL.time) + ' seconds between the two of you' + (n > 2 ? ', while everybody else looks on from a boat with rocks to throw' : '') + '. It costs ' + costText(g.costs.attack) + ', whatever comes of it, and if you lose every heart it is over.' }),
+    block && h('p', { class: 'note', text: block }),
+    h('div', { class: 'choice foes' }, list.map((o) => {
+      const p = g.players[o.pi], off = !!block || o.truce;
+      return h('div', { class: 'foe' + (o.truce ? ' peace' : '') },
+        h('div', { class: 'foe-name' }, h('span', { class: 'dot', style: 'background:' + colorOf(p) }), h('b', { text: p.name }),
+          h('span', { class: 'muted', text: o.truce ? 'left in peace until after their next turn' : p.cards + (p.cards === 1 ? ' card' : ' cards') })),
+        h('div', { class: 'act-row' },
+          h('button', { class: 'btn', disabled: off || !o.loot, onclick: () => go(o.pi, 'plunder') }, ic('cards'),
+            h('span', null, 'Plunder', h('small', { text: o.loot ? 'up to ' + o.loot + (o.loot === 1 ? ' card' : ' cards') : 'nothing to take' }))),
+          h('button', { class: 'btn', disabled: off || !o.marks, onclick: () => go(o.pi, 'sabotage') }, ic('hut'),
+            h('span', null, 'Break', h('small', { text: o.marks ? 'up to ' + o.marks + (o.marks === 1 ? ' building' : ' buildings') : 'nothing to break' })))));
+    })),
+    h('p', { class: 'hint', text: 'A broken building still stands and keeps its renown, but gathers nothing for the next ' + n + ' rolls.' }),
+  ]);
 }
 
 function modalRaid(g) {
@@ -2640,7 +2701,7 @@ function onArena(f, at) {
     if (!g || $('#screen-game').hidden || f.who.some((x) => !g.players[x[0]])) return;
     openArena(g, f);
   }
-  if (!ar.over && ar.me >= 0 && streamId && ar.link?.cid !== streamId) {
+  if (!ar.over && (ar.me >= 0 || ar.boat >= 0) && streamId && ar.link?.cid !== streamId) {
     const mine = ar;
     mine.link?.close();
     const resend = () => {
@@ -2711,6 +2772,9 @@ function openArena(g, f) {
   const w = A.planOf(f);
   const me = g.you >= 0 ? f.who.findIndex((x) => x[0] === g.you) : -1;
   const side = me < 0 ? -1 : f.who[me][1];
+  // An attack on a neighbour (1: on their stores, 2: on their buildings): whoever is not in it looks on from a boat.
+  const atk = f.atk || 0;
+  const boat = g.you >= 0 && me < 0 && Array.isArray(f.b) ? f.b.findIndex((b) => b[0] === g.you) : -1;
   const first = (s) => (f.who.find((x) => x[1] === s) || f.who[0])[0];
   // The villages on the island: whose each is, and on which side. Whoever lives in one carries what they take to the middle of it.
   const vil = Array.isArray(f.vil) && f.vil.length ? f.vil : [[first(f.guard), f.guard, f.cap, f.got]];
@@ -2728,9 +2792,11 @@ function openArena(g, f) {
   const prey = vil.filter((v) => v[1] !== f.lead).map((v) => g.players[v[0]]);
   const preyNames = listOf(prey.map((p) => (p === you ? 'you' : p.name))), onMe = prey.includes(you);
   const drill = g.practice || null; // a practice raid, run on this page (see startPractice)
-  const title = drill ? (many ? 'Practice: two villages' : leader === you ? 'Practice raid on ' + victim.name : 'Practice: ' + leader.name + ' raids you!')
+  const title = atk ? (drill ? (boat >= 0 ? 'Practice: rocks from a boat' : 'Practice attack on ' + victim.name) : leader === you ? 'Your attack on ' + victim.name : victim === you ? leader.name + ' attacks you!' : leader.name + ' attacks ' + victim.name)
+    : drill ? (many ? 'Practice: two villages' : leader === you ? 'Practice raid on ' + victim.name : 'Practice: ' + leader.name + ' raids you!')
     : leader === you ? 'Your raid on ' + preyNames : leader.name + ' raids ' + preyNames + (onMe ? '!' : '');
-  const short = drill ? 'Practice' : leader === you ? 'Your raid' : onMe ? 'Raid on you!' : prey.length === 1 ? 'Raid on ' + prey[0].name : 'Raid';
+  const short = drill ? 'Practice' : atk ? (leader === you ? 'Your attack' : victim === you ? 'Attack on you!' : 'Attack')
+    : leader === you ? 'Your raid' : onMe ? 'Raid on you!' : prey.length === 1 ? 'Raid on ' + prey[0].name : 'Raid';
   const nameOf = (x) => (x[0] === g.you ? 'You' : g.players[x[0]].name);
   const touch = !(window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches); // thumbs, not keys
 
@@ -2738,9 +2804,11 @@ function openArena(g, f) {
   // on the left, the strike and the two abilities on the right.
   const view = h('canvas', { class: 'ar-view' });
   const button = (cls, label) => h('button', { class: 'ar-btn ' + cls, 'aria-label': label }, h('canvas'));
-  const btn = me < 0 ? null : { small: button('small', kit.small[0]), big: button('big', kit.big[0]), strike: button('strike', 'Strike') };
-  const stick = me < 0 ? null : h('div', { class: 'ar-stick' }, h('i'));
-  const pad = me < 0 ? null : h('div', { class: 'ar-pad' }, btn.small, btn.big, btn.strike);
+  // (From a boat: the stick steers it, and there is a button for each of the two to throw a rock at.)
+  const btn = me >= 0 ? { small: button('small', kit.small[0]), big: button('big', kit.big[0]), strike: button('strike', 'Strike') }
+    : boat >= 0 ? { rock0: button('rock0', 'Throw a rock at ' + nameOf(f.who[0])), rock1: button('rock1', 'Throw a rock at ' + nameOf(f.who[1])) } : null;
+  const stick = btn ? h('div', { class: 'ar-stick' }, h('i')) : null;
+  const pad = btn ? h('div', { class: 'ar-pad' }, Object.values(btn)) : null;
   const probe = h('i', { class: 'ar-probe' });
   if (stick) {
     stickPics = stickPics || TideRaidView.stickArt();
@@ -2748,7 +2816,7 @@ function openArena(g, f) {
     stick.firstChild.style.backgroundImage = 'url(' + stickPics.knob + ')';
   }
   box.textContent = '';
-  box.className = me < 0 ? 'watching' : guard ? 'guarding' : 'raiding';
+  box.className = me < 0 ? (boat >= 0 ? 'watching afloat' : 'watching') : guard ? 'guarding' : 'raiding';
   append(box, [view, probe, stick, pad,
     (me < 0 || drill) && h('button', { class: 'x-btn ar-close', 'aria-label': drill ? 'End the practice' : 'Back to the map', text: '\u00D7', onclick: closeArena })]);
   box.hidden = false;
@@ -2762,28 +2830,32 @@ function openArena(g, f) {
     figs: f.who.map((x, i) => {
       const p = g.players[x[0]];
       const up = A.trainOf(x[3] || 0); // what this figure has learned: a heart more, and a star for each
-      return { hero: heroOf(i), color: colorOf(p), ink: inkOn(p), name: p.name, side: x[1], home: homeOf(x), ally: side >= 0 && x[1] === side && i !== me, maxHearts: A.HEARTS + (up.includes('heart') ? 1 : 0), stars: up.length };
+      const more = atk ? A.DUEL.both + (homeOf(x) >= 0 ? A.DUEL.home : 0) : 0; // (in an attack both take more hits, and whoever is at home more still)
+      return { hero: heroOf(i), color: colorOf(p), ink: inkOn(p), name: p.name, side: x[1], home: homeOf(x), ally: side >= 0 && x[1] === side && i !== me, maxHearts: A.HEARTS + (up.includes('heart') ? 1 : 0) + more, stars: up.length };
     }),
+    attack: atk, marks: (f.mk || []).length, lead: f.lead,
+    boats: (f.b || []).map((b, i) => { const p = g.players[b[0]] || {}; return { color: colorOf(p), ink: inkOn(p), name: p.name || '', mine: i === boat }; }),
     resources: rules.resources, storeColors: rules.resources.map((r) => rules.terrain[rules.terrainByResource[r]].a),
     title, short, hero: hero && { id: hero, name: kit.name, passive: kit.passive[0], text: A.trainOf((f.who[me] || [])[3] || 0).includes('trait') ? kit.master : kit.passive[1] },
   });
-  const mine = me < 0 ? null : f.f[me] || [w.c.x, w.c.y];
+  const mine = me >= 0 ? f.f[me] || [w.c.x, w.c.y] : boat >= 0 ? [f.b[boat][1], f.b[boat][2]] : null;
   ar = {
+    atk, boat, rock: { at: -1, since: 0 }, heroes: f.who.map((x, i) => heroOf(i)), // (an attack: my boat if I look on, and whom I hold a rock back for)
     id: f.id, box, view, probe, pix, w, me, side, guard, home, many, hero, kit, who: f.who, first, players: g.players, names: f.who.map(nameOf), touch, btn, px: 3,
     practice: drill, run: f.run, link: null, delay: A.TICK_MS + 10, shown: f.t,
     stick: { el: stick, id: null, ox: 0, oy: 0, dx: 0, dy: 0, rest: null }, // the thumb stick: which finger holds it, where it was put down, which way it leans
     vw: 0, vh: 0, left: 0, top: 0, cam: { x: w.c.x, y: w.c.y }, zoomed: true, frames: [], lags: [],
-    fig: me < 0 ? null : { i: me, x: mine[0], y: mine[1], tx: mine[0], ty: mine[1], dx: 0, dy: 1, carry: null, side, home, hero, w, haste: 0, slow: 0, root: 0,
-      up: Object.fromEntries(A.trainOf(f.who[me][3] || 0).map((k) => [k, true])) }, // (what I have learned: it changes how far I reach and how fast I am)
+    fig: me >= 0 ? { i: me, x: mine[0], y: mine[1], tx: mine[0], ty: mine[1], dx: 0, dy: 1, carry: null, side, home, hero, w, haste: 0, slow: 0, root: 0,
+      up: Object.fromEntries(A.trainOf(f.who[me][3] || 0).map((k) => [k, true])) } // (what I have learned: it changes how far I reach and how fast I am)
+      : boat >= 0 ? { boat: true, i: -1, side: -1, x: mine[0], y: mine[1], tx: mine[0], ty: mine[1], dx: 0, dy: 1, w, hold: -1 } : null, // (my boat is steered like a figure)
     mine: false,    // I have steered my figure (until then, and when I am away, the server's word is shown as it is)
     inputs: [], corrected: null, queued: [0, 0, 0], // strike, small, big
     charge: null, casts: [null, null], stunEnds: 0,
     keys: new Set(), ptr: null, ptrAt: null, ptrSince: 0, dirty: false, sentAt: 0, timer: null, lastInput: 0,
     cdEnds: 0, struckAt: 0, wait: [0, 0], over: null, result: null, closeTimer: null, raf: 0, last: performance.now(),
   };
-  if (me >= 0) {
-    ar.cam.x = mine[0];
-    ar.cam.y = mine[1];
+  if (me >= 0 || boat >= 0) {
+    if (me >= 0) { ar.cam.x = mine[0]; ar.cam.y = mine[1]; }
     const to = (e) => { ar.ptrAt = { x: e.clientX, y: e.clientY }; };
     view.addEventListener('pointerdown', (e) => {
       if (!ar || ar.over || e.button > 0) return;
@@ -2813,9 +2885,15 @@ function openArena(g, f) {
     };
     view.addEventListener('pointerup', up);
     view.addEventListener('pointercancel', up);
-    btn.strike.addEventListener('pointerdown', (e) => { e.preventDefault(); arenaStrike(); });
-    btn.small.addEventListener('pointerdown', (e) => { e.preventDefault(); arenaCast(0); });
-    btn.big.addEventListener('pointerdown', (e) => { e.preventDefault(); arenaCast(1); });
+    if (me >= 0) {
+      btn.strike.addEventListener('pointerdown', (e) => { e.preventDefault(); arenaStrike(); });
+      btn.small.addEventListener('pointerdown', (e) => { e.preventDefault(); arenaCast(0); });
+      btn.big.addEventListener('pointerdown', (e) => { e.preventDefault(); arenaCast(1); });
+    } else [btn.rock0, btn.rock1].forEach((el, k) => {
+      // held down, the aim steadies; let go, the rock flies
+      el.addEventListener('pointerdown', (e) => { e.preventDefault(); try { el.setPointerCapture(e.pointerId); } catch (err) { /* not every browser can */ } rockDown(k); });
+      for (const type of ['pointerup', 'pointercancel']) el.addEventListener(type, () => rockUp(k));
+    });
     pix.ready.then(() => { if (ar && ar.pix === pix) arenaRepaint(); }); // the weapon on the strike button comes with the pictures
   }
   arenaFit();
@@ -2855,7 +2933,7 @@ function closeArena() {
 
 // ---- steering
 
-const arenaLive = () => ar && ar.me >= 0 && !ar.over && ar.frames.length > 0;
+const arenaLive = () => ar && (ar.me >= 0 || ar.boat >= 0) && !ar.over && ar.frames.length > 0;
 
 // "Go there": my figure turns at once, and the server is told.
 function arenaAim(x, y, exact = true) {
@@ -3097,13 +3175,43 @@ function arenaCast(slot) {
   void el.offsetWidth;
   el.classList.add('hit');
 }
+// A rock, for whoever looks on from a boat. The button (or the key) is held down to steady the aim, and the
+// rock flies when it is let go. `k` is which of the two it is for.
+// (A rock flies only so far: whoever is farther off than that cannot be thrown at.)
+const rockFar = (f, k) => !f.f[k] || Math.hypot(f.f[k][0] - ar.fig.x, f.f[k][1] - ar.fig.y) > A.ROCK.range;
+function rockDown(k) {
+  if (!arenaLive() || ar.boat < 0 || ar.rock.at >= 0) return;
+  const f = ar.frames[ar.frames.length - 1].f, b = f.b && f.b[ar.boat];
+  if (!b || f.ph !== 1 || b[3] <= 0 || rockFar(f, k)) return arenaNo(ar.btn['rock' + k]);
+  const now = performance.now();
+  if (!ar.mine) { ar.mine = true; ar.fig.tx = ar.fig.x; ar.fig.ty = ar.fig.y; }
+  if (!arenaSend('&ra=' + k)) return arenaNo(ar.btn['rock' + k]);
+  ar.rock = { at: k, since: now };
+  ar.fig.hold = 0; // (the boat is slow from now on)
+  ar.lastInput = now;
+  tone([392], 0.04, 0.05);
+}
+function rockUp(k) {
+  if (!ar || ar.boat < 0 || ar.rock.at !== k) return;
+  ar.rock = { at: -1, since: 0 };
+  ar.fig.hold = -1;
+  if (!arenaLive()) return;
+  ar.lastInput = performance.now();
+  arenaSend('&rt=' + k);
+}
 // Keys, for a computer: arrows or WASD to walk, space to strike, Q and E (or 1 and 2) for the abilities.
+// (In a boat: the same keys steer it, and Q and E are held and let go to throw at the one or the other.)
 const AR_KEYS = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0] };
 function arenaKey(e, down) {
   if (!ar) return false;
   if (e.key === 'Escape') { if (down && (ar.me < 0 || ar.practice)) closeArena(); return true; }
-  if (ar.me < 0 || e.ctrlKey || e.metaKey || e.altKey) return false;
+  if ((ar.me < 0 && ar.boat < 0) || e.ctrlKey || e.metaKey || e.altKey) return false;
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (ar.boat >= 0) {
+    const k = key === 'q' || key === '1' ? 0 : key === 'e' || key === '2' ? 1 : -1;
+    if (k >= 0) { if (!down) rockUp(k); else if (!e.repeat) rockDown(k); return true; }
+    if (key === ' ' || key === 'Enter') return true;
+  }
   if (key === ' ' || key === 'Enter') { if (down && !e.repeat) arenaStrike(); return true; }
   if (key === 'q' || key === '1') { if (down && !e.repeat) arenaCast(0); return true; }
   if (key === 'e' || key === '2') { if (down && !e.repeat) arenaCast(1); return true; }
@@ -3124,7 +3232,11 @@ function arenaLead(changed) {
   let dx = ar.stick.dx, dy = ar.stick.dy;
   if (!dx && !dy) for (const k of ar.keys) { dx += AR_KEYS[k][0]; dy += AR_KEYS[k][1]; }
   const d = Math.hypot(dx, dy);
-  if (d > 0) arenaAim(me.x + (dx / d) * 3, me.y + (dy / d) * 3, changed);
+  if (me.boat && d > 0) {
+    // A boat is steered like a compass: it sails round to the side of the island that is pointed at.
+    const c = ar.w.c, r = ar.w.R + (A.BOAT.in + A.BOAT.out) / 2;
+    arenaAim(c.x + (dx / d) * r, c.y + (dy / d) * r, changed);
+  } else if (d > 0) arenaAim(me.x + (dx / d) * 3, me.y + (dy / d) * 3, changed);
   else if (changed) arenaAim(me.x, me.y);
 }
 
@@ -3189,10 +3301,79 @@ function arenaMine(now, dt, f) {
   me.y += (pos.y - me.y) * k;
 }
 
+// My own boat, one screen frame on: it sails the moment I say so, by the rule the server sails it by.
+function arenaShip(now, dt, f) {
+  const me = ar.fig, sb = f.b && f.b[ar.boat];
+  if (!sb) return;
+  arenaLead(false);
+  // (a rock that is held back for too long is thrown for me, and so is the last one)
+  if (ar.rock.at >= 0 && (now - ar.rock.since > (A.ROCK.aim + 2.5) * 1000 + 400 || sb[3] <= 0 || f.ph !== 1)) ar.rock = { at: -1, since: 0 };
+  me.hold = ar.rock.at >= 0 ? (now - ar.rock.since) / 1000 : -1;
+  if (sb[6] && now - ar.lastInput > 1000) ar.mine = false; // the game is steering it
+  if (!ar.mine || f.ph !== 1) {
+    const k = 1 - Math.exp(-dt * 12);
+    me.x += (sb[1] - me.x) * k;
+    me.y += (sb[2] - me.y) * k;
+    ar.corrected = f;
+    return;
+  }
+  for (let left = dt; left > 1e-4; left -= 0.05) A.move(me, Math.min(left, 0.05));
+  if (ar.corrected === f) return;
+  ar.corrected = f;
+  const pos = TideRaidNet.replay(me, [sb[1], sb[2]], f, ar.inputs, now);
+  if (!pos) return;
+  const off = Math.hypot(pos.x - me.x, pos.y - me.y);
+  if (off < 0.12) return;
+  const k = off > 2.2 ? 1 : 0.25;
+  me.x += (pos.x - me.x) * k;
+  me.y += (pos.y - me.y) * k;
+}
+
+// What whoever looks on from a boat should be doing.
+function boatGoal(f) {
+  const b = f.b && f.b[ar.boat];
+  if (!b) return '';
+  const rocks = b[3] + (b[3] === 1 ? ' rock' : ' rocks');
+  // (short, all of it: whatever is written up there is in the way of the sea that the boat is on)
+  if (f.ph === 0) return 'Get ready: ' + rocks + ' to throw from your boat.';
+  if (b[6] && !ar.mine) return 'The game is steering your boat. Steer to take over.';
+  if (!b[3]) return 'No rocks left. Watch how it ends.';
+  if (ar.rock.at >= 0) return 'Steady... let go to throw!';
+  if (rockFar(f, 0) && rockFar(f, 1)) return 'Too far for a rock: sail closer.';
+  return rocks + ': hold ' + (ar.touch ? 'a face' : 'Q or E') + ' to aim, let go to throw.';
+}
+// And the two who are in an attack on a neighbour.
+function attackGoal(f, sf) {
+  const F = A.FLAG, other = f.who.findIndex((x, i) => i !== ar.me), foe = ar.names[other], of = f.f[other];
+  const breaking = f.atk === 2;
+  if (f.ph === 0) {
+    if (ar.guard) return foe + (breaking ? ' has come to break your buildings. Get ready!' : ' has come for your stores. Get ready!');
+    return (breaking ? 'Get ready: stand at a ringed building until it breaks.' : 'Get ready: take a card, and carry it to your beach.') + ' Lose every heart and your attack is over.';
+  }
+  if ((sf[2] & F.auto) && !ar.mine) return 'The game is steering your figure. Walk to take over.';
+  if (sf[2] & F.away) return ar.guard ? 'No hearts left: you are back in your village for a moment.' : 'No hearts left: your attack is over.';
+  if (sf[2] & F.down) return 'Knocked down!';
+  if (sf[2] & F.root) return 'Held fast by roots!';
+  if (breaking) {
+    if (ar.guard) return of && of[4] >= A.MARK && of[5] > 0 ? foe + ' is breaking a building: hit them!' : 'Keep ' + foe + ' away from the ringed buildings: a hit stops the breaking.';
+    return sf[4] >= A.MARK && sf[5] > 0 ? 'Stay where you are: it is giving way!' : 'Stand at a ringed building until it breaks.';
+  }
+  if (ar.guard) {
+    if (f.c.length) return 'A card is on the ground: touch it to put it back.';
+    if (of && of[3]) return 'Stop ' + foe + ': a hit knocks the card out of their hands.';
+    return 'Defend your stores: strike ' + foe + ' when they come for a card.';
+  }
+  if (sf[3]) return 'You have a card: run to your beach!';
+  if (f.c.length) return 'A card is on the ground: grab it!';
+  return f.got < f.cap ? 'Stand at a chest to take a card.' : 'There is nothing more to take.';
+}
+
 // What I should be doing right now, in a line.
 function arenaGoal(f, sf) {
-  if (ar.me < 0) return 'You are watching this raid.';
+  if (ar.boat >= 0) return boatGoal(f);
+  if (ar.me < 0) return f.atk ? 'You are watching this attack.' : 'You are watching this raid.';
   if (!sf) return '';
+  if (f.atk) return attackGoal(f, sf);
   const F = A.FLAG;
   const name = (i) => ar.names[i];
   const many = ar.many, vil = f.vil || [];
@@ -3249,6 +3430,10 @@ function arenaTarget(f, sf) {
   if (ar.me < 0 || !sf || f.ph === 2) return null;
   const me = ar.fig;
   const near = (list) => list.reduce((best, o) => (!best || Math.hypot(o.x - me.x, o.y - me.y) < Math.hypot(best.x - me.x, best.y - me.y) ? o : best), null);
+  if (f.atk === 2) { // an attack on the buildings: to the nearest one that still stands
+    const open = ar.guard ? null : near(A.MARKS.slice(0, (f.mk || []).length).filter((hi, j) => !f.mk[j]).map((hi) => ({ x: ar.w.huts[hi].x, y: ar.w.huts[hi].y })));
+    return open ? { ...open, text: 'Break' } : null;
+  }
   if (sf[3]) { const v = ar.w.villages[ar.home]; return v ? { x: v.x, y: v.y, text: 'Your village' } : { ...A.homePoint(me), text: 'Your beach' }; }
   const loose = near(f.c.map((c) => ({ x: c[0], y: c[1] })));
   if (loose) return { ...loose, text: 'Card' };
@@ -3311,6 +3496,9 @@ function arenaDraw() {
     arenaMine(now, dt, f);
     arenaFlush(now, f);
     if (ar.ptr !== null && now - ar.ptrSince > 140) arenaPoint(false);
+  } else if (ar.boat >= 0 && !ar.over) {
+    arenaShip(now, dt, f);
+    if (ar.ptr !== null && now - ar.ptrSince > 140) arenaPoint(false);
   }
 
   // Where everybody is right now: my own figure where I steered it, the others between two pictures.
@@ -3324,6 +3512,17 @@ function arenaDraw() {
       x: own ? ar.fig.x : glide ? p[0] + (q[0] - p[0]) * k : cur[0],
       y: own ? ar.fig.y : glide ? p[1] + (q[1] - p[1]) * k : cur[1],
       flags: own ? arenaFlags(cur[2]) : cur[2], carry: cur[3], store: cur[4], grab: cur[5], hearts: cur[10], away: cur[12],
+    };
+  });
+
+  // The boats of whoever looks on at an attack, the same way. (For my own: whom I hold a rock back for, and how steady my aim is, as this page knows it.)
+  const boats = (f.b || []).map((x, i) => {
+    const p = a.b && a.b[i], q = b.b && b.b[i], own = i === ar.boat && !ar.over;
+    const cur = ar.over ? x : (k >= 0.5 ? q : p) || q || p || x;
+    const glide = p && q && !ar.over;
+    return {
+      x: own ? ar.fig.x : glide ? p[1] + (q[1] - p[1]) * k : cur[1], y: own ? ar.fig.y : glide ? p[2] + (q[2] - p[2]) * k : cur[2], rocks: x[3],
+      at: own ? ar.rock.at : cur[4], aim: own ? (ar.rock.at >= 0 ? clamp((now - ar.rock.since) / (A.ROCK.aim * 1000), 0, 1) * 100 : 0) : cur[5],
     };
   });
 
@@ -3342,8 +3541,11 @@ function arenaDraw() {
     const seen = figs.filter(Boolean);
     const mx = seen.length ? seen.reduce((s, o) => s + o.x, 0) / seen.length : cam.x, my = seen.length ? seen.reduce((s, o) => s + o.y, 0) / seen.length : cam.y;
     const kc = 1 - Math.exp(-dt * 2.5);
-    ar.cam.x += ((mx + cam.x) / 2 - ar.cam.x) * kc;
-    ar.cam.y += ((my + cam.y) / 2 - ar.cam.y) * kc;
+    // (from a boat: whoever the rock in hand is meant for, and the boat itself is kept on the screen where this is drawn)
+    const held = ar.boat >= 0 && ar.rock.at >= 0 ? figs[ar.rock.at] : null;
+    const fx = held ? held.x : mx, fy = held ? held.y : my, lean = ar.boat >= 0 ? 0.65 : 0.5;
+    ar.cam.x += (cam.x * (1 - lean) + fx * lean - ar.cam.x) * kc;
+    ar.cam.y += (cam.y * (1 - lean) + fy * lean - ar.cam.y) * kc;
     cam.x = ar.cam.x;
     cam.y = ar.cam.y;
   }
@@ -3357,20 +3559,38 @@ function arenaDraw() {
     got: f.got, cap: f.cap, left: clamp(f.n - Math.max(0, clock), 0, f.n), total: f.n, cam,
     // the stores are shut after so long, the fog comes after so long, and what the sea brings
     hearts: A.HEARTS, wrecks: f.x || [], hauled: f.hauled || 0,
+    boats, rocks: f.r || [], marks: f.mk || null, // an attack on a neighbour: who looks on, what is in the air, and which buildings are broken
     shutIn: Number.isFinite(f.shut) ? f.shut - Math.max(0, clock) : undefined, fogIn: Number.isFinite(f.fog) ? f.fog - clock : undefined,
     me: sf ? { reach: A.reach(ar.fig), ready: !held && now >= ar.cdEnds } : null,
     goal: ar.over ? '' : arenaGoal(f, sf),
     how: sf && !ar.over && !ar.mine && clock > -2200 && clock < 6000
-      ? (ar.touch ? 'Left thumb walks \u00B7 right thumb strikes' : 'Arrow keys or WASD walk \u00B7 Space strikes \u00B7 Q and E are your abilities') : '',
+      ? (ar.touch ? 'Left thumb walks \u00B7 right thumb strikes' : 'Arrow keys or WASD walk \u00B7 Space strikes \u00B7 Q and E are your abilities')
+      : ar.boat >= 0 && !ar.over && !ar.mine && clock > -2200 && clock < 8000
+        ? (ar.touch ? 'Left thumb sails round the island' : 'Arrow keys or WASD sail round the island') : '',
+    howWidth: ar.boat >= 0 || ar.touch ? 150 : 0, // (the words stay clear of the buttons)
+    keep: ar.boat >= 0 && !ar.over ? { x: ar.fig.x, y: ar.fig.y } : null, // (my own boat is never off the screen)
     count: ar.over ? '' : clock < 0 ? String(Math.ceil(-clock / 1000)) : clock < 700 ? 'GO!' : '',
     targets: ar.over || ar.zoomed || !sf ? [] : arenaTargets(f, sf),
     over: ar.result,
     leave: ar.leaving ? (now - ar.leaving) / 280 : undefined,
   });
+  const X = TidePixels;
+  if (ar.boat >= 0) {
+    // From a boat: a button for each of the two. While one is held down, its clock runs out as the aim steadies.
+    const sb = f.b[ar.boat], live = f.ph === 1 && sb && sb[3] > 0 && !ar.over;
+    [0, 1].forEach((j) => {
+      const aiming = ar.rock.at === j, far = !aiming && live && rockFar(f, j);
+      arenaPaint(ar.btn['rock' + j], {
+        tone: aiming ? 'strike' : 'small', size: 30, icon: { tile: X.TILES[ar.heroes[j]] }, key: ar.touch ? '' : j ? 'E' : 'Q', got: TideRaidView.loaded(),
+        label: far ? 'Too far' : String(ar.names[j]).slice(0, 9), state: live && !far && (aiming || ar.rock.at < 0) ? 'ready' : 'off',
+        p: aiming ? Math.ceil((1 - clamp((now - ar.rock.since) / (A.ROCK.aim * 1000), 0, 1)) * 16) / 16 : 0,
+      });
+    });
+    return;
+  }
   if (!sf) return;
 
   // The three buttons.
-  const X = TidePixels;
   const state = held || (now < ar.cdEnds ? 'cool' : 'ready');
   arenaPaint(ar.btn.strike, {
     tone: 'strike', size: 30, icon: { tile: X.TILES[X.GEAR[ar.hero].weapon] }, key: ar.touch ? '' : 'Space', got: TideRaidView.loaded(),
@@ -3404,6 +3624,8 @@ function arenaEvents(f, events) {
     if (e[0] === 'wreck') { tone([131, 196, 262], 0.12, 0.1); buzz(60); continue; } // a horn
     if (e[0] === 'shut') { tone([330, 247], 0.08, 0.09); continue; }
     if (e[0] === 'fog') { tone([110, 98], 0.24, 0.08); continue; }
+    if (e[0] === 'throw') { tone(ar.boat === e[3] ? [262, 196] : [196, 165], 0.05, 0.07); continue; } // a rock leaves a boat
+    if (e[0] === 'rock') { tone([98], 0.06, 0.08); continue; }                                       // and comes down
     if (!who) continue;
     switch (e[0]) {
       case 'hit':
@@ -3436,6 +3658,8 @@ function arenaEvents(f, events) {
       case 'bank': tone([156, 185], 0.1, 0.08); break;
       case 'snatch': if (e[2] === me) { tone([196, 147], 0.09, 0.13); buzz(120); } else tone([740, 988], 0.05, 0.09); break;
       case 'sand': tone([415, 311], 0.05, 0.08); break;
+      case 'stoned': if (e[1] === me) { tone([147, 110], 0.1, 0.14); buzz(140); } else tone([185, 139], 0.06, 0.08); break;
+      case 'break': tone([131, 98, 73], 0.12, 0.14); if (ar.guard) buzz(220); break;
       default:
     }
   }
@@ -3451,7 +3675,10 @@ function arenaOver(f) {
   stickUp();
   const mine = ar.me >= 0 && f.f[ar.me] ? f.f.reduce((n, x, i) => n + (x && f.who[i][1] === ar.side ? x[9] + (x[11] || 0) : 0), 0) : 0; // out of the stores, and out of the wrecks
   const lost = (f.vil || []).reduce((n, v) => n + (v[1] === ar.side ? v[3] : 0), 0); // out of my side's own stores
-  const won = ar.me < 0 ? null : ar.many && ar.guard ? (!lost || mine > lost ? true : mine < lost ? false : null) : ar.guard ? f.got === 0 : mine > 0;
+  const broke = (f.mk || []).filter(Boolean).length; // (an attack on the buildings)
+  ar.rock = { at: -1, since: 0 };
+  const won = ar.me < 0 ? null : f.atk === 2 ? (ar.guard ? !broke : broke > 0)
+    : ar.many && ar.guard ? (!lost || mine > lost ? true : mine < lost ? false : null) : ar.guard ? f.got === 0 : mine > 0;
   if (won === true) tone([523, 659, 784], 0.1);
   else if (won === false) { tone([392, 311], 0.16); if (ar.guard) buzz(200); }
   else tone([440, 523], 0.1, 0.06);
@@ -3485,7 +3712,18 @@ function arenaBanner() {
   const victim = g.players[f.vil && f.vil[0] ? f.vil[0][0] : ar.first(f.guard)];
   const lost = (f.vil || []).reduce((k, v) => k + (v[1] === ar.side ? v[3] : 0), 0); // out of my side's own stores
   let text, won = null;
-  if (ar.me < 0) text = ar.many ? (n ? cards(n) + ' carried off.' : 'Every village beats back the raid.') : n ? cards(n) + ' taken from ' + victim.name + '.' : victim.name + ' beats back the raid.';
+  const broke = (f.mk || []).filter(Boolean).length, buildings = (k) => k + (k === 1 ? ' building' : ' buildings');
+  if (f.atk) {
+    // An attack on a neighbour: what was broken, or what was taken.
+    const lead = name(ar.first(f.lead));
+    if (f.atk === 2) {
+      if (ar.me < 0) text = broke ? lead + ' breaks ' + buildings(broke) + ' of ' + victim.name + "'s." : victim.name + ' beats back the attack.';
+      else if (ar.guard) { won = !broke; text = broke ? (broke === 1 ? 'One of your buildings is broken.' : broke + ' of your buildings are broken.') : 'Attack beaten back!'; }
+      else { won = broke > 0; text = broke ? 'You break ' + buildings(broke) + '!' : 'Your attack is beaten back.'; }
+    } else if (ar.me < 0) text = n ? lead + ' takes ' + cards(n) + ' from ' + victim.name + '.' : victim.name + ' beats back the attack.';
+    else if (ar.guard) { won = n === 0; text = n ? 'They get away with ' + cards(n) + '.' : 'Attack beaten back!'; }
+    else { won = mine > 0; text = mine ? 'You get away with ' + cards(mine) + '!' : 'Your attack is beaten back.'; }
+  } else if (ar.me < 0) text = ar.many ? (n ? cards(n) + ' carried off.' : 'Every village beats back the raid.') : n ? cards(n) + ' taken from ' + victim.name + '.' : victim.name + ' beats back the raid.';
   else if (ar.many && ar.guard) {
     // With a village of my own among several: what I kept, and what I took.
     if (!lost) { won = true; text = mine ? 'Your stores are safe, and you take ' + cards(mine) + '!' : 'Your stores are safe!'; }
@@ -3513,8 +3751,9 @@ function arenaBanner() {
 
 const PRACTICE_NAMES = ['Pebble', 'Gull', 'Kelp']; // three, so that two are left whatever the player is called
 
-// `role`: 'raid' (take a card and carry it home), 'guard' (keep the others away from the stores) or
-// 'both' (two villages: guard your own, or raid the neighbour's).
+// `role`: 'raid' (take a card and carry it home), 'guard' (keep the others away from the stores),
+// 'both' (two villages: guard your own, or raid the neighbour's), 'attack' (an attack on a neighbour's
+// buildings, with a boat throwing rocks) or 'rocks' (two others fight: the player has the boat).
 function startPractice(role) {
   const seat = S.seats.find((s) => s.id === S.you);
   if (ar || S.game || !seat) return;
@@ -3530,7 +3769,8 @@ function startPractice(role) {
   };
   const drill = { g, sim, timer: null, last: performance.now(), casts: [0, 0] };
   g.practice = drill;
-  const picture = () => JSON.parse(JSON.stringify({ ...A.frame(sim, 0), control: A.controls(sim.figures[0], drill.casts) }));
+  const own = sim.figures.find((o) => o.pi === 0) || A.boatOf(sim, 0); // my figure, or my boat
+  const picture = () => JSON.parse(JSON.stringify({ ...A.frame(sim, own.boat ? -1 : own.side), control: A.controls(own, drill.casts) }));
   const first = picture();
   openArena(g, first);
   arenaFrame(first, drill.last);
@@ -3555,6 +3795,7 @@ function practiceSteer(drill, query) {
     x: go ? Number(q.get('x')) : NaN, y: go ? Number(q.get('y')) : NaN,
     strike: q.get('s') === '1', small: q.get('a') === '1', big: q.get('a') === '2',
     heading: q.has('h') ? Number(q.get('h')) : undefined,
+    aim: q.has('ra') ? Number(q.get('ra')) : undefined, hurl: q.has('rt') ? Number(q.get('rt')) : undefined, // (from a boat)
   });
 }
 function modalPractice() {
@@ -3567,7 +3808,9 @@ function modalPractice() {
     h('div', { class: 'train-list roles' },
       role('raid', heroIcon('chest', 2), 'Raid', 'Take a card from a chest and carry it to your beach.'),
       role('guard', pixIcon('lock', 3), 'Defend', 'Keep the raiders away from your stores.'),
-      role('both', pixIcon('hut', 1, colorOf(seat)), 'Two villages', 'You and a neighbour each have one: guard yours, or raid theirs.', true)),
+      role('both', pixIcon('hut', 1, colorOf(seat)), 'Two villages', 'You and a neighbour each have one: guard yours, or raid theirs.', true),
+      role('attack', pixIcon('house', 3), 'Attack', 'Break two buildings of a neighbour, while a boat throws rocks at you. ' + A.DUEL.time + ' seconds.'),
+      role('rocks', pixIcon('stone', 4), 'Rocks', 'Two others fight: you are in a boat with three rocks to throw. ' + A.DUEL.time + ' seconds.')),
   ]);
 }
 
@@ -3806,6 +4049,14 @@ function modalRules() {
         li('Then the sea brings more: twice a wreck comes ashore with a card from the bank in its chest, the first as the stores are shut. That card is for anybody, and it has a blue edge. It is carried home like any other card.'),
         li('Towards the end the fog rolls in. From then on you see only who and what is near you or your teammate.'),
         li('On a phone your left thumb walks with the stick, and the three buttons under your right thumb are your strike and your two abilities. On a computer the arrow keys or W, A, S and D walk (or click where to go), and the space bar, Q and E do the rest. The game steers for a bot, and for a player who is away.')),
+      h('h3', { text: 'Attacking a neighbour' }),
+      h('ul', null,
+        li('On your own turn you can attack a neighbour: somebody ' + (teams ? 'of the other side ' : '') + 'with a building on a tile where you have one too. It costs ' + costText((g ? g.costs : rules.costs).attack) + ', whatever comes of it, and you can do it once in a turn.'),
+        li('It is a fight of ' + raidSecsOf(A.DUEL.time) + ' seconds between the two of you alone, in their village on a small island. You say what you have come for: to plunder their stores (up to ' + ATTACK_LOOT.hut + ` cards, or ${ATTACK_LOOT.keep} from somebody with a ${rules.terms.keep} there), or to break up to 2 of their buildings on the tiles you share.`),
+        li('To break a building, stand at its wall until it gives way. A hit stops you, and you start again. A broken building still stands and keeps its renown, but it gathers nothing for as many rolls as there are players at the table.'),
+        li('Both of you have a heart more than in a raid, and whoever is attacked has another one on top. An attacker with no heart left is carried off, and the attack is over.'),
+        li('Everybody else looks on from a boat that sails round the island, with rocks to throw at either of them: 2 each at a table of up to four, 1 each at five or six. Point to the side of the island you want to be on, and sail close: a rock does not fly far. Hold the button of the one you mean to steady your aim, and let go to throw: the ring shows how far off the rock may land, and your boat is slow while you hold it. A rock knocks a figure down for a moment, and it can be dodged.'),
+        li('Whoever was attacked is left in peace until they have ended a turn of their own.')),
       h('h3', { text: 'Characters' }),
       h('p', { text: 'Everybody chooses a character before the game starts. Each has a trait that is always on, a small ability and a big one that takes longer to be ready again. While the table waits in the lobby, Practice raid lets you try yours against two bots, with nothing at stake.' }),
       A.HERO_IDS.map((id) => heroCard(id)),
@@ -3967,6 +4218,7 @@ function modalPlayer(g, i) {
       heir > 0 && row('Heirloom cards (secret)', heir, heir),
       h('tr', { class: 'win' }, h('td', { text: 'Total' }), h('td'), h('td', { text: team ? p.renown : p.renown + ' of ' + g.goal }))),
     !p.lore && h('p', { class: 'muted small-text', text: 'Secret heirloom cards could add more.' }),
+    p.truce && h('p', { class: 'note', text: (mine ? 'You were' : p.name + ' was') + ' attacked not long ago: nobody can attack ' + (mine ? 'you' : 'them') + ' again until after ' + (mine ? 'your' : 'their') + ' next turn.' }),
     ally && p.hand && [h('h3', { text: p.name + ' holds' }),
       p.cards ? bundle(p.hand) : h('p', { class: 'muted small-text', text: 'No cards.' }),
       myGo && h('button', { class: 'btn', text: 'Give ' + p.name + ' cards', onclick: () => { S.ui.tradeTab = 'mate'; openModal({ type: 'trade' }); } })],
@@ -4009,6 +4261,7 @@ function renderModal() {
     else if (inGame && m.type === 'trade') content = modalTrade(g);
     else if (inGame && m.type === 'counter') content = modalCounter(g);
     else if (inGame && m.type === 'lore' && g.you >= 0) content = modalLore(g, m.card);
+    else if (inGame && m.type === 'attack' && g.you >= 0 && g.phase === 'play' && g.turn.player === g.you && g.turn.step === 'main') content = modalAttack(g);
     else if (inGame && m.type === 'seats') content = modalSeats(g);
     else if (inGame && m.type === 'confirmEnd') content = modalConfirmEnd();
     if (content) key = m.type + (m.card || '') + (m.i === undefined ? '' : m.i);

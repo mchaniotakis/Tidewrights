@@ -144,6 +144,13 @@ const TidePixels = (() => {
     // a wreck, small, for the list of what the sea brings
     wreckIcon: ['......k....', '.....kwk...', '....kwwk...', '...kkmkk...', 'kkkkkmkkkkk', 'kbbbbbbbbbk', '.kmmmkmmmk.', '..kkkkkkk..'],
     plank: ['.kkkkkk.', 'kbbobbsk', '.kkkkkk.'],
+    // an attack on a neighbour: the rock somebody throws from a boat (and a small one, for how many they have
+    // left), and a building that can be broken: whole, and broken
+    stone: ['.kkkk.', 'khlllk', 'kllggk', 'klgggk', 'kggddk', '.kkkk.'],
+    stonePip: ['.kkk.', 'khlgk', 'klgdk', '.kkk.'],
+    stoneOff: ['.kkk.', 'kdnnk', 'knnnk', '.kkk.'],
+    house: ['....kk....', '...krrk...', '..krRRrk..', '.krRRRRrk.', 'krRRRRRRrk', 'kkkkkkkkkk', '.kwwwwbbk.', '.kwkkwbbk.', '.kwwwwbbk.', '.kkkkkkkk.'],
+    houseOff: ['..........', '...k......', '..kdk..k..', '.kdddk.dk.', 'kddkddkddk', 'kkkkkkkkkk', '.kggkgddk.', '.kgkkgkdk.', '.kgggkddk.', '.kkkkkkkk.'],
     // what is left of a boat the sea has thrown up: the hull has broken in two (its chest stands in the gap), and the mast leans with a rag of sail on it
     wreck: ['..mm................................', '..mbm...............................', '...mbwww............................', '...mbwWwww..........................', '....mbwlwww.........................', '....mbllwl..........................', '.....mb.ll..........................', '.....mb..l..........................', '......mb.........................S..', '......mb.......................SSo..', '.SSSSSmbSSSSSSSSSSS....SSSSSSSSSob..', '.obbbbbbbbbbbbbbbbb....bbbbbbbbbbm..', '..mbbobbbbbobbbbbb..s...bbbobbbbm...', '..mmbbbbbbbbbbbbb...s..s.bbbbbbm....', '...mmmbbbbmbbbbb..s.s..s..bbbmm.....', '.....mmmmbbbbbb...s....s...mmm......', '.......mmmmmmm......................'],
     cardSlot: ['.gg.gg.gg.', 'g........g', 'g........g', '..........', 'g........g', 'g........g', '..........', 'g........g', 'g........g', '..........', 'g........g', '.gg.gg.gg.'],
