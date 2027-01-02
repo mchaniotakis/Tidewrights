@@ -585,6 +585,28 @@ async function main() {
   await lw.wait((x) => frames(x).some((f) => f.ev.some((e) => e[0] === 'miss' && e[1] === ben)), 'and everyone sees him hit nothing');
   ok(newest(la).f[ben][6] > 0, 'after which he has to wait before he can strike again');
 
+  // Both transports share the stream's seat and the movement sequence.
+  const socketUrl = (s) => BASE.replace('http:', 'ws:') + '/arena?c=' + cidOf(s) + '&run=' + newest(s).run;
+  const socket = new WebSocket(socketUrl(la));
+  const received = [];
+  socket.onmessage = (ev) => received.push(JSON.parse(ev.data));
+  socket.onopen = () => {
+    socket.send('&n=11&x=10&y=10');
+    socket.send('&n=10&x=22&y=22');
+  };
+  await la.wait(() => received.some((f) => f.ack === 11 && !ashore(f)), 'socket turn off the beach');
+  socket.send('&s=1');
+  await la.wait(() => received.some((f) => f.ack === 11 && f.ev.some((e) => e[0] === 'miss' && e[1] === ann)), 'socket strike with the newer direction');
+  const ack = received.find((f) => f.ack === 11);
+  ok(ack.elapsed > 0 && ack.run === first.run && !ack.pool && !newest(lw).ack, 'only the player sees their acknowledgment, and only the guard sees the stores');
+  socket.send('&n=12&a=2&h=0');
+  socket.send('&n=13&x=10&y=10');
+  await la.wait(() => received.some((f) => f.ack === 13 && f.control.casts[1] === 12 && f.control.wait[1] > 0), 'a cast has its own receipt even after another movement');
+  ok(!newest(lw).control && newest(lb).control.casts[1] === 0, 'only the casting page gets its receipt');
+  socket.close();
+  await la.wait(() => newest(la).ack === 13, 'stream resumes after a disconnected socket');
+  ok(await steer(la, '&n=14&x=10&y=10') === 204, 'HTTP steering still works after fallback');
+
   // the server stops in the middle of the fight
   await stop('SIGTERM');
   const keptLive = JSON.parse(fs.readFileSync(path.join(DIR, 'save.json'), 'utf8')).rooms.find((x) => x.code === live.code).game;
@@ -595,7 +617,15 @@ async function main() {
   const restarted = Date.now();
   ok(frames(la)[0].id === 1 && frames(la)[0].ph === 0 && ashore(frames(la)[0]) && skOf(la).role === 'raid' && skOf(lb).role === 'guard', 'from the countdown, with everyone back in place');
   ok(await steer(la, '&n=1' + to(isle.lands[ann])) === 204 && await steer(lb, '&n=1' + to(isle.village)) === 204, 'this time both hold their figures still');
+  await lb.wait(() => newest(lb), 'guard sees the new countdown');
+  const guardSocket = new WebSocket(socketUrl(lb));
+  let guardFrame;
+  guardSocket.onmessage = (ev) => { guardFrame = JSON.parse(ev.data); };
+  await lb.wait(() => guardFrame, 'a socket opens after the server restarts');
+  ok(guardFrame.run !== first.run && guardFrame.pool.length === 5, 'a fresh raid and the defender view on the socket');
   for (const s of [la, lb, lw]) await s.wait((x) => !skOf(x) && lastSk(x), 'when time is up the raid is settled', READY + TIME + 3000);
+  await lb.wait(() => guardSocket.readyState === WebSocket.CLOSED, 'the socket closes at settlement');
+  ok(newest(lb).ph === 2, 'the final frame precedes the result on the board stream');
   ok(Date.now() - restarted >= TIME, 'not before its time');
   const end = newest(lw);
   ok(end.ph === 2 && end.got === 0 && end.ev.some((e) => e[0] === 'over' && e[1] === 'time') && end.f[ann][2] === 0, 'the last picture says how it ended');

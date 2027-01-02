@@ -6,9 +6,12 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/simulate.js && node test/pixels.js && node test/dice.js && node test/server.js"
+    "test": "node test/simulate.js && node test/raidnet.js && node test/pixels.js && node test/dice.js && node test/server.js"
   },
   "engines": {
     "node": ">=22 <23"
+  },
+  "dependencies": {
+    "ws": "^8.23.0"
   }
 }

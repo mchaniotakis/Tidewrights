@@ -1389,7 +1389,11 @@ const TideRaidView = (() => {
       }
     }
 
-    return { resize, frame, event, swing, at, ready };
+    function cast(i) {
+      if (anim[i]) anim[i].castAt = lastT;
+    }
+
+    return { resize, frame, event, swing, cast, at, ready };
   }
 
   // ---- the buttons and the stick: small pictures of their own

@@ -34,6 +34,9 @@ if running; then
   echo "Tidewrights is already running on port $PORT."
   [ "$FRESH" = 1 ] && echo "(--fresh ignored: stop the running server first, then run this again.)"
 else
+  if [ ! -f node_modules/ws/package.json ]; then
+    npm ci --omit=dev --ignore-scripts || exit 1
+  fi
   [ "$FRESH" = 1 ] && rm -f data/save.json && echo "Starting with no saved tables."
   PORT="$PORT" node server.js &
   SERVER=$!

@@ -1,5 +1,5 @@
 'use strict';
-// Tidewrights - game server. No dependencies: plain Node.
+// Tidewrights - game server. Run npm ci once for the raid WebSocket server.
 //
 //   node server.js            (then open the printed address)
 //   PORT=9000 node server.js  (to use another port)
@@ -15,6 +15,7 @@
 //     disk whenever the server sleeps or is redeployed).
 
 const http = require('http');
+const { WebSocketServer, WebSocket } = require('ws');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -53,7 +54,7 @@ const DUEL_GRACE = Math.min(400, DUEL_CLOCK / 4);
 const ms = (raw, fallback) => (raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0 ? Number(raw) : fallback);
 const SKIRMISH_TIME = ms(process.env.TIDEWRIGHTS_SKIRMISH_TIME, 0); // 0: as long as the table chose
 const SKIRMISH_READY = ms(process.env.TIDEWRIGHTS_SKIRMISH_READY, 3000);
-const ARENA_TICK = 66;
+const ARENA_TICK = arena.TICK_MS;
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O or 1/I to mix up
 const CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -410,8 +411,8 @@ function duelTick(room) {
 // The rules only open a live raid and take its result (see "live raids" in
 // game/engine.js); the fight is in public/arena.js. Here it is kept going: a
 // step every ARENA_TICK, after which every screen is sent a picture of the
-// field (as an "arena" event on its stream). What the players steer comes in
-// on /arena. None of it is saved, so a raid that was being fought when the
+// field. /arena carries both directions over WebSocket, with the original
+// stream and POSTs as fallback. None of it is saved, so a raid fought when the
 // server stopped starts over when the table comes back.
 function openSkirmish(room) {
   const g = room.game;
@@ -419,6 +420,12 @@ function openSkirmish(room) {
 }
 function stopArena(room) {
   if (room.arena) clearInterval(room.arena.timer); // also stops the one-off timer of a fight among bots
+  for (const c of room.conns) {
+    if (c.ws) c.ws.close();
+    c.ws = null;
+    c.steered = 0;
+    c.casts = undefined;
+  }
   room.arena = null;
 }
 function scheduleArena(room) {
@@ -427,7 +434,7 @@ function scheduleArena(room) {
   stopArena(room);
   if (!k) return;
   const setup = E.skirmishSetup(room.game);
-  const a = { id: k.id, sim: null, timer: null, last: Date.now(), gone: new Map() };
+  const a = { id: k.id, run: crypto.randomBytes(6).toString('hex'), sim: null, timer: null, last: Date.now(), gone: new Map() };
   if (!setup || setup.auto.length === setup.sides.flat().length) {
     // Only bots in it (or nothing to fight over): they have it out among
     // themselves, and the table hears how it went.
@@ -458,6 +465,7 @@ function arenaTick(room, a) {
   }
   try {
     arena.step(a.sim, dt);
+    arena.remember(a.sim);
   } catch (err) {
     console.error('Unexpected error in a live raid', err);
     return settleArena(room, {});
@@ -465,12 +473,18 @@ function arenaTick(room, a) {
   // The picture differs by side (-1 for somebody who only watches): see frame() in public/arena.js.
   const made = {};
   for (const c of room.conns) {
-    if (c.res.writableLength > 65536 && !a.sim.over) continue; // this page is not keeping up: it gets the next one
+    // Keep the last frame ordered with the table result on the same stream.
+    const ws = !a.sim.over && c.ws && c.ws.readyState === WebSocket.OPEN ? c.ws : null;
+    if (!a.sim.over && (ws ? ws.bufferedAmount : c.res.writableLength) > 16384) continue;
     const pi = playerIndex(room, seatByToken(room, c.token));
     const fig = pi < 0 ? null : a.sim.figures.find((f) => f.pi === pi);
     const view = fig ? fig.side : -1;
-    if (!made[view]) made[view] = 'event: arena\ndata: ' + JSON.stringify(arena.frame(a.sim, view)) + '\n\n';
-    try { c.res.write(made[view]); } catch (e) { room.conns.delete(c); }
+    if (!made[view]) made[view] = { ...arena.frame(a.sim, view), run: a.run };
+    const frame = fig ? { ...made[view], control: arena.controls(fig, c.casts) } : made[view];
+    if (c.steered) { frame.ack = c.steered; frame.elapsed = frame.t - c.steeredAt; }
+    const data = JSON.stringify(frame);
+    if (ws) ws.send(data);
+    else c.res.write('event: arena\ndata: ' + data + '\n\n');
   }
   if (a.sim.over) settleArena(room, arena.outcome(a.sim));
 }
@@ -493,17 +507,35 @@ function settleArena(room, how) {
 function steer(conn, q) {
   const room = conn.room;
   const a = rooms.get(room.code) === room ? room.arena : null;
-  if (!a || !a.sim || String(a.id) !== q.get('i')) return false;
+  if (!a || !a.sim || String(a.id) !== q.get('i') || !room.conns.has(conn)) return false;
+  if (q.has('run') && q.get('run') !== a.run) return false;
   const pi = playerIndex(room, seatByToken(room, conn.token));
   if (pi < 0 || room.game.players[pi].bot) return false;
   conn.seen = Date.now();
   // Two calls can overtake each other on the way: an older "go there" must not undo a newer one.
-  const n = Number(q.get('n')) || 0;
-  const fresh = q.has('x') && q.has('y') && n > conn.steered;
-  if (fresh) conn.steered = n;
+  const n = Number(q.get('n')), x = Number(q.get('x')), y = Number(q.get('y'));
+  const fresh = q.has('x') && q.has('y') && Number.isFinite(x) && Number.isFinite(y)
+    && Number.isSafeInteger(n) && n > conn.steered;
+  if (fresh) {
+    conn.steered = n;
+    conn.steeredAt = Math.round(a.sim.t * 1000);
+  }
+  const strike = q.get('s') === '1', small = q.get('a') === '1', big = q.get('a') === '2';
+  if (!fresh && !strike && !small && !big) return true;
+  if ((small || big) && Number.isSafeInteger(n) && n > 0) {
+    const slot = big ? 1 : 0;
+    conn.casts ||= [0, 0];
+    if (n <= conn.casts[slot]) return true;
+    conn.casts[slot] = n;
+  }
+  // The client names the instant it displayed, never a target or position.
+  // Bound its age by measured round trip plus interpolation, and a hard cap.
+  const t = Number(q.get('t')), age = Math.round(a.sim.t * 1000) - t;
+  const budget = Math.min(arena.REWIND_MS, (conn.ws?.rtt ?? 80) + 90);
+  const viewTime = strike && q.has('t') && Number.isSafeInteger(t) && t >= 0 && age >= 0 && age <= budget ? t : undefined;
   return arena.input(a.sim, pi, {
-    x: fresh ? Number(q.get('x')) : NaN, y: fresh ? Number(q.get('y')) : NaN,
-    strike: q.get('s') === '1', small: q.get('a') === '1', big: q.get('a') === '2',
+    x: fresh ? x : NaN, y: fresh ? y : NaN, strike, small, big, viewTime,
+    heading: q.has('h') ? Number(q.get('h')) : undefined,
   });
 }
 
@@ -954,7 +986,7 @@ const server = http.createServer((req, res) => {
   // of the field shows what it did.
   if (req.method === 'POST' && url.pathname === '/arena') {
     const conn = streamsById.get(url.searchParams.get('c') || '');
-    const code = tooFast(addressOf(req), steers, 2000) ? 429 : !conn ? 410 : steer(conn, url.searchParams) ? 204 : 409;
+    const code = tooFast(addressOf(req), steers, 4000) ? 429 : !conn ? 410 : steer(conn, url.searchParams) ? 204 : 409;
     res.writeHead(code, { 'Cache-Control': 'no-store' });
     req.resume();
     return res.end();
@@ -992,6 +1024,53 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res, url.pathname);
   res.writeHead(405);
   res.end();
+});
+
+// One short-lived socket per authenticated page, only during its live raid.
+// The existing stream owns the seat and stays open for normal table events.
+const raidSockets = new WebSocketServer({ noServer: true, maxPayload: 512, perMessageDeflate: false });
+server.on('upgrade', (req, socket, head) => {
+  let url;
+  try {
+    url = new URL(req.url, 'http://x');
+    if (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) return socket.destroy();
+  } catch { return socket.destroy(); }
+  const c = streamsById.get(url.searchParams.get('c'));
+  const a = c?.room.arena;
+  if (url.pathname !== '/arena' || !a?.sim || !c.room.conns.has(c) || url.searchParams.get('run') !== a.run
+      || c.ws || tooFast(addressOf(req))) return socket.destroy();
+  raidSockets.handleUpgrade(req, socket, head, (ws) => {
+    c.ws = ws;
+    let pingAt = 0;
+    const ping = () => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (pingAt) return ws.terminate();
+      pingAt = Date.now();
+      ws.ping(String(pingAt));
+    };
+    ws.on('pong', (data) => {
+      if (pingAt && String(data) === String(pingAt)) {
+        ws.rtt = Math.max(0, Date.now() - pingAt);
+        pingAt = 0;
+      }
+    });
+    const timer = setInterval(ping, 2000);
+    ping();
+    const drop = () => ws.terminate();
+    c.res.once('close', drop);
+    ws.on('error', drop);
+    ws.on('close', () => {
+      clearInterval(timer);
+      c.res.off('close', drop);
+      if (c.ws === ws) c.ws = null;
+    });
+    ws.on('message', (data, binary) => {
+      if (binary || c.ws !== ws || c.room.arena !== a || tooFast(addressOf(req), steers, 4000)) return drop();
+      const q = new URLSearchParams(data.toString());
+      q.set('i', String(a.id));
+      steer(c, q);
+    });
+  });
 });
 
 // Heartbeat keeps phone connections alive and lets clients notice a dead stream.

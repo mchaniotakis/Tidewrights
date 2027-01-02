@@ -2623,7 +2623,7 @@ function renderReveal() {
 // and is pulled back only when the server disagrees.
 
 const A = TideArena;
-const AR_DELAY = 100; // ms the others are shown behind, so there are two pictures to glide between
+const INPUT_BUFFER = 100; // accept a press this many ms before cooldown or stun ends
 let ar = null;        // the raid on screen
 let arSeen = 0;       // the raid that was last put away: its late pictures must not bring it back
 let steerN = 0;       // numbers the "go there" calls, so the server can tell which is the newest
@@ -2632,13 +2632,26 @@ let stickPics = null; // the thumb stick's two pictures, made when first needed
 // A picture of the island has arrived (see frame() in arena.js).
 function onArena(f, at) {
   if (!f || !Number.isInteger(f.id) || !Array.isArray(f.f) || !Array.isArray(f.who) || !Array.isArray(f.c)) return;
-  if (ar && ar.id !== f.id) closeArena();
+  if (ar && (ar.id !== f.id || ar.run !== f.run)) closeArena();
   if (!ar) {
-    if (!S.game || f.id === arSeen || f.ph === 2 || $('#screen-game').hidden) return;
+    if (!S.game || (f.run || f.id) === arSeen || f.ph === 2 || $('#screen-game').hidden) return;
     if (rollHold) { Dice3D.stop(); landDice(); } // a raid does not wait for the dice to come to rest
     const g = S.game;
     if (!g || $('#screen-game').hidden || f.who.some((x) => !g.players[x[0]])) return;
     openArena(g, f);
+  }
+  if (!ar.over && ar.me >= 0 && streamId && ar.link?.cid !== streamId) {
+    const mine = ar;
+    mine.link?.close();
+    const resend = () => {
+      if (ar !== mine || mine.over || !mine.inputs.length) return;
+      mine.dirty = true;
+      arenaSend();
+    };
+    mine.link = TideRaidNet.connect(streamId, f.run, f.id, (frame, time) => {
+      if (ar === mine && mine.link.cid === streamId) arenaFrame(frame, time);
+    }, resend);
+    resend();
   }
   arenaFrame(f, at);
 }
@@ -2646,27 +2659,34 @@ function onArena(f, at) {
 function arenaFrame(f, at) {
   if (!ar || ar.id !== f.id || ar.over) return;
   const last = ar.frames[ar.frames.length - 1];
-  if (last && f.t < last.f.t - 400) { ar.frames = []; ar.lags = []; ar.mine = false; } // the fight started over: the server was restarted
+  if (last && f.t <= last.f.t && f.ph !== 2) return; // the socket overtook the stream
   ar.frames.push({ f, at });
   if (ar.frames.length > 12) ar.frames.shift();
   ar.lags.push(at - f.t);
-  if (ar.lags.length > 45) ar.lags.shift();
+  if (ar.lags.length > 24) ar.lags.shift();
+  ar.delay = TideRaidNet.delay(ar.lags);
   const sf = ar.me >= 0 ? f.f[ar.me] : null;
+  const previewed = new Set();
   if (sf) {
     // When I may strike again: the server knows best, but its word on a strike I just made is still on its way.
     const cd = sf[6] * 10;
     if (cd > 0) ar.cdEnds = at + cd;
     else if (at - ar.struckAt > 500) ar.cdEnds = 0;
-    // The same for my two abilities.
-    for (let slot = 0; slot < 2; slot++) {
-      const ms = sf[7 + slot] * 100;
-      if (ms > 0) { ar.wait[slot] = at + ms; ar.asked[slot] = 0; }
-      else if (at - ar.usedAt[slot] > 500) ar.wait[slot] = 0;
+    arenaConfirm(f, sf, at, previewed);
+  }
+  if (f.ev?.length) {
+    const mine = ar, immediate = [], later = [];
+    for (const e of f.ev) {
+      if (e[1] === ar.me && previewed.has(e[0])) continue;
+      const local = sf && (e[1] === ar.me || (['hit', 'block', 'out', 'net', 'snatch'].includes(e[0]) && e[2] === ar.me));
+      (local || f.ph === 2 ? immediate : later).push(e);
     }
-    arenaCarried(f, sf, last && last.f.f[ar.me]);
+    if (immediate.length) arenaEvents(f, immediate);
+    if (later.length) setTimeout(() => {
+      if (ar === mine && !mine.over) arenaEvents(f, later);
+    }, Math.max(0, ar.delay + Math.min(...ar.lags) + f.t - at));
   }
   if (f.ph === 2) return arenaOver(f);
-  if (f.ev && f.ev.length) setTimeout(() => { if (ar && ar.id === f.id && !ar.over) arenaEvents(f); }, AR_DELAY);
 }
 
 // A character's picture: its tile of the sprite sheet, enlarged by whole pixels.
@@ -2739,16 +2759,16 @@ function openArena(g, f) {
   const mine = me < 0 ? null : f.f[me] || [w.c.x, w.c.y];
   ar = {
     id: f.id, box, view, probe, pix, w, me, side, guard, hero, kit, who: f.who, first, players: g.players, names: f.who.map(nameOf), touch, btn, px: 3,
-    practice: drill,
+    practice: drill, run: f.run, link: null, delay: A.TICK_MS + 10, shown: f.t,
     stick: { el: stick, id: null, ox: 0, oy: 0, dx: 0, dy: 0, rest: null }, // the thumb stick: which finger holds it, where it was put down, which way it leans
     vw: 0, vh: 0, left: 0, top: 0, cam: { x: w.c.x, y: w.c.y }, zoomed: true, frames: [], lags: [],
-    fig: me < 0 ? null : { x: mine[0], y: mine[1], tx: mine[0], ty: mine[1], dx: 0, dy: 1, carry: null, side, hero, w, haste: 0, slow: 0, root: 0,
+    fig: me < 0 ? null : { i: me, x: mine[0], y: mine[1], tx: mine[0], ty: mine[1], dx: 0, dy: 1, carry: null, side, hero, w, haste: 0, slow: 0, root: 0,
       up: Object.fromEntries(A.trainOf(f.who[me][3] || 0).map((k) => [k, true])) }, // (what I have learned: it changes how far I reach and how fast I am)
     mine: false,    // I have steered my figure (until then, and when I am away, the server's word is shown as it is)
-    hist: [],       // where my figure was shown in the last moments
-    dash: null,     // where my figure was when its charge began, while it lasts
-    keys: new Set(), ptr: null, ptrAt: null, ptrSince: 0, busy: false, dirty: false, sentAt: 0, timer: null, lastInput: 0,
-    cdEnds: 0, struckAt: 0, wait: [0, 0], usedAt: [0, 0], asked: [0, 0], over: null, result: null, closeTimer: null, raf: 0, last: performance.now(),
+    inputs: [], corrected: null, queued: [0, 0, 0], // strike, small, big
+    charge: null, casts: [null, null], stunEnds: 0,
+    keys: new Set(), ptr: null, ptrAt: null, ptrSince: 0, dirty: false, sentAt: 0, timer: null, lastInput: 0,
+    cdEnds: 0, struckAt: 0, wait: [0, 0], over: null, result: null, closeTimer: null, raf: 0, last: performance.now(),
   };
   if (me >= 0) {
     ar.cam.x = mine[0];
@@ -2812,8 +2832,9 @@ function closeArena() {
   cancelAnimationFrame(ar.raf);
   clearTimeout(ar.closeTimer);
   clearTimeout(ar.timer);
+  ar.link?.close();
   if (ar.practice) clearInterval(ar.practice.timer);
-  arSeen = ar.id;
+  arSeen = ar.run || ar.id;
   ar.box.hidden = true;
   ar.box.textContent = '';
   ar = null;
@@ -2824,14 +2845,23 @@ function closeArena() {
 const arenaLive = () => ar && ar.me >= 0 && !ar.over && ar.frames.length > 0;
 
 // "Go there": my figure turns at once, and the server is told.
-function arenaAim(x, y) {
+function arenaAim(x, y, exact = true) {
   if (!arenaLive() || !Number.isFinite(x) || !Number.isFinite(y)) return;
   const me = ar.fig;
   if (!ar.mine) { ar.mine = true; me.tx = me.x; me.ty = me.y; }
+  if (me.dash) {
+    // Keep the latest turn or stop. A release must stop at the landing
+    // point, never walk back to a position partway through the charge.
+    ar.charge.next = x === me.x && y === me.y ? { stop: true } : { x, y };
+    return;
+  }
+  const turn = !ar.aim || Math.hypot(x - ar.aim.x, y - ar.aim.y) > 0.6;
+  ar.aim = { x, y };
   A.aim(me, x, y);
+  A.face(me, 0.01);
   ar.lastInput = performance.now();
   ar.dirty = true;
-  arenaSend();
+  arenaSend('', exact || turn);
 }
 // Where the pointer is, on the island. A pointer that stays down leads the
 // figure on: it keeps walking that way.
@@ -2843,15 +2873,7 @@ function arenaPoint(exact) {
     if (d < 0.4) return; // on the figure itself
     if (d < 3) { x = ar.fig.x + (dx / d) * 3; y = ar.fig.y + (dy / d) * 3; }
   }
-  arenaAim(x, y);
-}
-function arenaPost(query) {
-  if (ar && ar.practice) return practiceSteer(ar.practice, query);
-  if (!ar || !streamId) return null;
-  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
-  const timer = ctl && setTimeout(() => ctl.abort(), 2500);
-  return fetch('/arena?c=' + encodeURIComponent(streamId) + '&i=' + ar.id + query, { method: 'POST', cache: 'no-store', signal: ctl ? ctl.signal : undefined })
-    .catch(() => null).then((r) => { clearTimeout(timer); return r; });
+  arenaAim(x, y, exact);
 }
 // The thumb stick. It is put down wherever the thumb lands on the left half of
 // the screen, and leads the figure for as long as it leans.
@@ -2869,8 +2891,10 @@ function stickLean(e) {
   let dx = e.clientX - st.ox, dy = e.clientY - st.oy;
   const d = Math.hypot(dx, dy);
   const lean = d > STICK_REACH * 0.24;
+  const wasLeaning = st.dx || st.dy;
   st.dx = lean ? dx / d : 0;
   st.dy = lean ? dy / d : 0;
+  if (lean || wasLeaning) arenaLead(!lean || !wasLeaning);
   if (d > STICK_REACH) { dx *= STICK_REACH / d; dy *= STICK_REACH / d; }
   if (!st.rest) { const r = st.el.getBoundingClientRect(); st.rest = { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
   // on whole pixels of its picture, like everything else here
@@ -2890,51 +2914,85 @@ function stickUp() {
     st.el.style.transform = '';
     st.el.firstChild.style.transform = '';
   }
-  if (led && arenaLive()) arenaAim(ar.fig.x, ar.fig.y); // let go: stop here
+  if (led) arenaLead(true);
 }
-// One "go there" is on its way at a time, and no more than a dozen a second:
-// the newest waits its turn, so a slow connection is never flooded.
-function arenaSend() {
+// Coalesce continuous movement. Turns, releases and attacks go immediately,
+// carrying the latest destination so an attack cannot overtake a turn.
+function arenaSend(action = '', urgent = false) {
   const mine = ar;
-  if (!mine || mine.busy || !mine.dirty || mine.over) return;
+  if (!mine || (!mine.dirty && !action) || mine.over) return;
   const again = (ms) => { if (!mine.timer) mine.timer = setTimeout(() => { mine.timer = null; if (ar === mine) arenaSend(); }, ms); };
-  const wait = 75 - (performance.now() - mine.sentAt);
-  if (wait > 0) return again(wait);
-  const call = arenaPost('&n=' + (++steerN) + '&x=' + mine.fig.tx.toFixed(2) + '&y=' + mine.fig.ty.toFixed(2));
-  if (!call) return again(300); // the stream is being opened again
+  const at = performance.now(), wait = A.TICK_MS - (at - mine.sentAt);
+  if (!urgent && !action && wait > 0) return again(wait);
+  const x = Number(mine.fig.tx.toFixed(2)), y = Number(mine.fig.ty.toFixed(2));
+  const n = ++steerN;
+  const query = '&n=' + n + '&x=' + x + '&y=' + y + action;
+  if (mine.practice) practiceSteer(mine.practice, query);
+  else {
+    if (!mine.link?.send(query, urgent || !!action)) return again(A.TICK_MS);
+    mine.inputs.push({ n, x, y, at });
+    if (mine.inputs.length > 48) mine.inputs.shift();
+  }
   mine.dirty = false;
-  mine.busy = true;
-  mine.sentAt = performance.now();
-  call.then(() => { mine.busy = false; if (ar === mine) arenaSend(); });
+  mine.sentAt = at;
+  return n;
 }
-// An ability of my own has carried my figure somewhere: a charge, a blink, or
-// the step out of my own wall. It stays there, as the server has it do, unless
-// I was on my way to somewhere farther on.
-function arenaCarried(f, sf, before) {
-  if (!ar.mine || ar.over) return;
-  const me = ar.fig;
-  const land = (fx, fy) => {
-    const at = { x: sf[0], y: sf[1], tx: me.tx, ty: me.ty };
-    if (!A.landed(at, fx, fy)) return;
-    me.x = at.x;
-    me.y = at.y;
-    ar.hist.length = 0;
-    arenaAim(at.x, at.y);
-  };
-  for (const e of f.ev || []) {
-    if (e[1] !== ar.me) continue;
-    if (e[0] === 'charge') ar.dash = before ? { x: before[0], y: before[1] } : { x: me.x, y: me.y };
-    else if (e[0] === 'step') land(e[2], e[3]);
-    else if (e[0] === 'wall' && f.w.length) {
-      const o = f.w[f.w.length - 1];
-      if (Math.hypot(me.tx - o[0], me.ty - o[1]) < A.WALL.r + A.BODY) { me.x = sf[0]; me.y = sf[1]; ar.hist.length = 0; arenaAim(sf[0], sf[1]); }
+// A charge can finish locally before the next snapshot, or the server may
+// find a collision we couldn't see. Deliver the buffered turn only once.
+function arenaLandCharge() {
+  const charge = ar.charge, me = ar.fig;
+  if (!charge || charge.landed) return;
+  charge.landed = true;
+  me.dash = null;
+  if (charge.next) {
+    if (charge.next.stop) arenaAim(me.x, me.y);
+    else arenaAim(charge.next.x, charge.next.y);
+  }
+}
+
+// A frame older than the cast must neither undo the prediction nor play
+// its effects again. A refusal restores the actual position and cooldown.
+function arenaConfirm(f, sf, at, previewed) {
+  const me = ar.fig, control = f.control;
+  ar.stunEnds = at + (control?.stun || 0);
+  if (!ar.mine && control) {
+    me.dx = Math.cos(control.angle);
+    me.dy = Math.sin(control.angle);
+  }
+  for (let slot = 0; slot < 2; slot++) {
+    const ms = control ? control.wait[slot] : sf[7 + slot] * 100;
+    const cast = ar.casts[slot];
+    if (cast) {
+      const confirmed = control ? control.casts[slot] >= cast.n : ms > 0;
+      if (!confirmed && at - cast.at < 1200 && f.ph === 1) continue;
+      ar.casts[slot] = null;
+      if (cast.event) previewed.add(cast.event);
+      if (!ms) {
+        arenaNo(slot ? ar.btn.big : ar.btn.small);
+        if (cast.event === 'step') ar.queued[0] = 0;
+        if (cast.moves) {
+          me.x = sf[0]; me.y = sf[1];
+          me.dash = ar.charge = null;
+          if (!ar.inputs.some((input) => input.n > cast.n)) {
+            [me.tx, me.ty] = control?.target || sf;
+          }
+        }
+      } else if (cast.moves && !ar.charge && control && !ar.inputs.some((input) => input.n > cast.n)) {
+        [me.tx, me.ty] = control.target;
+      }
     }
+    ar.wait[slot] = ms > 0 ? at + ms : 0;
   }
-  if (ar.dash && !(sf[2] & A.FLAG.dash)) { // the charge is over
-    if (!(sf[2] & A.FLAG.down)) land(ar.dash.x, ar.dash.y);
-    ar.dash = null;
+  if (ar.charge && !ar.casts[0] && !(sf[2] & A.FLAG.dash)) {
+    if (!ar.charge.landed) {
+      me.x = sf[0]; me.y = sf[1];
+      if (control) [me.tx, me.ty] = control.target;
+      arenaLandCharge();
+    }
+    ar.charge = null;
   }
 }
+
 function arenaNo(el) {
   el.classList.remove('no');
   void el.offsetWidth;
@@ -2950,38 +3008,81 @@ function arenaHeld(f, ability) {
   if (sf[2] & (ability ? A.FLAG.mute : A.FLAG.blind)) return 'blind';
   return null;
 }
+// One press per button can wait through the end of a stun or a cooldown.
+// Never store input through a countdown, respawn, blind or safe beach.
+function arenaReady(f, index, now) {
+  const held = arenaHeld(f, index !== 0);
+  const end = index ? ar.wait[index - 1] : ar.cdEnds;
+  const wait = Math.max(end, held === 'down' ? ar.stunEnds : 0) - now;
+  if ((held && held !== 'down') || wait > INPUT_BUFFER) return 'blocked';
+  // HTTP requests can overtake each other. Keep a follow-up strike behind
+  // the teleport until it arrives. On the socket both can go out at once.
+  if (!index && ar.casts[0]?.holdStrike) return 'wait';
+  return held || wait > 0 ? 'wait' : 'ready';
+}
+function arenaPress(index, now, f, el) {
+  const state = arenaReady(f, index, now);
+  if (state === 'blocked') { arenaNo(el); return false; }
+  if (state === 'wait') {
+    ar.queued[index] = now + (!index && ar.casts[0]?.holdStrike ? 350 : INPUT_BUFFER + A.TICK_MS);
+    return false;
+  }
+  ar.queued[index] = 0;
+  if (!ar.mine) { ar.mine = true; ar.fig.tx = ar.fig.x; ar.fig.ty = ar.fig.y; }
+  ar.lastInput = now;
+  return true;
+}
+function arenaFlush(now, f) {
+  for (const i of [1, 2, 0]) {
+    if (!ar.queued[i]) continue;
+    const state = arenaReady(f, i, now);
+    if (now > ar.queued[i] || state === 'blocked') ar.queued[i] = 0;
+    else if (state === 'ready') {
+      if (i === 0) arenaStrike(); else arenaCast(i - 1);
+    }
+  }
+}
 function arenaStrike() {
   if (!arenaLive()) return;
   const now = performance.now();
   const f = ar.frames[ar.frames.length - 1].f;
-  if (arenaHeld(f, false) || now < ar.cdEnds) return arenaNo(ar.btn.strike);
-  const me = ar.fig;
-  if (!ar.mine) { ar.mine = true; me.tx = me.x; me.ty = me.y; }
+  if (!arenaPress(0, now, f, ar.btn.strike)) return;
   ar.cdEnds = now + A.COOLDOWN * 1000;
   ar.struckAt = now;
-  ar.lastInput = now;
-  ar.pix.swing(ar.me); // my own swing is seen at once; whether it hit is the server's to say
+  ar.pix.swing(ar.me);
   tone([294], 0.05, 0.06);
-  arenaPost('&s=1'); // a strike never waits behind a "go there"
+  arenaSend('&s=1&t=' + Math.round(ar.shown));
 }
-// An ability: the small one (0) or the big one (1). Whether it took is the
-// server's to say (roots need somebody to hold), so the button only starts
-// counting when its word arrives.
 function arenaCast(slot) {
-  if (!arenaLive()) return;
-  const now = performance.now();
+  if (!arenaLive() || ar.casts[slot]) return;
+  const now = performance.now(), me = ar.fig;
   const f = ar.frames[ar.frames.length - 1].f;
   const el = slot ? ar.btn.big : ar.btn.small;
-  if (arenaHeld(f, true) || now < ar.wait[slot]) return arenaNo(el);
-  const me = ar.fig;
-  if (!ar.mine) { ar.mine = true; me.tx = me.x; me.ty = me.y; }
-  ar.usedAt[slot] = now;
-  ar.asked[slot] = now;
-  ar.lastInput = now;
+  if (!arenaPress(slot + 1, now, f, el)) return;
+  const ability = A.KIT[me.hero][slot];
+  const moves = ['charge', 'step', 'barricade'].includes(ability);
+  if ((ability === 'step' || ability === 'charge') && (f.f[ar.me][2] & A.FLAG.root)) return arenaNo(el);
+  // Send the original destination and facing before moving the local figure.
+  const n = arenaSend('&a=' + (slot + 1) + '&h=' + Math.atan2(me.dy, me.dx).toFixed(6));
+  if (!n) return arenaNo(el);
+  const event = A.previewCast(me, slot, f);
+  const cast = ar.casts[slot] = { n, at: now, event: event?.[0], moves };
+  if (event) {
+    if (ability === 'step') cast.holdStrike = !ar.practice && !ar.link.ordered;
+    if (ability === 'charge') ar.charge = { next: null, landed: false };
+    if (ability === 'barricade') cast.wall = [me.w.walls.at(-1).x, me.w.walls.at(-1).y];
+    if (ability === 'bank') cast.cloud = [me.x, me.y, me.side];
+    const figures = f.f.slice();
+    figures[ar.me] = [me.x, me.y];
+    arenaEvents({ ...f, f: figures }, [event]);
+    ar.wait[slot] = now + A.waitOf(me, slot) * 1000;
+  } else {
+    // Targeted casts show the wind-up only. The server chooses the victim.
+    ar.pix.cast(ar.me);
+  }
   el.classList.remove('hit');
   void el.offsetWidth;
   el.classList.add('hit');
-  arenaPost('&a=' + (slot + 1));
 }
 // Keys, for a computer: arrows or WASD to walk, space to strike, Q and E (or 1 and 2) for the abilities.
 const AR_KEYS = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0] };
@@ -2994,12 +3095,42 @@ function arenaKey(e, down) {
   if (key === 'q' || key === '1') { if (down && !e.repeat) arenaCast(0); return true; }
   if (key === 'e' || key === '2') { if (down && !e.repeat) arenaCast(1); return true; }
   if (!AR_KEYS[key]) return false;
-  if (down) ar.keys.add(key);
-  else if (ar.keys.delete(key) && !ar.keys.size && arenaLive()) arenaAim(ar.fig.x, ar.fig.y); // let go: stop here
+  if (ar.keys.has(key) !== down) {
+    if (down) ar.keys.add(key);
+    else ar.keys.delete(key);
+    arenaLead(true);
+  }
   return true;
 }
 
+// Direction changes don't wait for a draw. While held, keep leading the
+// figure a few paces ahead, and stop if opposite keys cancel each other.
+function arenaLead(changed) {
+  if (!arenaLive()) return;
+  const me = ar.fig;
+  let dx = ar.stick.dx, dy = ar.stick.dy;
+  if (!dx && !dy) for (const k of ar.keys) { dx += AR_KEYS[k][0]; dy += AR_KEYS[k][1]; }
+  const d = Math.hypot(dx, dy);
+  if (d > 0) arenaAim(me.x + (dx / d) * 3, me.y + (dy / d) * 3, changed);
+  else if (changed) arenaAim(me.x, me.y);
+}
+
 // ---- where everybody is, many times a second
+
+// Apply only the local parts of casts still in flight. Never change the
+// snapshot, including other players' positions, shields or health.
+function arenaFlags(flags) {
+  const F = A.FLAG;
+  if (flags & (F.down | F.away)) return flags;
+  if (ar.casts[0]?.event === 'sprint') flags |= F.fast;
+  if (ar.casts[1]?.event === 'slip') flags = (flags | F.slip) & ~(F.slow | F.root);
+  if (ar.charge) flags = ar.fig.dash ? flags | F.dash : flags & ~F.dash;
+  return flags;
+}
+function arenaWalls(f) {
+  const wall = ar.casts[1]?.wall;
+  return wall ? [...f.w, wall] : f.w;
+}
 
 // My own figure, one screen frame on.
 function arenaMine(now, dt, f) {
@@ -3008,19 +3139,20 @@ function arenaMine(now, dt, f) {
   if (!sf) return;
   const F = A.FLAG;
   me.carry = sf[3] ? 1 : null;
-  me.haste = sf[2] & F.fast ? 1 : 0;
-  me.slow = sf[2] & F.slow ? 1 : 0;
-  me.root = sf[2] & F.root ? 1 : 0;
-  me.w.walls = f.w.map((o) => ({ x: o[0], y: o[1], r: A.WALL.r }));
-  if (f.ph !== 2) { // the keys or the stick lead it on: always a few paces ahead of where it is
-    let dx = ar.stick.dx, dy = ar.stick.dy;
-    if (!dx && !dy) for (const k of ar.keys) { dx += AR_KEYS[k][0]; dy += AR_KEYS[k][1]; }
-    const d = Math.hypot(dx, dy);
-    if (d > 0) arenaAim(me.x + (dx / d) * 3, me.y + (dy / d) * 3);
+  const flags = arenaFlags(sf[2]);
+  me.haste = flags & F.fast ? 1 : 0;
+  me.slow = flags & F.slow ? 1 : 0;
+  me.root = flags & F.root ? 1 : 0;
+  me.w.walls = arenaWalls(f).map((o) => ({ x: o[0], y: o[1], r: A.WALL.r }));
+  arenaLead(false);
+  if (me.dash && !(flags & F.down)) {
+    A.previewCharge(me, f, dt);
+    if (!me.dash) arenaLandCharge();
+    return;
   }
   // The game is steering it (I have been away, or have not touched it yet).
   if ((sf[2] & F.auto) && now - ar.lastInput > 1000) ar.mine = false;
-  const held = f.ph !== 1 || (sf[2] & (F.down | F.dash)); // not begun, over, knocked down, or in a charge
+  const held = f.ph !== 1 || (flags & (F.down | F.dash));
   if ((sf[2] & F.away) && Math.hypot(sf[0] - me.x, sf[1] - me.y) > 3) { // out of hearts: back where I landed, and staying there
     me.x = sf[0]; me.y = sf[1];
     me.tx = me.x; me.ty = me.y;
@@ -3029,25 +3161,19 @@ function arenaMine(now, dt, f) {
     const k = 1 - Math.exp(-dt * (held ? 18 : 12));
     me.x += (sf[0] - me.x) * k;
     me.y += (sf[1] - me.y) * k;
-    ar.hist.length = 0;
+    ar.corrected = f;
     return;
   }
   for (let left = dt; left > 1e-4; left -= 0.05) A.move(me, Math.min(left, 0.05)); // in short steps, however rarely the screen is drawn
-  ar.hist.push({ at: now, x: me.x, y: me.y });
-  while (now - ar.hist[0].at > 700) ar.hist.shift();
-  // The server's figure trails mine by the time my steering takes to get
-  // there. So long as it is somewhere mine has just been, all is well.
-  let off = Infinity, ex = 0, ey = 0;
-  for (const p of ar.hist) {
-    const d = Math.hypot(p.x - sf[0], p.y - sf[1]);
-    if (d < off) { off = d; ex = sf[0] - p.x; ey = sf[1] - p.y; }
-  }
-  if (off > 2.2) { me.x = sf[0]; me.y = sf[1]; ar.hist.length = 0; return; } // thrown, dragged, or blinked away
-  if (off < 0.3) return;
-  const k = 1 - Math.exp(-dt * 5);
-  me.x += ex * k;
-  me.y += ey * k;
-  for (const p of ar.hist) { p.x += ex * k; p.y += ey * k; }
+  if (ar.corrected === f || ar.charge || ar.casts.some((cast) => cast?.moves)) return;
+  ar.corrected = f;
+  const pos = TideRaidNet.replay(me, sf, f, ar.inputs, now);
+  if (!pos) return;
+  const off = Math.hypot(pos.x - me.x, pos.y - me.y);
+  if (off < 0.12) return;
+  const k = off > 2.2 ? 1 : 0.25;
+  me.x += (pos.x - me.x) * k;
+  me.y += (pos.y - me.y) * k;
 }
 
 // What I should be doing right now, in a line.
@@ -3131,7 +3257,7 @@ function arenaDraw() {
   if (!fr.length) return;
   const f = fr[fr.length - 1].f; // the newest picture
   const clock = ar.over ? f.t : now - Math.min(...ar.lags); // the fight's own clock, as well as this page can tell
-  const st = ar.over ? f.t : clock - AR_DELAY;               // the moment of it that is shown
+  const st = ar.shown = ar.over ? f.t : clamp(clock - ar.delay, ar.shown, f.t);
   let a = fr[0].f, b = fr[0].f;
   for (let i = fr.length - 1; i >= 0; i--) {
     if (fr[i].f.t <= st) { a = fr[i].f; b = (fr[i + 1] || fr[i]).f; break; }
@@ -3139,6 +3265,7 @@ function arenaDraw() {
   const k = b.t > a.t ? clamp((st - a.t) / (b.t - a.t), 0, 1) : 0;
   if (ar.me >= 0 && !ar.over) {
     arenaMine(now, dt, f);
+    arenaFlush(now, f);
     if (ar.ptr !== null && now - ar.ptrSince > 140) arenaPoint(false);
   }
 
@@ -3152,7 +3279,7 @@ function arenaDraw() {
     return {
       x: own ? ar.fig.x : glide ? p[0] + (q[0] - p[0]) * k : cur[0],
       y: own ? ar.fig.y : glide ? p[1] + (q[1] - p[1]) * k : cur[1],
-      flags: cur[2], carry: cur[3], store: cur[4], grab: cur[5], hearts: cur[10], away: cur[12],
+      flags: own ? arenaFlags(cur[2]) : cur[2], carry: cur[3], store: cur[4], grab: cur[5], hearts: cur[10], away: cur[12],
     };
   });
 
@@ -3181,7 +3308,8 @@ function arenaDraw() {
   const sf = ar.me >= 0 ? f.f[ar.me] : null;
   const held = sf ? arenaHeld(f, false) : 'wait', mute = sf ? arenaHeld(f, true) : 'wait';
   ar.pix.frame({
-    now, dt, calm: calm(), figs, cards: f.c, walls: f.w || [], clouds: f.k || [], pool: f.pool || null,
+    now, dt, calm: calm(), figs, cards: f.c, walls: arenaWalls(f),
+    clouds: ar.casts[1]?.cloud ? [...f.k, ar.casts[1].cloud] : f.k, pool: f.pool || null,
     got: f.got, cap: f.cap, left: clamp(f.n - Math.max(0, clock), 0, f.n), total: f.n, cam,
     // the stores are shut after so long, the fog comes after so long, and what the sea brings
     hearts: A.HEARTS, wrecks: f.x || [], hauled: f.hauled || 0,
@@ -3214,8 +3342,6 @@ function arenaDraw() {
       label: ar.kit[slot ? 'big' : 'small'][0], state: mute ? 'off' : wait > 0 ? 'cool' : 'ready',
       p: wait > 0 ? Math.ceil(clamp(wait / total, 0, 1) * 24) / 24 : 0, secs: wait > 0 ? String(Math.ceil(wait / 1000)) : '',
     });
-    // Asked for, and the server did not start it: there was nobody to use it on.
-    if (ar.asked[slot] && now - ar.asked[slot] > 450) { ar.asked[slot] = 0; if (!wait) arenaNo(el); }
   });
 }
 
@@ -3223,10 +3349,10 @@ function arenaDraw() {
 
 function buzz(ms) { if (navigator.vibrate) { try { navigator.vibrate(ms); } catch (e) { /* ignore */ } } }
 
-function arenaEvents(f) {
+function arenaEvents(f, events) {
   const me = ar.me;
   const mine = (i) => ar.side >= 0 && f.who[i] && f.who[i][1] === ar.side;
-  for (const e of f.ev) {
+  for (const e of events) {
     ar.pix.event(e, f);
     const who = Number.isInteger(e[1]) ? f.f[e[1]] : null;
     const other = Number.isInteger(e[2]) && e[0] !== 'grab' ? f.f[e[2]] : null;
@@ -3275,6 +3401,7 @@ function arenaEvents(f) {
 // cards went comes with the table's own news, a moment later.
 function arenaOver(f) {
   ar.over = f;
+  ar.link?.close();
   ar.keys.clear();
   ar.ptr = null;
   stickUp();
@@ -3333,7 +3460,6 @@ function arenaBanner() {
 // steps it, and shown by everything above as if its pictures had come in from
 // the server. What the player steers goes straight into it.
 
-const PRACTICE_TICK = 66; // ms, as the server's
 const PRACTICE_NAMES = ['Pebble', 'Gull', 'Kelp']; // three, so that two are left whatever the player is called
 
 // `role`: 'raid' (take a card and carry it home) or 'guard' (keep the others away from the stores).
@@ -3350,9 +3476,9 @@ function startPractice(role) {
     you: 0, skirmish: null, lastSkirmish: null,
     players: [{ name: seat.name, color: seat.color }, { name: names[0], color: colors[0] }, { name: names[1], color: colors[1] }],
   };
-  const drill = { g, sim, timer: null, last: performance.now() };
+  const drill = { g, sim, timer: null, last: performance.now(), casts: [0, 0] };
   g.practice = drill;
-  const picture = () => JSON.parse(JSON.stringify(A.frame(sim, 0))); // (as it would come off the wire)
+  const picture = () => JSON.parse(JSON.stringify({ ...A.frame(sim, 0), control: A.controls(sim.figures[0], drill.casts) }));
   const first = picture();
   openArena(g, first);
   arenaFrame(first, drill.last);
@@ -3366,14 +3492,18 @@ function startPractice(role) {
       g.lastSkirmish = { id: sim.id, victim: sim.figures.find((x) => x.guard).pi, ...A.outcome(sim) };
     }
     arenaFrame(picture(), now);
-  }, PRACTICE_TICK);
+  }, A.TICK_MS);
 }
-// What the player steers, as it would be sent to the server (see arenaPost): "go there", a strike, an ability.
+// The same commands as a live raid, delivered locally.
 function practiceSteer(drill, query) {
   const q = new URLSearchParams(query);
   const go = q.has('x') && q.has('y');
-  A.input(drill.sim, 0, { x: go ? Number(q.get('x')) : NaN, y: go ? Number(q.get('y')) : NaN, strike: q.get('s') === '1', small: q.get('a') === '1', big: q.get('a') === '2' });
-  return Promise.resolve(null);
+  if (q.has('a')) drill.casts[Number(q.get('a')) - 1] = Number(q.get('n'));
+  A.input(drill.sim, 0, {
+    x: go ? Number(q.get('x')) : NaN, y: go ? Number(q.get('y')) : NaN,
+    strike: q.get('s') === '1', small: q.get('a') === '1', big: q.get('a') === '2',
+    heading: q.has('h') ? Number(q.get('h')) : undefined,
+  });
 }
 function modalPractice() {
   const seat = S.seats.find((s) => s.id === S.you);
@@ -3903,6 +4033,7 @@ function init() {
   document.addEventListener('keyup', (e) => { arenaKey(e, false); });
   window.addEventListener('blur', () => {
     if (!ar) return;
+    ar.queued.fill(0);
     if (ar.stick.id !== null) stickUp();
     if (ar.keys.size) { ar.keys.clear(); if (arenaLive()) arenaAim(ar.fig.x, ar.fig.y); }
   });

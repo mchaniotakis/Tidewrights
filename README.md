@@ -2,8 +2,8 @@
 
 An original hex-tile building and trading game for 2 to 6 friends, played in the
 browser on a computer or a phone. Run it on your own computer or host it online;
-either way friends just open a link. No accounts, no installs, no dependencies
-beyond Node.js.
+either way friends just open a link. Players need no accounts or installs.
+The host uses Node.js 22 and the `ws` package for live raids.
 
 ## How a game starts
 
@@ -199,7 +199,21 @@ differ. Every number of the fight (speeds, reach, hearts, when the stores are
 shut, how many wrecks come and with how many cards, how far one sees in the
 fog) is at the top of `public/arena.js`.
 
-The server runs the fight and keeps its clock. `TIDEWRIGHTS_SKIRMISH_READY`
+The server runs the fight every 33 ms. The player's screen predicts movement
+and replays inputs the server has yet to acknowledge. Turns, stops and attacks
+go out immediately. The screen shows opponents about 43 ms behind the incoming
+stream on a steady connection, allowing up to 100 ms when arrivals vary.
+For a melee strike the server can check where a walking opponent was on that
+screen, up to 180 ms back. A shield, dodge or safe beach still protects them.
+
+Press strike or either ability in the last 100 ms of its cooldown or a stun
+to queue one use. Turn and cast together to charge, teleport or step out of a
+barricade in the new direction. During a charge the last movement command
+takes effect on landing. A strike right after a teleport uses the new position.
+The screen previews your movement and casting immediately. The server confirms
+the result, including who was hit, and corrects the preview if the cast failed.
+
+The server keeps the clock. `TIDEWRIGHTS_SKIRMISH_READY`
 sets the countdown before a live raid, in milliseconds (3000).
 `TIDEWRIGHTS_SKIRMISH_TIME`, when it is set, overrides the length every table
 chose (in milliseconds; the tests use it for short raids). A wreck that would
@@ -254,7 +268,7 @@ started before raids could be fought keeps that rule until it ends.
 
     ./play.sh
 
-starts the server and opens the start page (on a Mac you can also double-click
+installs the server dependency on first use, starts the server and opens the start page (on a Mac you can also double-click
 `start.command`). Ctrl+C stops it.
 
     ./play.sh 3
@@ -263,7 +277,7 @@ opens a new table in three tabs, each a separate player, so you can try a whole
 game alone. Add `--fresh` to forget all saved tables first. You can also join
 once and press "Add a bot" in the lobby.
 
-Without the script: `node server.js`, then open http://localhost:8787. Another
+Without the script, run `npm ci` once, then `node server.js` and open http://localhost:8787. Another
 port: `PORT=9000 ./play.sh`.
 
 ### Friends over Tailscale
@@ -309,7 +323,9 @@ What to expect on Render's free plan:
 - On a paid plan you can also keep the save file on a disk: see the comments in
   `render.yaml`.
 
-Other hosts: anything that runs Node 22 with `node server.js` works. The server
+Other hosts can run `npm ci` and start Node 22 with `node server.js`. Forward
+WebSocket upgrades on `/arena` for the fastest controls. If the socket is
+unavailable, players use HTTP requests and the board's event stream. The server
 listens on `PORT` and answers `/healthz`. Set `TIDEWRIGHTS_SECRET` to any long
 random text, and `PUBLIC_URL` to the public address. A `Dockerfile` is included
 for hosts that run containers.
@@ -379,11 +395,12 @@ only. The server limits how many tables and requests one visitor can make.
   see `public/tiny-dungeon-license.txt`)
 - `public/` - the page players see (`index.html`, `style.css`, `client.js`,
   `qr.js` for the invite QR code, and `dice3d.js` for the 3D dice)
-- `public/vendor/` - three.js and cannon-es (both MIT), copied in as files so
-  there is still nothing to install; only the 3D dice use them
+- `public/raidnet.js` - live raid transport, interpolation timing and input replay
+- `public/vendor/` - three.js and cannon-es (both MIT), bundled for the 3D dice
 - `render.yaml`, `Dockerfile` - hosting
 - `test/simulate.js` - plays hundreds of bot games to check the rules, and
   thousands of raids
+- `test/raidnet.js` - checks strike timing, lag compensation and input replay
 - `test/pixels.js` - checks that every picture of a live raid builds, and that
   every character has a body, a weapon and an icon for each ability
 - `test/dice.js` - throws the 3D dice hundreds of times and checks they land on
@@ -391,7 +408,7 @@ only. The server limits how many tables and requests one visitor can make.
 - `test/server.js` - starts the server and checks codes, rejoining, recovery,
   the raid clock and live raids
 
-Run all the tests with `npm test`.
+Run `npm ci` once, then run all the tests with `npm test`.
 
 ## Credits
 

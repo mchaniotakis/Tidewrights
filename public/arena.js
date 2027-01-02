@@ -35,6 +35,8 @@
 // without waiting for the answer. The rules engine learns only how it ended
 // (see "live raids" in game/engine.js).
 const TideArena = (() => {
+  const TICK_MS = 33;              // live and practice raids
+  const REWIND_MS = 180;           // maximum age of an opponent's position for a melee strike
   const BODY = 0.45;               // a figure is a circle this big, in paces
   const SPEED = 3.3, LOADED = 2.5; // paces a second, empty-handed and with a card
   const LIGHT = 2.9;               // the Ranger with a card
@@ -304,14 +306,20 @@ const TideArena = (() => {
     return v;
   }
 
+  function face(f, threshold = 1e-3) {
+    const dx = f.tx - f.x, dy = f.ty - f.y;
+    const d = Math.hypot(dx, dy);
+    if (d < threshold) return 0;
+    f.dx = dx / d;
+    f.dy = dy / d;
+    return d;
+  }
+
   // One figure walks towards where it was told to go, around anything in its
   // way. The browser runs this too, for the player's own figure.
   function move(f, dt) {
-    const dx = f.tx - f.x, dy = f.ty - f.y;
-    const d = Math.hypot(dx, dy);
-    if (d < 1e-3) return;
-    f.dx = dx / d; // which way it faces
-    f.dy = dy / d;
+    const d = face(f);
+    if (!d) return;
     const step = Math.min(d, pace(f) * dt);
     if (step <= 0) return;
     const ox = f.x, oy = f.y;
@@ -324,7 +332,7 @@ const TideArena = (() => {
     if (lost <= 1e-4) return;
     const nd = Math.hypot(f.x - hut.x, f.y - hut.y) || 1;
     let wx = -(f.y - hut.y) / nd, wy = (f.x - hut.x) / nd;
-    if (wx * dx + wy * dy < 0) { wx = -wx; wy = -wy; } // the way round that leads on
+    if (wx * f.dx + wy * f.dy < 0) { wx = -wx; wy = -wy; } // the way round that leads on
     f.x += wx * lost;
     f.y += wy * lost;
     settle(f, f.w);
@@ -438,11 +446,26 @@ const TideArena = (() => {
     const f = figureOf(sim, pi);
     if (!f || sim.over || !what) return false;
     if (!f.touched || f.auto) { f.tx = f.x; f.ty = f.y; } // it stops where the game had walked it to
-    if (Number.isFinite(what.x) && Number.isFinite(what.y)) aim(f, what.x, what.y);
+    if (Number.isFinite(what.x) && Number.isFinite(what.y)) {
+      // Actions repeat the current destination. Only a new destination
+      // overrides the normal stop at the end of a charge.
+      const { tx, ty } = f;
+      aim(f, what.x, what.y);
+      if (f.dash && Math.hypot(f.tx - tx, f.ty - ty) > 0.01) f.dash.steered = true;
+    }
     if (sim.t >= 0) { // nothing done during the countdown is saved up
-      if (what.strike) f.want = true;
-      if (what.small) f.want1 = true;
-      if (what.big) f.want2 = true;
+      if (what.strike && !f.want) {
+        f.want = true;
+        f.viewTime = what.viewTime;
+      }
+      // Capture the direction at button-down, even if a release or another
+      // turn arrives before the next tick. A heading never supplies distance.
+      if (what.small || what.big) {
+        const heading = Number.isFinite(what.heading) ? what.heading
+          : Math.hypot(f.tx - f.x, f.ty - f.y) > 0.01 ? Math.atan2(f.ty - f.y, f.tx - f.x) : Math.atan2(f.dy, f.dx);
+        if (what.small && !f.want1) { f.want1 = true; f.heading1 = heading; }
+        if (what.big && !f.want2) { f.want2 = true; f.heading2 = heading; }
+      }
     }
     f.touched = true;
     f.auto = false;
@@ -458,6 +481,38 @@ const TideArena = (() => {
   const reach = (f) => (f.carry ? SHORT : REACH) + (f.hero === 'druid' ? (knows(f, 'trait') ? MASTER.gaff : GAFF) : 0);
   const canStrike = (f) => f.stun <= 0 && f.cd <= 0 && f.blind <= 0 && !atHome(f);
   const canBeHit = (f) => f.stun <= 0 && f.shield <= 0 && f.slip <= 0 && !atHome(f);
+
+  // Only the live server keeps history. Never replace the world with an old
+  // one: only the distance test may use an opponent's previous position.
+  function remember(sim) {
+    if (sim.t < 0) return;
+    const t = Math.round(sim.t * 1000);
+    const history = sim.history || (sim.history = []);
+    history.push({ t, positions: sim.figures.map((f) => canBeHit(f) && !f.dash ? { x: f.x, y: f.y } : null) });
+    while (history.length > 1 && history[1].t < t - REWIND_MS) history.shift();
+  }
+
+  function inReach(sim, f, o, t) {
+    if (!canBeHit(o)) return false;
+    if (dist(o, f) <= reach(f)) return true;
+    const history = sim.history;
+    const age = Math.round(sim.t * 1000) - t;
+    if (!history || !Number.isFinite(age) || age < 0 || age > REWIND_MS || o.dash || !sees(sim, f.side, o)) return false;
+    // A blink, pull or charge out of reach is a dodge. Only interpolate
+    // ordinary walking, and never reach back through a protected interval.
+    const speed = SPEED * SPRINT.speed;
+    let b = { t: Math.round(sim.t * 1000), p: o };
+    for (let i = history.length - 1; i >= 0; i--) {
+      const a = history[i], p = a.positions[o.i];
+      if (!p || dist(p, b.p) > speed * (b.t - a.t) / 1000 + 0.001) return false;
+      if (a.t <= t) {
+        const k = (t - a.t) / Math.max(1, b.t - a.t);
+        return dist(f, { x: p.x + (b.p.x - p.x) * k, y: p.y + (b.p.y - p.y) * k }) <= reach(f);
+      }
+      b = { t: a.t, p };
+    }
+    return false;
+  }
   const open = (f) => f.slip <= 0 && f.away <= 0 && !atHome(f); // whom an ability can reach
   const left = (sim) => sim.resources.reduce((s, r) => s + sim.pool[r], 0);
   // The cards that are out of the stores: carried off, in somebody's hands, or on the ground.
@@ -673,11 +728,14 @@ const TideArena = (() => {
       settle(f, sim.w);
       const o = atHome(f) ? null : nearest(foesOf(sim, f).filter((x) => canBeHit(x) && dist(x, f) <= BODY * 2 + 0.2), f);
       if (!o) continue;
-      hit(sim, f, o, CHARGE.knock, f.dash.x, f.dash.y);
-      landed(f, f.dash.fx, f.dash.fy);
+      if (!sim.preview) hit(sim, f, o, CHARGE.knock, f.dash.x, f.dash.y);
+      if (!f.dash.steered) landed(f, f.dash.fx, f.dash.fy);
       f.dash = null;
     }
-    if (f.dash && (f.dash.t -= dt) <= 0) { landed(f, f.dash.fx, f.dash.fy); f.dash = null; }
+    if (f.dash && (f.dash.t -= dt) <= 0) {
+      if (!f.dash.steered) landed(f, f.dash.fx, f.dash.fy);
+      f.dash = null;
+    }
     f.store = -1;
     f.grab = 0;
   }
@@ -955,28 +1013,37 @@ const TideArena = (() => {
         const key = slot ? 'want2' : 'want1', cd = slot ? 'a2' : 'a1';
         if (!f[key]) continue;
         f[key] = false;
+        const direction = slot ? 'heading2' : 'heading1', angle = f[direction];
+        f[direction] = undefined;
         if (f.stun > 0 || f.mute > 0 || f[cd] > 0 || atHome(f)) continue;
-        if (ABILITY[KIT[f.hero][slot]](sim, f, rng)) f[cd] = waitOf(f, slot);
+        const ability = KIT[f.hero][slot];
+        if (angle !== undefined && (ability === 'step' || ability === 'charge' || ability === 'barricade')) {
+          f.dx = Math.cos(angle);
+          f.dy = Math.sin(angle);
+        }
+        if (ABILITY[ability](sim, f, rng)) f[cd] = waitOf(f, slot);
       }
     }
+
+    // Use this tick's walk for reach, including a turn sent with the strike.
+    for (const f of sim.figures) if (f.stun <= 0 && !f.dash) move(f, dt);
 
     // Strikes land together: two who swing in the same moment both go down.
     const hits = [];
     for (const f of sim.figures) {
       if (!f.want) continue;
       f.want = false;
+      const viewTime = f.viewTime;
+      f.viewTime = undefined;
       if (!canStrike(f)) continue;
       f.cd = COOLDOWN;
-      const struck = foesOf(sim, f).filter((o) => canBeHit(o) && dist(o, f) <= reach(f));
+      const struck = foesOf(sim, f).filter((o) => inReach(sim, f, o, viewTime));
       if (!struck.length) sim.events.push(['miss', f.i]);
       for (const o of struck) hits.push([f, o]);
     }
     for (const [f, o] of hits) hit(sim, f, o, o.stun > 0 ? 0 : KNOCK);
 
-    for (const f of sim.figures) {
-      if (f.stun > 0) continue;
-      if (f.dash) charging(sim, f, dt); else move(f, dt);
-    }
+    for (const f of sim.figures) if (f.stun <= 0 && f.dash) charging(sim, f, dt);
 
     for (const c of sim.clouds) {
       for (const o of sim.figures) {
@@ -1071,6 +1138,39 @@ const TideArena = (() => {
     | (f.blind > 0 ? FLAG.blind : 0) | (f.mute > 0 ? FLAG.mute : 0) | (f.dash ? FLAG.dash : 0)
     | (f.hero === 'knight' && f.block <= 0 ? FLAG.block : 0) | (f.away > 0 ? FLAG.away : 0) | (f.carry && f.sea ? FLAG.sea : 0);
 
+  // Only for the controlling page. Rounded public countdowns are too coarse
+  // for the last 100 ms of a cooldown. Each slot has a separate receipt so a
+  // later movement packet cannot be mistaken for an ability confirmation.
+  function controls(f, casts = [0, 0]) {
+    return {
+      casts, wait: [Math.ceil(f.a1 * 1000), Math.ceil(f.a2 * 1000)], stun: Math.ceil(f.stun * 1000),
+      angle: Math.atan2(f.dy, f.dx), target: [f.tx, f.ty],
+    };
+  }
+
+  // A local preview uses the same collision and ability code, with only
+  // visible figures as obstacles. It can't award damage, cards or a debuff.
+  function previewField(me, picture) {
+    const figures = [me];
+    for (let i = 0; i < picture.f.length; i++) {
+      const p = picture.f[i], side = picture.who[i][1];
+      if (!p || side === me.side || p[2] & (FLAG.down | FLAG.safe | FLAG.slip | FLAG.away)) continue;
+      figures.push({ x: p[0], y: p[1], side, w: me.w, stun: 0, shield: 0, slip: 0, carry: p[3] });
+    }
+    return { preview: true, figures, events: [], w: me.w };
+  }
+  function previewCast(me, slot, picture) {
+    const ability = KIT[me.hero][slot];
+    if (!['charge', 'step', 'barricade', 'sprint', 'slip', 'sand', 'whirl', 'bank'].includes(ability)) return null;
+    const sim = ability === 'charge' ? previewField(me, picture)
+      : { preview: true, figures: [me], events: [], w: me.w, clouds: [] };
+    if (!ABILITY[ability](sim, me)) return null;
+    return sim.events[0];
+  }
+  function previewCharge(me, picture, dt) {
+    if (me.dash) charging(previewField(me, picture), me, dt);
+  }
+
   // What one screen is sent after a step. `view` is the side the screen is
   // on, or -1 for somebody watching. Everybody in the fight sees which card is
   // carried; what is left in each store is for the defenders alone, as it is
@@ -1150,6 +1250,7 @@ const TideArena = (() => {
   }
 
   return {
+    TICK_MS, REWIND_MS, remember, controls, face, previewCast, previewCharge,
     BODY, SPEED, LOADED, LIGHT, REACH, SHORT, COOLDOWN, STUN, SHIELD, KNOCK, GRAB, STORE, PICK, LOOSE, RIM, ISLAND, BEACH, SPREAD, LEAD, READY, TIME, IDLE, VIEW,
     HEARTS, AWAY, LIE, STORES, WRECKS, WRECK_LEAST, DRIFT, DROP, FOG,
     CHARGE, WHIRL, SPRINT, SLIP, GAFF, NET, RIP, SLOW, BLOCK, SHOVE, WALL, STEP, BANK, VEIL, SNATCH, SAND,
