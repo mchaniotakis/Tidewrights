@@ -567,7 +567,8 @@ async function main() {
   ok(first.lead === ann && first.guard === ben && first.f.length === 2 && first.who.every((x, i) => x[0] === i && x[1] === i && arena.HERO_IDS[x[2]] === la.state.game.players[i].hero),
     'a picture says who is in the fight, on which side and as which character');
   ok(ashore(first) && Math.hypot(first.f[ben][0] - isle.village.x, first.f[ben][1] - isle.village.y) < 0.01, 'Ann\'s figure is on her beach and Ben\'s in his village');
-  ok(Array.isArray(newest(lb).pool) && newest(lb).pool.join() === '1,1,1,1,1' && newest(la).pool === undefined && newest(lw).pool === undefined, 'only the defender is shown what is in the stores');
+  ok(newest(lb).pools.length === 1 && Array.isArray(newest(lb).pools[0]) && newest(lb).pools[0].join() === '1,1,1,1,1' && newest(la).pools[0] === 0 && newest(lw).pools[0] === 0, 'only the defender is shown what is in the stores');
+  ok(JSON.stringify(first.vil) === JSON.stringify([[ben, ben, 1, 0]]) && first.who[ben][4] === 0 && first.who[ann][4] === -1, 'and everybody is told whose village it is, and who lives in it');
   ok(await steer(la, '&n=2' + to(isle.village)) === 204, 'Ann tells her figure where to go');
   ok(await steer(lw, '&n=1&x=5&y=5') === 409, 'a spectator has no figure to steer');
   ok(await steer(la, '&n=3&x=5&y=5', 7) === 409, 'and a raid that is not being fought cannot be steered');
@@ -598,7 +599,7 @@ async function main() {
   socket.send('&s=1');
   await la.wait(() => received.some((f) => f.ack === 11 && f.ev.some((e) => e[0] === 'miss' && e[1] === ann)), 'socket strike with the newer direction');
   const ack = received.find((f) => f.ack === 11);
-  ok(ack.elapsed > 0 && ack.run === first.run && !ack.pool && !newest(lw).ack, 'only the player sees their acknowledgment, and only the guard sees the stores');
+  ok(ack.elapsed > 0 && ack.run === first.run && !(ack.pools && ack.pools[0]) && !newest(lw).ack, 'only the player sees their acknowledgment, and only the guard sees the stores');
   socket.send('&n=12&a=2&h=0');
   socket.send('&n=13&x=10&y=10');
   await la.wait(() => received.some((f) => f.ack === 13 && f.control.casts[1] === 12 && f.control.wait[1] > 0), 'a cast has its own receipt even after another movement');
@@ -622,7 +623,7 @@ async function main() {
   let guardFrame;
   guardSocket.onmessage = (ev) => { guardFrame = JSON.parse(ev.data); };
   await lb.wait(() => guardFrame, 'a socket opens after the server restarts');
-  ok(guardFrame.run !== first.run && guardFrame.pool.length === 5, 'a fresh raid and the defender view on the socket');
+  ok(guardFrame.run !== first.run && guardFrame.pools[0].length === 5, 'a fresh raid and the defender view on the socket');
   for (const s of [la, lb, lw]) await s.wait((x) => !skOf(x) && lastSk(x), 'when time is up the raid is settled', READY + TIME + 3000);
   await lb.wait(() => guardSocket.readyState === WebSocket.CLOSED, 'the socket closes at settlement');
   ok(newest(lb).ph === 2, 'the final frame precedes the result on the board stream');
@@ -647,7 +648,7 @@ async function main() {
   ok(landed.f.length === 3 && landed.lead === trio.ann && landed.guard === trio.ben && beachOf(trio.cy) === trio.cy && beachOf(trio.ann) === trio.ann && beachOf(trio.ben) === -1, 'each raider lands on a beach of their own');
   ok(landed.f.every((f) => f[10] === arena.HEARTS && f[11] === 0 && f[12] === 0) && landed.n === TIME && landed.shut === TIME && landed.fog === TIME * (1 - arena.FOG.share) && Array.isArray(landed.x) && !landed.x.length && landed.hauled === 0,
     'everybody has their hearts, and a raid as short as this test\'s has its stores open all through and no wreck');
-  ok(Array.isArray(newest(tb).pool) && newest(tc).pool === undefined && newest(ta).pool === undefined, 'and only Ben is shown his stores');
+  ok(Array.isArray(newest(tb).pools[0]) && newest(tc).pools[0] === 0 && newest(ta).pools[0] === 0, 'and only Ben is shown his stores');
   ok(await steer(ta, '&n=1' + to(isle3.lands[trio.ann])) === 204 && await steer(tb, '&n=1' + to(isle3.village)) === 204 && await steer(tc, '&n=1' + to(isle3.village)) === 204, 'Ann and Ben stay where they are, and Cy sets off');
   await ta.wait((x) => newest(x).ph === 1 && Math.hypot(newest(x).f[trio.cy][0] - landed.f[trio.cy][0], newest(x).f[trio.cy][1] - landed.f[trio.cy][1]) > 0.5, 'which the others see', READY + 2000);
   for (const s of [ta, tb, tc]) await s.wait((x) => !skOf(x) && lastSk(x), 'the raid of three is settled when time is up', READY + TIME + 3000);
@@ -675,14 +676,14 @@ async function main() {
   const carried = newest(la).f[ann][3];
   ok(carried === 4 && frames(la).some((f) => f.ev.some((e) => e[0] === 'grab' && e[1] === ann && e[2] === 3)), 'from the store she stood in');
   await lw.wait((x) => newest(x).f[ann][3] > 0, 'everyone sees that she carries one');
-  ok(newest(lb).f[ann][3] === carried && newest(lw).f[ann][3] === 9 && newest(lb).pool.reduce((a, b) => a + b, 0) === 4, 'but only those in the fight see which');
+  ok(newest(lb).f[ann][3] === carried && newest(lw).f[ann][3] === 9 && newest(lb).pools[0].reduce((a, b) => a + b, 0) === 4, 'but only those in the fight see which');
   ok(await steer(la, '&n=2' + to(isle.lands[ann]), 2) === 204, 'she runs back to her beach');
   for (const s of [la, lb, lw]) await s.wait((x) => lastSk(x) && lastSk(x).id === 2, 'and with the card home the raid is over', 9000);
   ok(Date.now() - fightBegan < LONG, 'before time is up');
   ok(newest(lw).ph === 2 && newest(lw).got === 1 && newest(lw).ev.some((e) => e[0] === 'over' && e[1] === 'full') && frames(lw).some((f) => f.ev.some((e) => e[0] === 'home' && e[1] === ann)), 'as the last picture says');
   const took = lastSk(la).loot;
   ok(lastSk(la).taken === 1 && took.length === 1 && took[0].pi === ann && took[0].res === E.rulesFor(keptLive).resources[carried - 1] && JSON.stringify(lastSk(lb).loot) === JSON.stringify(took)
-    && JSON.stringify(lastSk(lw).loot) === JSON.stringify([{ pi: ann, res: null }]), 'the card she carried is the one that was taken');
+    && JSON.stringify(lastSk(lw).loot) === JSON.stringify([{ pi: ann, res: null, from: ben }]) && took[0].from === ben, 'the card she carried is the one that was taken');
   ok(la.state.game.players[ann].hand[took[0].res] === 1 && lb.state.game.players[ben].hand[took[0].res] === 0 && la.state.game.players[ben].cards === 4, 'and it is in her hand now');
   ok(la.state.game.log.slice(-1)[0].text === 'You raid Ben and take 1 ' + took[0].res + '.' && lw.state.game.log.slice(-1)[0].text === 'Ann raids Ben and takes 1 card.', 'the table is told, each as much as they may know');
   ok(la.state.game.turn.step === 'main', 'the turn goes on');

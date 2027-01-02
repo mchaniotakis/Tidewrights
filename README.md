@@ -60,60 +60,86 @@ rules, and both can be played in any mode.
 
 ## Raids
 
-When the fog lands on a tile, the player who moved it raids someone with a
+When the fog lands on a tile, the player who moved it raids whoever has a
 building there. The host chooses in the lobby how raids are settled: **Live**
 (the default for new tables), **Duel** or **Plain**. Whichever it is, a raid
-takes at most 1 card where the raided player has a hut on the fogged tile and
-at most 2 where they have a keep.
+takes at most 1 card from a player with a hut on the fogged tile and at most
+2 from a player with a keep there.
+
+In a duel or a plain raid the player who moved the fog picks one of the
+players on the tile. In a live raid nobody is picked: everybody with a
+building on the tile has their village in the raid.
 
 ### Live raids
 
-For a minute everybody at the table is on the raided player's island, each
-steering a character on their own screen. The host sets the length in the
+For a minute everybody at the table is on one island, each steering a
+character on their own screen. The host sets the length in the
 lobby: 30, 45, 60 or 90 seconds (a game started before that could be chosen
 keeps its raids of 30 seconds). A raid has three parts: the stores, the
 wrecks and the fog.
 
-- The village with its five stores, one for each resource, lies in the middle.
-  The raided player defends it, together with their teammate in a team game.
-- Everybody else raids, each player for themselves (each team for itself in a
-  team game), and lands on a beach of their own. Whoever moved the fog lands
-  nearest the village.
-- Stand in a store for a moment to take a card, then carry it to your own
-  beach: there it is yours. No more cards are out of the stores at a time than
-  the raid may take.
+- **Every player with a building on the fogged tile has a village on the
+  island**, with five stores, one for each resource they hold. That goes for
+  whoever moved the fog as well, and for their teammate: the fog is no
+  friend of the one who moves it. A raid starts when at least one of those
+  villages belongs to somebody the fog mover can raid and who holds a card.
+- One village lies in the middle. Two or more lie spread around the middle,
+  and the island is bigger the more there are. Each village is drawn in its
+  owner's colour, with their name in it.
+- Whoever has a village starts in it (a teammate without one starts there
+  too). Everybody else lands on a beach of their own; whoever moved the fog
+  lands nearest the middle.
+- Everybody can raid everybody who is not on their side: the players from
+  the beaches raid any village, and the players with a village can leave it
+  to raid a neighbour's. Nobody takes from a village of their own side.
+- Stand in a store for a moment to take a card, then carry it home: to your
+  own beach, or to the middle of your village if you have one. There it is
+  yours. No more cards are out of a village's stores at a time than that
+  village may lose (1 for a hut, 2 for a keep), and each village is counted
+  by itself, so nobody loses more because others are raided too.
+- **Arrows** at the edge of the screen point the way: a yellow one to where
+  you want to be next, and, while the stores are open and your hands are
+  free, one to each village that can still lose a card, in its owner's
+  colour and with their name.
 - Anybody can strike anybody who is not on their side. Whoever is hit is
   knocked down for a moment and drops the card they carry where they stood.
-  Another raider who walks over it has it; a defender who touches it puts it
-  back in its store.
+  Anybody else who walks over it has it, and carries it home; somebody of
+  the side it was taken from who touches it puts it back in its store.
 - Everybody has 2 **hearts**, and a hit costs one. Whoever has none left is
-  carried back to where they landed (a raider to their beach, a defender to
-  the village), is out of the fight for a few seconds, and comes back with
-  both. A hit that the Knight's shield stops costs nothing. (A character that
+  carried back to where they started (their beach or their village), is out
+  of the fight for a few seconds, and comes back with both. A hit that the Knight's shield stops costs nothing. (A character that
   has trained for it has 3 hearts: see Training below.)
 - Your own beach is out of the fight: nobody else can set foot on it, and
   nobody on their beach strikes, is struck or uses an ability.
 - **The stores are shut** when the first part of the raid is over (after 24
-  of 60 seconds: two fifths of the raid, and never less than 15 seconds). A
-  card that is out of its store by then can still be carried home or put
-  back. If none is, the raid is beaten back.
+  of 60 seconds: two fifths of the raid, and never less than 15 seconds;
+  with several villages, where the ways are longer, after half the raid and
+  never less than 20 seconds). A card that is out of its store by then can
+  still be carried home or put back. If none is, the raid is beaten back.
 - Then **the sea brings more**: twice a wreck comes ashore with one card from
   the bank in its chest, the first as the stores are shut and the second a
   good while later. A wreck is seen drifting in some seconds before it lands.
-  Its card has a blue edge and is for anybody: a raider carries it to their
-  own beach, and whoever defends the island to the middle of their village.
+  Its card has a blue edge and is for anybody, and is carried home like any
+  other: to your own beach, or to the middle of your village.
   It can be knocked out of anybody's hands like any other card. Which cards
   the wrecks hold is drawn when the raid starts, and is told to nobody.
 - For the last quarter of the raid (15 seconds at most) **the fog rolls in**:
   everybody sees only the figures and cards near themselves or a teammate.
   The island itself stays in view. Somebody who only watches sees everything.
-- The raid runs its full time, unless nothing is left to carry off: the stores
-  can lose no more and both wrecks are empty. A card that is not home when
-  time is up stays where it came from.
+- The raid runs its full time, unless nothing is left to carry off: no
+  village can lose anything more and both wrecks are empty. A card that is
+  not home when time is up stays where it came from.
 
 The cards out of the wrecks come from the bank, on top of what the raid
-takes: the player who is raided loses no more than before (1 card for a hut,
-2 for a keep), and may win one back from the sea.
+takes: a player who is raided loses no more than before (1 card for a hut,
+2 for a keep), and may win one back from the sea. When the raid is over the
+table is told who took what from whom (those who were in the fight are told
+which cards, everybody else how many).
+
+In a team game teammates share a village: both start in it, both bring their
+cards home to it, and neither takes from it. When only one side has villages
+on the tile, the raid is the same as before: that side defends and everybody
+else raids.
 
 On a phone the left thumb walks and the right thumb fights: a stick at the
 bottom left, which moves under the thumb wherever it is put down, and three
@@ -121,9 +147,9 @@ round buttons on the right that strike and use your two abilities. A button
 that is not ready fills up like a clock, with the seconds left in the middle,
 and blinks when it can be used again. On a computer: the arrow keys or WASD to
 walk (or click where to go), Space to strike, Q and E for the abilities. The
-view follows your own figure, a small map shows the whole island, and an arrow
-at the edge of the screen points to where you want to be when that is off the
-screen. A figure whose player does not touch it is steered by the game, as the
+view follows your own figure, a small map shows the whole island, and arrows
+at the edge of the screen point to where you may want to be when that is off
+the screen. A figure whose player does not touch it is steered by the game, as the
 bots' figures are.
 
 A raid is drawn as pixel art, in the style of Kenney's
@@ -188,8 +214,15 @@ will get more out of the drill than the bots do. The numbers are at the top
 of `public/arena.js` (`DRILL`, `MASTER`, and `HEARTS` for the hearts), and how
 many Training cards the deck holds is `TRAINING_CARDS` in `game/engine.js`.
 
-When the game steers every figure, a raid of a minute lasts about 50 seconds
-and always reaches the fog. A raid on a hut comes away with a card of the
+With several villages on the island and the game steering every figure, a
+player with a village first guards it and goes raiding when nobody has come
+near for a while (whoever moved the fog goes at once). About three quarters
+of what may be taken is carried off when two players raid each other alone,
+and about nine tenths at a full table; two teams with a village each take
+about a quarter of it from each other.
+
+When the game steers every figure, a raid of a minute on one village lasts
+about 50 seconds and always reaches the fog. A raid on a hut comes away with a card of the
 stores about nine times in ten, and at a table of three about three quarters
 of those cards go to whoever moved the fog. Nearly always both cards out of
 the wrecks come home; the defenders get about one of the two when one side
@@ -224,10 +257,12 @@ in a raid shorter than a table can choose.
 
 While a table waits in the lobby, everybody who has sat down has a **Practice
 raid** button under their character (when raids are fought live). It asks
-whether you want to raid or to defend, and then puts your character on the
-island with two bots: as the raider you and one bot raid the third, as the
-defender the two of them raid you. It is a raid on a keep (at most 2 cards),
-with the wrecks and the fog, and it lasts as long as the table's raids.
+whether you want to raid, to defend or to try two villages, and then puts
+your character on the island with two bots: as the raider you and one bot
+raid the third, as the defender the two of them raid you, and with two
+villages you and one bot have a village each while the third comes from the
+beach. It is a raid on a keep (at most 2 cards from a village), with the
+wrecks and the fog, and it lasts as long as the table's raids.
 
 Nothing is at stake and nothing of it is kept: the fight runs in your own
 browser, with the same code the server runs (`public/arena.js`), and the table

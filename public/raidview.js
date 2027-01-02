@@ -98,13 +98,18 @@ const TideRaidView = (() => {
 
   // ---- a raid on screen
 
-  // o: { plan, seed, sides: [colour of each side], guard, mySide, me, watching,
-  //      figs: [{ hero, color, name, side }], resources: [...], storeColors: [...],
+  // o: { plan, seed, sides: [colour of each side], mySide, me, watching,
+  //      villages: [{ side, color, name }] (whose each village is), home (the village I live in, or -1),
+  //      figs: [{ hero, color, name, side, home }], resources: [...], storeColors: [...],
   //      title, short, hero: { id, name, passive } }
   function open(canvas, o) {
     const ctx = canvas.getContext('2d', { alpha: false });
     const w = o.plan;
-    const isl = X.island(w, { seed: o.seed, sides: o.sides, stores: o.storeColors, beach: A.BEACH });
+    const vils = o.villages || [];
+    const many = w.villages.length > 1;             // several villages: each is marked as its owner's
+    const NS = w.stores.length;                     // (a store has a number below this, a wreck one from this on)
+    const hub = w.mid || w.village;
+    const isl = X.island(w, { seed: o.seed, sides: o.sides, stores: o.storeColors, villages: vils.map((v) => v.color), beach: A.BEACH });
     const ground = canvasOf(isl.ground), foam = isl.foam.map(canvasOf);
     const seaTiles = [0, 1, 2, 3].map((i) => canvasOf(X.seaTile(i)));
     const seaPats = new Map();
@@ -112,10 +117,11 @@ const TideRaidView = (() => {
     let W = 1, H = 1, dpr = 1, K = 6, hk = 4, k = 6, camX = 0, camY = 0, camPX = 0, camPY = 0, shx = 0, shy = 0;
     let safe = { l: 0, t: 0, r: 0, b: 0 };
     let shake = 0, lastT = 0, calm = false;
+    let kept = []; // what lies over the picture (see keepOut)
 
     // what only the eye cares about, for every figure
     const anim = o.figs.map((f, i) => ({
-      ...f, i, x: null, y: null, face: f.side === o.guard ? 1 : -1, walk: i * 1.7, move: 0,
+      ...f, i, x: null, y: null, face: f.home >= 0 ? 1 : -1, walk: i * 1.7, move: 0,
       swingAt: -9, hurtAt: -9, upAt: -9, castAt: -9, blockAt: -9, bornAt: -9, flashAt: -9, handsAt: -9, spinAt: -9,
       down: false, trail: [], trailAt: 0, dustAt: 0, carry: 0, gotAt: -9,
       ring: canvasOf(ringBuf(f.color)), tag: null,
@@ -130,7 +136,8 @@ const TideRaidView = (() => {
     const stowed = w.lands.map(() => -9); // when a card last landed in each side's boat
     const gulls = [];                     // they cross the island now and then
     let gullIn = 1.5 + Math.random() * 3, hurt = 0, whole = true; // whole: all of the island is on the screen
-    let countShown = '', countAt = 0, overAt = 0, cheered = 0, gotShown = 0, gotAt = -9, mapPic = null, mapKey = '', firstT = null;
+    let countShown = '', countAt = 0, overAt = 0, cheered = 0, mapPic = null, mapKey = '', firstT = null;
+    const gotShown = w.villages.map(() => 0), gotAt = w.villages.map(() => -9); // for each village: how many of its cards are gone, and when the last one went
     let haulShown = 0, haulAt = -9, heartsShown = 9, heartAt = -9;
     const confetti = [];                  // it falls over the screen when I have won
     const shouts = [];                    // what is called out across the screen: { s, ink, t }
@@ -322,7 +329,7 @@ const TideRaidView = (() => {
           if (!who || !p) break;
           who.gotAt = t;
           if (stores[e[2]]) stores[e[2]].open = t;
-          const wr = e[2] >= 5 && f.x ? f.x[e[2] - 5] : null; // (from 5 on it is a wreck)
+          const wr = e[2] >= NS && f.x ? f.x[e[2] - NS] : null; // (after the stores come the wrecks)
           const st = wr ? { x: wr[0], y: wr[1] } : w.stores[e[2]];
           if (st) { beams.push({ x0: st.x * U, y0: st.y * U - 8, x1: p.x, y1: p.y - 22, t: 0, life: 0.18, kind: 'card', sea: !!wr, arc: 10, i: who.i }); who.handsAt = t + 0.18; }
           sparks(p.x, p.y - 18, 6, [P.Y, P.W], 40);
@@ -342,13 +349,14 @@ const TideRaidView = (() => {
           break;
         case 'home': {
           if (!who || !p) break;
-          // the card flies to the boat, which rocks when it lands (a defender's, to the middle of the village)
+          // the card flies to the boat, which rocks when it lands (or to the middle of the village, for whoever lives in one)
           const bt = boatAt(who.side), sea = !!e[3];
           if (bt) {
             beams.push({ x0: p.x, y0: p.y - 20, x1: bt.x, y1: bt.y + 1, t: 0, life: 0.42, kind: 'card', sea, arc: 20, done: () => { sparks(bt.x, bt.y, 8, [P.Y, P.W], 45); wave(bt.x, bt.y + 8, 4, 14, P.W, 0.45); } });
             stowed[who.side] = t + 0.42;
           } else {
-            const vx = w.village.x * U, vy = w.village.y * U;
+            const hv = w.villages[who.home] || w.village;
+            const vx = hv.x * U, vy = hv.y * U;
             beams.push({ x0: p.x, y0: p.y - 20, x1: vx, y1: vy - 2, t: 0, life: 0.3, kind: 'card', sea, arc: 16, done: () => { sparks(vx, vy - 2, 10, [P.U, P.W], 50); wave(vx, vy + 2, 3, 20, P.U, 0.4); } });
           }
           sparks(p.x, p.y - 12, 26, [who.color, P.W, P.Y, P.y], 110, { life: 1 });
@@ -625,7 +633,7 @@ const TideRaidView = (() => {
       anim.forEach((a, i) => {
         const fig = s.figs[i];
         if (!fig) { a.x = null; return; }
-        if (a.x === null) { a.x = fig.x; a.y = fig.y; a.bornAt = t; a.face = fig.x <= w.village.x ? 1 : -1; } // it looks to the village
+        if (a.x === null) { a.x = fig.x; a.y = fig.y; a.bornAt = t; a.face = fig.x <= hub.x ? 1 : -1; } // it looks to the middle
         const dx = fig.x - a.x, dy = fig.y - a.y, d = Math.hypot(dx, dy);
         const speed = dt > 0 ? d / dt : 0;
         const down = !!(fig.flags & F.down);
@@ -670,18 +678,21 @@ const TideRaidView = (() => {
         const ax = x[0] * U, ay = x[1] * U;
         if (!seen(ax, ay, 70)) return;
         if (!x[2]) ringAt(ax, ay, A.STORE * U + 3, P.U, Math.floor(t * 4) % 2 ? 0.75 : 0.3, 4, 1); // here it will come ashore
-        else if (busy.has(5 + i)) ringAt(ax, ay, A.STORE * U + 1 + Math.round(Math.sin(t * 10)), P.Y, 0.9, 3, 1);
+        else if (busy.has(NS + i)) ringAt(ax, ay, A.STORE * U + 1 + Math.round(Math.sin(t * 10)), P.Y, 0.9, 3, 1);
         else if (x[3]) ringAt(ax, ay, A.STORE * U + 2 + Math.round(Math.sin(t * 4) * 1.5), P.U, 0.75, 3, 1);
         const c = textPic('WRECK', x[2] && !x[3] ? P.g : P.U, P.k);
         if (c) centre(c, ax, ay + 16, 1, x[2] && !x[3] ? 0.6 : 1);
       });
-      // what is in each store is painted on its mat; whoever defends them also sees how many cards are left
+      // what is in each store is painted on its mat; whoever the village belongs to also sees how many cards are left
+      const poolOf = (v) => (s.pools && s.pools[v]) || null;
+      const spent = (v) => !!(s.vil && s.vil[v] && s.vil[v][3] >= s.vil[v][2]); // all that may go from this village has gone
       w.stores.forEach((st, i) => {
         const ax = Math.round(st.x * U), ay = Math.round(st.y * U);
         if (!seen(ax, ay, 40)) return;
-        const empty = (s.pool && !s.pool[i]) || shut;
-        const n = s.pool ? textPic(String(s.pool[i]), empty ? P.g : P.W, P.k) : null;
-        const c = signPic(o.resources[i]);
+        const pool = poolOf(st.v), r = i % 5;
+        const empty = (pool && !pool[r]) || shut || (many && spent(st.v));
+        const n = pool ? textPic(String(pool[r]), empty ? P.g : P.W, P.k) : null;
+        const c = signPic(o.resources[r]);
         const x0 = ax - (n ? (c.width + 1 + n.width) / 2 : c.width / 2);
         ctx.globalAlpha = empty ? 0.45 : 1;
         ctx.drawImage(c, sx(x0), sy(ay + 3), c.width * k, c.height * k);
@@ -710,9 +721,17 @@ const TideRaidView = (() => {
         }
       });
 
-      // whoever defends the stores brings a card out of a wreck to the middle of the village
-      if (me && o.mySide === o.guard && me.carry && (me.flags & F.sea) && !s.over) {
-        const vx = w.village.x * U, vy = w.village.y * U, bob = Math.round(Math.abs(Math.sin(t * 6)) * 3);
+      // whose each village is, written in the middle of it (where there are several)
+      if (many) w.villages.forEach((v, i) => {
+        const own = vils[i] || {}, home = i === o.home, ours = !home && o.mySide >= 0 && own.side === o.mySide;
+        if (!seen(v.x * U, v.y * U, 60) || (home && me && me.carry && !s.over)) return;
+        const c = textPic(home ? 'YOURS' : String(own.name || '').toUpperCase().slice(0, 10), home ? P.Y : P.W, P.k);
+        if (c) centre(c, v.x * U, v.y * U + 2, 1, home || ours ? 1 : 0.85);
+      });
+      // whoever lives in a village brings a card to the middle of it
+      if (me && o.home >= 0 && me.carry && !s.over) {
+        const hv = w.villages[o.home] || w.village;
+        const vx = hv.x * U, vy = hv.y * U, bob = Math.round(Math.abs(Math.sin(t * 6)) * 3);
         ringAt(vx, vy, A.DROP * U, P.Y, 0.85, 3, 1);
         centre(pic('mine'), vx, vy - 9 - bob, 2, 1);
       }
@@ -725,7 +744,7 @@ const TideRaidView = (() => {
       }
       for (const hh of w.huts) {
         const ax = Math.round(hh.x * U), ay = Math.round(hh.y * U);
-        if (seen(ax, ay, 50)) list.push({ y: ay + hh.r * U * 0.5, z: 0, draw: () => stand(pic('hut', o.sides[o.guard]), ax, ay + Math.round(hh.r * U * 0.62)) });
+        if (seen(ax, ay, 50)) list.push({ y: ay + hh.r * U * 0.5, z: 0, draw: () => stand(pic('hut', (vils[hh.v || 0] || {}).color), ax, ay + Math.round(hh.r * U * 0.62)) });
       }
       w.lands.forEach((l, side) => {
         if (!l) return;
@@ -738,13 +757,13 @@ const TideRaidView = (() => {
       w.stores.forEach((st, i) => {
         const ax = Math.round(st.x * U), ay = Math.round(st.y * U);
         if (!seen(ax, ay, 40)) return;
-        const empty = s.pool && !s.pool[i];
+        const pool = poolOf(st.v), empty = !!pool && !pool[i % 5];
         const open = !shut && (busy.has(i) || t - stores[i].open < 0.7 || empty);
         const shakeX = busy.has(i) && !shut ? Math.round(Math.sin(t * 40)) : 0;
         list.push({ y: ay - 3, z: 0, draw: () => {
           tile(open ? (empty || t - stores[i].open < 0.7 ? X.TILES.chestOpen : X.TILES.chestAjar) : X.TILES.chest, ax + shakeX, ay + 1, 8, 15);
           if (shut) { // a lock on it, which drops into place
-            const u = shutSince === null ? 1 : clamp((t - shutSince - i * 0.05) / 0.18, 0, 1);
+            const u = shutSince === null ? 1 : clamp((t - shutSince - (i % 5) * 0.05) / 0.18, 0, 1);
             if (u > 0) centre(pic('lock'), ax, ay - 6 - Math.round((1 - u) * 8), 1, 1);
           }
         } });
@@ -773,7 +792,7 @@ const TideRaidView = (() => {
           } });
           return;
         }
-        const taking = busy.has(5 + i), empty = !x[3];
+        const taking = busy.has(NS + i), empty = !x[3];
         const thud = wrecked[i] !== undefined && t - wrecked[i] < 0.25 ? Math.round(Math.sin(((t - wrecked[i]) / 0.25) * Math.PI) * 3) : 0; // it is thrown up the sand
         list.push({ y: ay - 7, z: 0, draw: () => {
           stand(c, ax, ay + 5 - thud);
@@ -1142,25 +1161,29 @@ const TideRaidView = (() => {
       }
 
       // what has been carried off: out of the stores (of what the raid may take), and of what the sea brings
-      if (s.got !== gotShown) { if (s.got > gotShown) gotAt = t; gotShown = s.got; }
+      // (one group of slots for each village, with a line under it in its owner's colour where there are several)
+      const groups = s.vil && s.vil.length ? s.vil.map((v, i) => ({ cap: v[2], got: v[3], color: many && vils[i] ? vils[i].color : null })) : [{ cap: s.cap, got: s.got, color: null }];
+      groups.forEach((g, i) => { if (g.got !== gotShown[i]) { if (g.got > gotShown[i]) gotAt[i] = t; gotShown[i] = g.got; } });
+      const shownGroups = groups.filter((g) => g.cap > 0), GAP = 4;
+      const storeCols = shownGroups.reduce((n, g) => n + g.cap, 0), storeW = storeCols * 12 + Math.max(0, shownGroups.length - 1) * GAP;
       if ((s.hauled || 0) !== haulShown) { if (s.hauled > haulShown) haulAt = t; haulShown = s.hauled || 0; }
       const showMap = o.watching ? !whole : s.cam.z > 0.8;
       const mapSize = 38;
       const wrecks = s.wrecks || [], seaCards = wrecks.reduce((n, x) => n + (x[6] || 1), 0);
       const LW = 25; // in front of each row: what it is, and how long until it changes
-      const cols = Math.max(s.cap, seaCards), pw = cols * 12 + LW + 2, ph = seaCards ? 31 : 16;
+      const pw = Math.max(storeW, seaCards * 12) + LW + 2, ph = seaCards ? 31 : 16;
       let lx = R - (showMap ? mapSize + 4 : 0) - pw, ly = T;
       // on a narrow screen it would lie on the clock: then it goes under the small map
       const crowded = showMap && lx - 2 < mid + cw / 2 + 3;
       if (crowded) { lx = R - pw; ly = T + mapSize + 3; }
       panel(lx, ly, pw, ph);
-      const slots = (n, got, y, at, full, slot) => {
+      const slots = (n, got, y, at, full, slot, x0 = 0) => {
         for (let i = 0; i < n; i++) {
           const on = i < got, pop = on && i === got - 1 && t - at < 0.25 ? 2 : 1;
           const c = pic(on ? full : slot);
           const ww = c.width * hk * pop, hh = c.height * hk * pop;
           ctx.globalAlpha = on ? 1 : 0.55;
-          ctx.drawImage(c, hx(lx + LW + i * 12 + 6) - Math.round(ww / 2), hx(y + 8) - Math.round(hh / 2), ww, hh);
+          ctx.drawImage(c, hx(lx + LW + x0 + i * 12 + 6) - Math.round(ww / 2), hx(y + 8) - Math.round(hh / 2), ww, hh);
           ctx.globalAlpha = 1;
         }
       };
@@ -1174,7 +1197,16 @@ const TideRaidView = (() => {
       };
       const shutIn = s.shutIn === undefined ? null : s.shutIn, open = shutIn !== null && shutIn > 0 && !s.over;
       lead(ly, 'lock', open ? 0.5 : 1, open ? Math.ceil(shutIn / 1000) : 0, shutIn <= 5000 && Math.floor(t * 4) % 2 ? P.R : P.Y);
-      slots(s.cap, s.got, ly, gotAt, 'cardBack', 'cardSlot');
+      let gx0 = 0;
+      groups.forEach((g, i) => {
+        if (!g.cap) return;
+        slots(g.cap, g.got, ly, gotAt[i], 'cardBack', 'cardSlot', gx0);
+        if (g.color) { // whose village these are out of
+          ctx.fillStyle = P.k; ctx.fillRect(hx(lx + LW + gx0), hx(ly + 13), hx(g.cap * 12), hx(3));
+          ctx.fillStyle = g.color; ctx.fillRect(hx(lx + LW + gx0 + 1), hx(ly + 14), hx(g.cap * 12 - 2), hx(1));
+        }
+        gx0 += g.cap * 12 + GAP;
+      });
       if (seaCards) {
         const ashore = wrecks.some((x) => x[2] && x[3]), next = s.over ? null : wrecks.find((x) => !x[2]);
         lead(ly + 15, 'wreckIcon', ashore ? (Math.floor(t * 4) % 2 ? 1 : 0.55) : 0.5, next ? Math.ceil(next[4] / 1000) : 0, P.U); // (it blinks while there is a card to be had)
@@ -1285,25 +1317,39 @@ const TideRaidView = (() => {
         }
       }
 
-      // an arrow at the edge of the screen, to what I am after: it points one of eight ways, so that it stays crisp
-      if (s.target && !s.over && s.cam.z > 0.8) {
-        const dx = s.target.x * U * k - camPX, dy = s.target.y * U * k - camPY;
+      // arrows at the edge of the screen, to what I am after and to the villages of the others (each in its
+      // owner's colour): one points one of eight ways, so that it stays crisp
+      const arrows = s.over || s.cam.z <= 0.8 ? [] : (s.targets || (s.target ? [s.target] : []));
+      const placed = []; // where the ones before it are: two that point the same way move apart
+      for (const g of arrows) {
+        const dx = g.x * U * k - camPX, dy = g.y * U * k - camPY;
         const x0 = hx(safe.l + 20), x1 = W - hx(safe.r + 20), y0 = hx(T + 44), y1 = hx(B - 22);
         const px0 = W / 2 + dx, py0 = H / 2 + dy;
-        if (px0 < hx(4) || px0 > W - hx(4) || py0 < hx(4) || py0 > H - hx(4)) { // only when it is off the screen
-          // where the line from the middle of the screen to it leaves the part of the screen that is clear
-          const f = Math.min(dx > 0 ? (x1 - W / 2) / dx : dx < 0 ? (x0 - W / 2) / dx : 9, dy > 0 ? (y1 - H / 2) / dy : dy < 0 ? (y0 - H / 2) / dy : 9);
-          const px = W / 2 + dx * f, py = H / 2 + dy * f;
-          const dir = ((Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) % 8) + 8) % 8;
-          const c = pic(dir % 2 ? 'pointerD' : 'pointer'), bob = Math.round(Math.abs(Math.sin(t * 6)) * 2) * hk;
-          ctx.save();
-          ctx.translate(Math.round(px), Math.round(py));
-          ctx.rotate((dir - (dir % 2)) * (Math.PI / 4));
-          ctx.drawImage(c, -Math.round((c.width * hk) / 2) + (dir % 2 ? Math.round(bob * 0.7) : bob), -Math.round((c.height * hk) / 2) + (dir % 2 ? Math.round(bob * 0.7) : 0), c.width * hk, c.height * hk);
-          ctx.restore();
-          const tw = widthOf(s.target.text);
-          write(s.target.text, clamp(px / hk - tw / 2, L, R - tw), clamp(py / hk + (dy < 0 ? 8 : -13), T + 40, B - 8), P.Y);
+        if (!(px0 < hx(4) || px0 > W - hx(4) || py0 < hx(4) || py0 > H - hx(4))) continue; // only when it is off the screen
+        // where the line from the middle of the screen to it leaves the part of the screen that is clear
+        const f = Math.min(dx > 0 ? (x1 - W / 2) / dx : dx < 0 ? (x0 - W / 2) / dx : 9, dy > 0 ? (y1 - H / 2) / dy : dy < 0 ? (y0 - H / 2) / dy : 9);
+        let px = W / 2 + dx * f, py = H / 2 + dy * f;
+        const onSide = Math.abs(px - x0) < 1 || Math.abs(px - x1) < 1; // (it is on the left or right edge: then it moves up or down)
+        for (const q of placed) {
+          if (Math.abs(q.x - px) < hx(34) && Math.abs(q.y - py) < hx(20)) { if (onSide) py = clamp(q.y + hx(20), y0, y1); else px = clamp(q.x + hx(40), x0, x1); }
         }
+        // not under a thumb: out of the stick or the buttons, sideways where it points up or down, and up otherwise
+        for (const r of kept) {
+          const rx0 = r.x * dpr - hx(8), rx1 = (r.x + r.w) * dpr + hx(8), ry0 = r.y * dpr - hx(10);
+          if (px < rx0 || px > rx1 || py < ry0) continue;
+          if (Math.abs(dy) > Math.abs(dx)) px = clamp(rx0 + rx1 < W ? rx1 : rx0, x0, x1); else py = clamp(ry0, y0, y1);
+        }
+        placed.push({ x: px, y: py });
+        const dir = ((Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) % 8) + 8) % 8;
+        const c = g.color ? pic(dir % 2 ? 'pointerTD' : 'pointerT', g.color) : pic(dir % 2 ? 'pointerD' : 'pointer');
+        const bob = g.still ? 0 : Math.round(Math.abs(Math.sin(t * 6)) * 2) * hk;
+        ctx.save();
+        ctx.translate(Math.round(px), Math.round(py));
+        ctx.rotate((dir - (dir % 2)) * (Math.PI / 4));
+        ctx.drawImage(c, -Math.round((c.width * hk) / 2) + (dir % 2 ? Math.round(bob * 0.7) : bob), -Math.round((c.height * hk) / 2) + (dir % 2 ? Math.round(bob * 0.7) : 0), c.width * hk, c.height * hk);
+        ctx.restore();
+        const tw = widthOf(g.text);
+        write(g.text, clamp(px / hk - tw / 2, L, R - tw), clamp(py / hk + (dy < 0 ? 8 : -13), T + 40, B - 8), g.color ? P.W : P.Y);
       }
 
       // I have been hit: the edge of the screen says so
@@ -1393,7 +1439,9 @@ const TideRaidView = (() => {
       if (anim[i]) anim[i].castAt = lastT;
     }
 
-    return { resize, frame, event, swing, cast, at, ready };
+    // Where the thumbs are (the stick, the buttons), in the page's own pixels from the corner of the picture: an arrow keeps out of there.
+    function keepOut(rects) { kept = (rects || []).filter((r) => r && r.w > 0 && r.h > 0); }
+    return { resize, frame, event, swing, cast, at, ready, keepOut };
   }
 
   // ---- the buttons and the stick: small pictures of their own

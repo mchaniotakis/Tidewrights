@@ -2023,7 +2023,7 @@ function renderPlayers() {
       onclick: () => openModal({ type: 'player', i }),
     },
       (discarding || dueling || raiding || offline) && h('span', { class: 'wait', text: discarding ? 'Discarding' : dueling ? (g.duel.strike.who.includes(i) ? 'Striking' : 'Guarding')
-        : raiding ? (g.skirmish.sides[g.skirmish.guard].includes(i) ? 'Defending' : 'Raiding') : 'Offline' }),
+        : raiding ? (g.skirmish.hosts.some((o) => g.skirmish.sides[o.side].includes(i)) ? 'Defending' : 'Raiding') : 'Offline' }),
       h('div', { class: 'head' },
         h('span', { class: 'dot', style: 'background:' + colorOf(p) }),
         h('span', { class: 'pname' }, p.name, i === g.you && h('small', { text: ' (you)' }), allyOf(g, i) && h('small', { text: ' (ally)' }), p.bot && h('small', { text: ' \u00B7 bot' })),
@@ -2161,7 +2161,8 @@ function statusOf(g) {
   }
   if (t.step === 'skirmish' && g.skirmish) {
     const k = g.skirmish;
-    return { text: (k.leader === me ? 'You raid ' : name(k.leader) + ' raids ') + (k.victim === me ? 'you' : name(k.victim)) + ': the fight is on', wait: !k.role };
+    const prey = k.hosts.filter((o) => o.side !== k.lead).map((o) => (o.pi === me ? 'you' : name(o.pi)));
+    return { text: (k.leader === me ? 'You raid ' : name(k.leader) + ' raids ') + listOf(prey) + ': the fight is on', wait: !k.role };
   }
   if (g.current === me) {
     if (t.step === 'roll') return { text: 'Your turn. Roll the dice!' };
@@ -2426,9 +2427,8 @@ function modalDiscard(g) {
 
 function modalRaid(g) {
   return sheet('Who do you raid?', 'fog', [
-    h('p', { text: g.options.raids === 'live' ? (g.players.length > 2
-      ? 'Everybody lands on their island for ' + raidSecs() + ' seconds, and you land nearest the stores. A card belongs to whoever carries it to their own beach.'
-      : 'You land on their island for ' + raidSecs() + ' seconds, and you keep what you carry back to your beach.')
+    // (a live raid is on every village of the tile and asks nobody: this is only seen in a game that was saved while it asked)
+    h('p', { text: g.options.raids === 'live' ? 'The raid lasts ' + raidSecs() + ' seconds, and everybody with a building on that tile has a village in it, whoever you pick.'
       : g.options.raids === 'duel' ? 'You raid their stores: you strike, they guard.' : 'You take one random card from them.' }),
     h('div', { class: 'choice' }, g.turn.raidTargets.map((i) => {
       const p = g.players[i];
@@ -2698,29 +2698,39 @@ function heroIcon(id, size = 1) {
   });
 }
 // One of our own small pictures (an ability's icon, say), enlarged by whole pixels.
-function pixIcon(name, size = 2) {
-  const b = TidePixels.art(name);
-  return h('img', { class: 'px', alt: '', src: TideRaidView.url(name), width: b.w * size, height: b.h * size });
+function pixIcon(name, size = 2, team) { // (`team`: a side's colour, for a picture that has one)
+  const b = TidePixels.art(name, team);
+  return h('img', { class: 'px', alt: '', src: TideRaidView.url(name, team), width: b.w * size, height: b.h * size });
 }
 const inkOn = (p) => (p.color === 'white' || p.color === 'orange' ? '#2a2f38' : '#f6f2e6');
+// 'Ann', 'Ann and Ben', 'Ann, Ben and Cy'.
+const listOf = (names) => (names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]);
 
 function openArena(g, f) {
   const box = $('#arena');
   const w = A.planOf(f);
   const me = g.you >= 0 ? f.who.findIndex((x) => x[0] === g.you) : -1;
   const side = me < 0 ? -1 : f.who[me][1];
-  const guard = side >= 0 && side === f.guard;
+  const first = (s) => (f.who.find((x) => x[1] === s) || f.who[0])[0];
+  // The villages on the island: whose each is, and on which side. Whoever lives in one carries what they take to the middle of it.
+  const vil = Array.isArray(f.vil) && f.vil.length ? f.vil : [[first(f.guard), f.guard, f.cap, f.got]];
+  const many = vil.length > 1;
+  const homeOf = (x) => (Number.isInteger(x[4]) ? x[4] : x[1] === f.guard ? 0 : -1);
+  const home = me < 0 ? -1 : homeOf(f.who[me]);
+  const guard = home >= 0;
   const heroOf = (i) => A.HERO_IDS[f.who[i][2]] || A.HERO_IDS[0];
   const hero = me < 0 ? null : heroOf(me);
   const kit = hero ? A.HEROES[hero] : null;
   const sk = g.skirmish && g.skirmish.id === f.id ? g.skirmish : null;
-  const first = (s) => (f.who.find((x) => x[1] === s) || f.who[0])[0];
-  const leader = g.players[sk ? sk.leader : first(f.lead)], victim = g.players[sk ? sk.victim : first(f.guard)];
+  const leader = g.players[sk ? sk.leader : first(f.lead)], victim = g.players[vil[0][0]];
   const you = g.players[g.you];
+  // Whom the raid is on: every village that is not on the side of whoever moved the fog.
+  const prey = vil.filter((v) => v[1] !== f.lead).map((v) => g.players[v[0]]);
+  const preyNames = listOf(prey.map((p) => (p === you ? 'you' : p.name))), onMe = prey.includes(you);
   const drill = g.practice || null; // a practice raid, run on this page (see startPractice)
-  const title = drill ? (leader === you ? 'Practice raid on ' + victim.name : 'Practice: ' + leader.name + ' raids you!')
-    : leader === you ? 'Your raid on ' + victim.name : leader.name + ' raids ' + (victim === you ? 'you!' : victim.name);
-  const short = drill ? 'Practice' : leader === you ? 'Your raid' : victim === you ? 'Raid on you!' : 'Raid on ' + victim.name;
+  const title = drill ? (many ? 'Practice: two villages' : leader === you ? 'Practice raid on ' + victim.name : 'Practice: ' + leader.name + ' raids you!')
+    : leader === you ? 'Your raid on ' + preyNames : leader.name + ' raids ' + preyNames + (onMe ? '!' : '');
+  const short = drill ? 'Practice' : leader === you ? 'Your raid' : onMe ? 'Raid on you!' : prey.length === 1 ? 'Raid on ' + prey[0].name : 'Raid';
   const nameOf = (x) => (x[0] === g.you ? 'You' : g.players[x[0]].name);
   const touch = !(window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches); // thumbs, not keys
 
@@ -2745,24 +2755,25 @@ function openArena(g, f) {
   box.oncontextmenu = (e) => e.preventDefault();
   box.onpointerdown = null;
   const pix = TideRaidView.open(view, {
-    plan: w, seed: f.id, guard: f.guard, mySide: side, me, watching: me < 0,
+    plan: w, seed: f.id, mySide: side, me, watching: me < 0, home,
+    villages: vil.map((v) => ({ side: v[1], color: colorOf(g.players[v[0]]), name: g.players[v[0]].name })),
     sides: w.lands.map((l, s) => colorOf(g.players[first(s)])),
     sideNames: w.lands.map((l, s) => f.who.filter((x) => x[1] === s).map(nameOf).join(' & ')),
     figs: f.who.map((x, i) => {
       const p = g.players[x[0]];
       const up = A.trainOf(x[3] || 0); // what this figure has learned: a heart more, and a star for each
-      return { hero: heroOf(i), color: colorOf(p), ink: inkOn(p), name: p.name, side: x[1], ally: side >= 0 && x[1] === side && i !== me, maxHearts: A.HEARTS + (up.includes('heart') ? 1 : 0), stars: up.length };
+      return { hero: heroOf(i), color: colorOf(p), ink: inkOn(p), name: p.name, side: x[1], home: homeOf(x), ally: side >= 0 && x[1] === side && i !== me, maxHearts: A.HEARTS + (up.includes('heart') ? 1 : 0), stars: up.length };
     }),
     resources: rules.resources, storeColors: rules.resources.map((r) => rules.terrain[rules.terrainByResource[r]].a),
     title, short, hero: hero && { id: hero, name: kit.name, passive: kit.passive[0], text: A.trainOf((f.who[me] || [])[3] || 0).includes('trait') ? kit.master : kit.passive[1] },
   });
   const mine = me < 0 ? null : f.f[me] || [w.c.x, w.c.y];
   ar = {
-    id: f.id, box, view, probe, pix, w, me, side, guard, hero, kit, who: f.who, first, players: g.players, names: f.who.map(nameOf), touch, btn, px: 3,
+    id: f.id, box, view, probe, pix, w, me, side, guard, home, many, hero, kit, who: f.who, first, players: g.players, names: f.who.map(nameOf), touch, btn, px: 3,
     practice: drill, run: f.run, link: null, delay: A.TICK_MS + 10, shown: f.t,
     stick: { el: stick, id: null, ox: 0, oy: 0, dx: 0, dy: 0, rest: null }, // the thumb stick: which finger holds it, where it was put down, which way it leans
     vw: 0, vh: 0, left: 0, top: 0, cam: { x: w.c.x, y: w.c.y }, zoomed: true, frames: [], lags: [],
-    fig: me < 0 ? null : { i: me, x: mine[0], y: mine[1], tx: mine[0], ty: mine[1], dx: 0, dy: 1, carry: null, side, hero, w, haste: 0, slow: 0, root: 0,
+    fig: me < 0 ? null : { i: me, x: mine[0], y: mine[1], tx: mine[0], ty: mine[1], dx: 0, dy: 1, carry: null, side, home, hero, w, haste: 0, slow: 0, root: 0,
       up: Object.fromEntries(A.trainOf(f.who[me][3] || 0).map((k) => [k, true])) }, // (what I have learned: it changes how far I reach and how fast I am)
     mine: false,    // I have steered my figure (until then, and when I am away, the server's word is shown as it is)
     inputs: [], corrected: null, queued: [0, 0, 0], // strike, small, big
@@ -2824,6 +2835,8 @@ function arenaFit() {
   ar.pix.resize(r.width, r.height, dpr, { l: px(cs.paddingLeft), t: px(cs.paddingTop), r: px(cs.paddingRight) + (ar.me < 0 || ar.practice ? 44 : 0), b: px(cs.paddingBottom) });
   ar.px = Math.max(2, Math.round(3 * dpr)) / dpr; // a pixel of a button's picture, in pixels of the page
   arenaRepaint();
+  // where the stick and the buttons lie over the picture: the arrows at its edge keep out of there
+  ar.pix.keepOut([...ar.box.querySelectorAll('.ar-pad, .ar-stick')].map((el) => { const q = el.getBoundingClientRect(); return { x: q.left - r.left, y: q.top - r.top, w: q.width, h: q.height }; }));
 }
 const arenaRepaint = () => { if (ar.btn) for (const el of Object.values(ar.btn)) el.dataset.k = ''; };
 
@@ -3182,7 +3195,11 @@ function arenaGoal(f, sf) {
   if (!sf) return '';
   const F = A.FLAG;
   const name = (i) => ar.names[i];
-  if (f.ph === 0) return ar.guard ? 'They are coming for your stores. Get ready!' : 'Get ready: take a card, and carry it to your beach.';
+  const many = ar.many, vil = f.vil || [];
+  if (f.ph === 0) {
+    if (many) return ar.guard ? 'Guard your stores, or raid a neighbour. What you take goes to the middle of your village.' : 'Get ready: take a card from any village, and carry it to your beach.';
+    return ar.guard ? 'They are coming for your stores. Get ready!' : 'Get ready: take a card, and carry it to your beach.';
+  }
   if ((sf[2] & F.auto) && !ar.mine) return 'The game is steering your figure. Walk to take over.';
   if (sf[2] & F.away) return 'No hearts left: you are back ' + (ar.guard ? 'in your village' : 'on your beach') + ' for a moment.';
   if (sf[2] & F.down) return 'Knocked down!';
@@ -3200,6 +3217,21 @@ function arenaGoal(f, sf) {
     if (coming) return coming[4] <= 8000 ? 'A wreck is coming in. Be there first!' : ((f.x || []).some((x) => x[2]) ? 'Another wreck' : 'A wreck') + ' will come ashore soon.';
     return '';
   };
+  if (many) {
+    // Several villages: whoever has one guards it or raids a neighbour, and anybody else raids whom they like.
+    const ours = (v) => v > 0 && vil[v - 1] && vil[v - 1][1] === ar.side; // (a card out of a village of my side: they are counted from 1)
+    if (sf[3]) return (sf[2] & F.sea ? 'You have a card from the wreck' : 'You have a card') + (ar.guard ? ': carry it to the middle of your village!' : ': run to your beach!');
+    if (f.c.some((c) => ours(c[4]))) return 'A card of yours is on the ground: touch it to put it back.';
+    const thief = carriers.find((i) => f.who[i][1] !== ar.side && ours(f.f[i][13]));
+    if (thief !== undefined) return 'Stop ' + name(thief) + ': a hit knocks your card out of their hands.';
+    if (f.c.length) return 'A card is on the ground: grab it!';
+    const open = !shut && vil.some((v) => v[1] !== ar.side && v[3] < v[2]);   // a village I can still take from
+    const atRisk = !shut && vil.some((v) => v[1] === ar.side && v[3] < v[2]); // mine can still lose a card
+    if (open && ar.guard) return atRisk ? 'Guard your stores, or raid a neighbour: stand at one of their chests.' : 'Your village has nothing more to lose. Raid a neighbour: stand at one of their chests.';
+    if (open) return 'Stand at a chest to take a card.';
+    if (atRisk) return 'Defend your stores until they are shut: strike whoever comes for a card.';
+    return sea() || (shut ? 'The stores are shut.' : '');
+  }
   if (ar.guard) {
     if (sf[3]) return 'You have a card from the wreck: carry it to the middle of your village!';
     if (f.c.some((c) => !c[3])) return 'A card is on the ground: touch it to put it back.';
@@ -3217,17 +3249,29 @@ function arenaTarget(f, sf) {
   if (ar.me < 0 || !sf || f.ph === 2) return null;
   const me = ar.fig;
   const near = (list) => list.reduce((best, o) => (!best || Math.hypot(o.x - me.x, o.y - me.y) < Math.hypot(best.x - me.x, best.y - me.y) ? o : best), null);
-  if (sf[3]) return ar.guard ? { x: ar.w.village.x, y: ar.w.village.y, text: 'Your village' } : { ...A.homePoint(me), text: 'Your beach' };
+  if (sf[3]) { const v = ar.w.villages[ar.home]; return v ? { x: v.x, y: v.y, text: 'Your village' } : { ...A.homePoint(me), text: 'Your beach' }; }
   const loose = near(f.c.map((c) => ({ x: c[0], y: c[1] })));
   if (loose) return { ...loose, text: 'Card' };
   const carrier = near(f.f.map((x, i) => (x && x[3] && f.who[i][1] !== ar.side ? { x: x[0], y: x[1] } : null)).filter(Boolean));
   if (carrier) return { ...carrier, text: 'Card' };
   if (f.f.some((x, i) => x && x[3] && i !== ar.me)) return null; // my teammate has it
   const shut = f.t >= f.shut;
-  if (!shut && f.got < f.cap) return ar.guard ? null : { x: ar.w.village.x, y: ar.w.village.y, text: 'Chests' };
+  if (!shut && f.got < f.cap) return ar.guard || ar.many ? null : { x: ar.w.village.x, y: ar.w.village.y, text: 'Chests' }; // (several villages have arrows of their own)
   // nothing (more) to be had from the stores: to the wreck, or to where the next one comes ashore
   const wreck = near((f.x || []).filter((x) => (x[2] ? x[3] : x[4] <= 8000)).map((x) => ({ x: x[0], y: x[1] })));
   return wreck ? { ...wreck, text: 'Wreck' } : null;
+}
+// All the arrows: that one, and with several villages on the island one to each village that can still
+// lose a card, in its owner's colour, so that everybody finds the others' stores (and the way back to their own).
+function arenaTargets(f, sf) {
+  const main = arenaTarget(f, sf), out = main ? [main] : [];
+  if (ar.me < 0 || !sf || f.ph === 2 || !ar.many || sf[3] || f.t >= f.shut) return out;
+  (f.vil || []).forEach((v, i) => {
+    const at = ar.w.villages[i], p = ar.players[v[0]];
+    if (!at || !p || v[3] >= v[2]) return;
+    out.push({ x: at.x, y: at.y, text: i === ar.home ? 'Your village' : p.name, color: colorOf(p), still: true });
+  });
+  return out;
 }
 
 // Paints one of the three buttons anew, when what it shows has changed.
@@ -3309,7 +3353,7 @@ function arenaDraw() {
   const held = sf ? arenaHeld(f, false) : 'wait', mute = sf ? arenaHeld(f, true) : 'wait';
   ar.pix.frame({
     now, dt, calm: calm(), figs, cards: f.c, walls: arenaWalls(f),
-    clouds: ar.casts[1]?.cloud ? [...f.k, ar.casts[1].cloud] : f.k, pool: f.pool || null,
+    clouds: ar.casts[1]?.cloud ? [...f.k, ar.casts[1].cloud] : f.k, pools: f.pools || null, vil: f.vil || null,
     got: f.got, cap: f.cap, left: clamp(f.n - Math.max(0, clock), 0, f.n), total: f.n, cam,
     // the stores are shut after so long, the fog comes after so long, and what the sea brings
     hearts: A.HEARTS, wrecks: f.x || [], hauled: f.hauled || 0,
@@ -3319,7 +3363,7 @@ function arenaDraw() {
     how: sf && !ar.over && !ar.mine && clock > -2200 && clock < 6000
       ? (ar.touch ? 'Left thumb walks \u00B7 right thumb strikes' : 'Arrow keys or WASD walk \u00B7 Space strikes \u00B7 Q and E are your abilities') : '',
     count: ar.over ? '' : clock < 0 ? String(Math.ceil(-clock / 1000)) : clock < 700 ? 'GO!' : '',
-    target: ar.over || ar.zoomed || !sf ? null : arenaTarget(f, sf),
+    targets: ar.over || ar.zoomed || !sf ? [] : arenaTargets(f, sf),
     over: ar.result,
     leave: ar.leaving ? (now - ar.leaving) / 280 : undefined,
   });
@@ -3375,7 +3419,7 @@ function arenaEvents(f, events) {
       case 'block': tone([330, 330], 0.04, 0.06); break;
       case 'grab':
         if (ar.side >= 0) tone(mine(e[1]) ? [660, 880] : [440, 370], 0.06, 0.07);
-        if (ar.guard) buzz(40);
+        { const st = ar.w.stores[e[2]], v = st && f.vil ? f.vil[st.v] : null; if (ar.guard && (v ? v[1] === ar.side : !ar.many)) buzz(40); } // (one of my own stores)
         break;
       case 'pick': if (e[1] === me) tone([660, 880], 0.06, 0.09); break;
       case 'back': tone(ar.guard ? [523, 659] : [392, 330], 0.07, 0.08); break;
@@ -3406,7 +3450,8 @@ function arenaOver(f) {
   ar.ptr = null;
   stickUp();
   const mine = ar.me >= 0 && f.f[ar.me] ? f.f.reduce((n, x, i) => n + (x && f.who[i][1] === ar.side ? x[9] + (x[11] || 0) : 0), 0) : 0; // out of the stores, and out of the wrecks
-  const won = ar.me < 0 ? null : ar.guard ? f.got === 0 : mine > 0;
+  const lost = (f.vil || []).reduce((n, v) => n + (v[1] === ar.side ? v[3] : 0), 0); // out of my side's own stores
+  const won = ar.me < 0 ? null : ar.many && ar.guard ? (!lost || mine > lost ? true : mine < lost ? false : null) : ar.guard ? f.got === 0 : mine > 0;
   if (won === true) tone([523, 659, 784], 0.1);
   else if (won === false) { tone([392, 311], 0.16); if (ar.guard) buzz(200); }
   else tone([440, 523], 0.1, 0.06);
@@ -3437,10 +3482,16 @@ function arenaBanner() {
   const mine = took.filter((x) => x.side === ar.side).reduce((s, x) => s + x.n + x.sea, 0);
   const mineOnly = took.filter((x) => x.pi === g.you).reduce((s, x) => s + x.n + x.sea, 0);
   const name = (pi) => (pi === g.you ? 'You' : g.players[pi] ? g.players[pi].name : 'Somebody');
-  const victim = g.players[(last || g.skirmish || {}).victim] || g.players[ar.first(f.guard)];
+  const victim = g.players[f.vil && f.vil[0] ? f.vil[0][0] : ar.first(f.guard)];
+  const lost = (f.vil || []).reduce((k, v) => k + (v[1] === ar.side ? v[3] : 0), 0); // out of my side's own stores
   let text, won = null;
-  if (ar.me < 0) text = n ? cards(n) + ' taken from ' + victim.name + '.' : victim.name + ' beats back the raid.';
-  else if (ar.guard) { won = n === 0; text = n ? 'They get away with ' + cards(n) + '.' : 'Raid beaten back!'; }
+  if (ar.me < 0) text = ar.many ? (n ? cards(n) + ' carried off.' : 'Every village beats back the raid.') : n ? cards(n) + ' taken from ' + victim.name + '.' : victim.name + ' beats back the raid.';
+  else if (ar.many && ar.guard) {
+    // With a village of my own among several: what I kept, and what I took.
+    if (!lost) { won = true; text = mine ? 'Your stores are safe, and you take ' + cards(mine) + '!' : 'Your stores are safe!'; }
+    else if (mine) { won = mine > lost ? true : mine < lost ? false : null; text = 'You lose ' + cards(lost) + ' and take ' + cards(mine) + '.'; }
+    else { won = false; text = 'They get away with ' + cards(lost) + '.'; }
+  } else if (ar.guard) { won = n === 0; text = n ? 'They get away with ' + cards(n) + '.' : 'Raid beaten back!'; }
   else if (mine > 0) { won = true; text = mineOnly ? 'You get away with ' + cards(mineOnly) + '!' : 'Your team gets away with ' + cards(mine) + '!'; }
   else { won = false; text = took.length ? 'The loot goes to somebody else.' : 'Nobody gets away with a card.'; }
   const shown = (list, count, sea) => (last && last.loot ? (list || []).filter((l) => l.pi === count.pi).map((l) => ({ res: l.res || '', sea })) : Array.from({ length: sea ? count.sea : count.n }, () => ({ res: '', sea })));
@@ -3462,7 +3513,8 @@ function arenaBanner() {
 
 const PRACTICE_NAMES = ['Pebble', 'Gull', 'Kelp']; // three, so that two are left whatever the player is called
 
-// `role`: 'raid' (take a card and carry it home) or 'guard' (keep the others away from the stores).
+// `role`: 'raid' (take a card and carry it home), 'guard' (keep the others away from the stores) or
+// 'both' (two villages: guard your own, or raid the neighbour's).
 function startPractice(role) {
   const seat = S.seats.find((s) => s.id === S.you);
   if (ar || S.game || !seat) return;
@@ -3489,7 +3541,7 @@ function startPractice(role) {
     drill.last = now;
     if (sim.over) { // how it went, as the table would hear it: the banner shows which cards
       clearInterval(drill.timer);
-      g.lastSkirmish = { id: sim.id, victim: sim.figures.find((x) => x.guard).pi, ...A.outcome(sim) };
+      g.lastSkirmish = { id: sim.id, ...A.outcome(sim) };
     }
     arenaFrame(picture(), now);
   }, A.TICK_MS);
@@ -3508,13 +3560,14 @@ function practiceSteer(drill, query) {
 function modalPractice() {
   const seat = S.seats.find((s) => s.id === S.you);
   if (!seat || S.game || S.options.raids !== 'live' || !A.isHero(seat.hero)) return null;
-  const role = (id, pic, name, text) => h('button', { class: 'train ability', onclick: () => startPractice(id) },
+  const role = (id, pic, name, text, wide) => h('button', { class: 'train ability' + (wide ? ' wide' : ''), onclick: () => startPractice(id) },
     h('span', { class: 'ability-pic plain' }, pic), h('div', null, h('b', { text: name }), h('div', { class: 'hint', text })));
   return sheet('Practice raid', null, [
     h('p', { text: 'Try the ' + A.HEROES[seat.hero].name + ' against two bots, with nothing at stake. It lasts as long as a raid at this table: ' + (S.options.raidTime || 60) + ' seconds.' }),
     h('div', { class: 'train-list roles' },
       role('raid', heroIcon('chest', 2), 'Raid', 'Take a card from a chest and carry it to your beach.'),
-      role('guard', pixIcon('lock', 3), 'Defend', 'Keep the raiders away from your stores.')),
+      role('guard', pixIcon('lock', 3), 'Defend', 'Keep the raiders away from your stores.'),
+      role('both', pixIcon('hut', 1, colorOf(seat)), 'Two villages', 'You and a neighbour each have one: guard yours, or raid theirs.', true)),
   ]);
 }
 
@@ -3737,19 +3790,20 @@ function modalRules() {
     h('ul', null,
       li(`No tile pays out. Anyone holding more than 8 cards discards down to 8 (each ${rules.terms.keep} stores 1 more).`),
       li('The roller moves the fog to any tile. That tile pays nothing while the fog sits on it.'),
-      li('The roller then raids one ' + (teams ? 'opponent' : 'player') + ' with a building on that tile' + (duels || live ? ': see Raids.' : ' and takes a random card.'))),
+      li(live ? 'Then there is a raid on everybody with a building on that tile: see Raids.'
+        : 'The roller then raids one ' + (teams ? 'opponent' : 'player') + ' with a building on that tile' + (duels ? ': see Raids.' : ' and takes a random card.'))),
     live && [h('h3', { text: 'Raids' }),
       h('ul', null,
-        li('A raid is fought live for ' + raidSecs() + ' seconds on the island of whoever is raided. Everybody at the table is in it, each steering their own character.'),
-        li('The five stores in the middle of the island hold the cards of the player who is raided, one store for each resource. ' + (teams
-          ? 'That player and their teammate defend them. Every other team raids for itself.'
-          : 'That player defends them. Everybody else raids for themselves.')),
-        li('Raiders start on their own beach, and whoever moved the fog lands nearest the stores. Stand in a store for a moment to take a card from it (any card, if that store is empty), then carry it back to your own beach: it is yours.'),
-        li('Anybody can strike anybody who is not on their side. A hit knocks a figure down for a moment, and whoever is hit drops the card they carry. It lies where it fell: another raider who walks over it has it, and a defender who touches it puts it back in its store.'),
-        li('Everybody has ' + A.HEARTS + ' hearts, and a hit costs one. Whoever has none left is carried back to where they landed, is out of the fight for a few seconds, and comes back with all of them.'),
+        li('A raid is fought live for ' + raidSecs() + ' seconds on one island. Everybody at the table is in it, each steering their own character.'),
+        li('Everybody with a building on the fogged tile has a village on the island, in their own colour, with five stores that hold their cards: one store for each resource. That goes for whoever moved the fog as well. One village lies in the middle; two or three lie spread out, on a bigger island.'),
+        li((teams ? 'Whoever has a village starts in it, together with their teammate. ' : 'Whoever has a village starts in it. ') + 'Everybody else lands on a beach of their own, and whoever moved the fog lands nearest the middle.'),
+        li('Everybody can raid every village that is not ' + (teams ? 'their own side\'s' : 'their own') + ': those from the beaches, and those with a village, who can leave it to raid a neighbour. Stand in a store for a moment to take a card from it (any card, if that store is empty), then carry it home: to your own beach, or to the middle of your village if you have one. There it is yours.'),
+        li('Arrows at the edge of the screen show the way to each village that can still lose a card, in its owner\'s colour.'),
+        li('Anybody can strike anybody who is not on their side. A hit knocks a figure down for a moment, and whoever is hit drops the card they carry. It lies where it fell: anybody else who walks over it has it, and whoever it was taken from puts it back in its store by touching it.'),
+        li('Everybody has ' + A.HEARTS + ' hearts, and a hit costs one. Whoever has none left is carried back to where they started, is out of the fight for a few seconds, and comes back with all of them.'),
         li('Your own beach is out of the fight: nobody else can step on it, and nobody there strikes or is struck.'),
-        li(`A ${rules.terms.hut} on the fogged tile lets at most 1 card go in a raid, a ${rules.terms.keep} at most 2. The stores are shut when the first part of the raid is over: if no card has left the island by then, the raid is beaten back. A card that is still on its way when time is up stays with its owner.`),
-        li('Then the sea brings more: twice a wreck comes ashore with a card from the bank in its chest, the first as the stores are shut. That card is for anybody, and it has a blue edge. Raiders carry it to their beach, and whoever defends the island to the middle of their village.'),
+        li(`A ${rules.terms.hut} on the fogged tile lets at most 1 of its owner's cards go in a raid, a ${rules.terms.keep} at most 2, however many villages are on the island. The stores are shut when the first part of the raid is over: if no card has left a village by then, the raid on it is beaten back. A card that is still on its way when time is up stays with its owner.`),
+        li('Then the sea brings more: twice a wreck comes ashore with a card from the bank in its chest, the first as the stores are shut. That card is for anybody, and it has a blue edge. It is carried home like any other card.'),
         li('Towards the end the fog rolls in. From then on you see only who and what is near you or your teammate.'),
         li('On a phone your left thumb walks with the stick, and the three buttons under your right thumb are your strike and your two abilities. On a computer the arrow keys or W, A, S and D walk (or click where to go), and the space bar, Q and E do the rest. The game steers for a bot, and for a player who is away.')),
       h('h3', { text: 'Characters' }),

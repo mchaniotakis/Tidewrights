@@ -151,6 +151,9 @@ const TidePixels = (() => {
     mine: ['kkkkkkkkk', 'kYYYYYYYk', '.kYYYYYk.', '..kYYYk..', '...kYk...', '....k....'],
     pointer: ['...kk......', '...kYk.....', 'kkkkYYk....', 'kYYYYYYk...', 'kYYYYYYYk..', 'kYYYYYYk...', 'kkkkYYk....', '...kYk.....', '...kk......'],
     pointerD: ['kkk......', 'kYYk.....', 'kYYYk....', '.kYYYk.kk', '..kYYYkYk', '...kYYYYk', '....kYYYk', '...kYYYYk', '...kkkkkk'],
+    // the same two in the colour of a side: they point at somebody's village
+    pointerT: ['...kk......', '...kxk.....', 'kkkkxxk....', 'kxxxxxxk...', 'kxxxxxxxk..', 'kxxxxxxk...', 'kkkkxxk....', '...kxk.....', '...kk......'],
+    pointerTD: ['kkk......', 'kxxk.....', 'kxxxk....', '.kxxxk.kk', '..kxxxkxk', '...kxxxxk', '....kxxxk', '...kxxxxk', '...kkkkkk'],
     // sparks and dust
     star: ['..Y..', '.YYY.', 'YYWYY', '.YYY.', '..Y..'],
     spark: ['...W...', '...W...', '..WWW..', 'WWWWWWW', '..WWW..', '...W...', '...W...'],
@@ -457,7 +460,9 @@ const TidePixels = (() => {
 
   // The island of a raid, as arena.js lays it out (`w` is its plan), painted
   // pixel by pixel. `o.sides` gives every side its colour, `o.stores` every
-  // store its colour, `o.seed` makes one island differ from the next. Returns
+  // kind of store its colour, `o.seed` makes one island differ from the next.
+  // Where there are several villages, `o.villages` gives each the colour of its
+  // owner: the kerb around it is laid in that colour. Returns
   // the ground ({ w, h, data }) and what stands on it: palms, bushes and
   // rocks, as { kind, x, y } in paces.
   function island(w, o = {}) {
@@ -468,6 +473,9 @@ const TidePixels = (() => {
     const owner = new Int8Array(N * N).fill(-1);  // whose beach, or which store's mat
     const BEACH = o.beach || 1.8;
     const lands = w.lands.map((l, s) => (l ? { ...l, s } : null)).filter(Boolean);
+    const villages = w.villages && w.villages.length ? w.villages : [w.village];
+    const many = villages.length > 1, hub = w.mid || w.village;
+    const near = new Uint8Array(N * N); // the village each bit of kerb belongs to
     const segDist = (px, py, ax, ay, bx, by) => {
       const t = Math.max(0, Math.min(1, ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2 || 1)));
       return Math.hypot(px - ax - t * (bx - ax), py - ay - t * (by - ay));
@@ -488,23 +496,28 @@ const TidePixels = (() => {
       if (land && d > w.R - BEACH) { zone[i] = ZONE.beach; owner[i] = land.s; continue; }
       const strip = 0.55 + 0.35 * noise(px, py, 22, seed + 5);
       if (d > w.R - strip + rough) { zone[i] = ZONE.sand; continue; }
-      const dv = Math.hypot(x - w.village.x, y - w.village.y);
-      const store = w.stores.findIndex((s) => Math.hypot(x - s.x, y - s.y) <= 0.9);
+      let dv = Infinity, nv = 0;
+      villages.forEach((o2, k) => { const dd = Math.hypot(x - o2.x, y - o2.y); if (dd < dv) { dv = dd; nv = k; } });
+      const store = dv <= 3.45 ? w.stores.findIndex((s) => Math.hypot(x - s.x, y - s.y) <= 0.9) : -1;
       if (store >= 0) { zone[i] = ZONE.mat; owner[i] = store; continue; }
       if (dv <= 3.45) { zone[i] = ZONE.square; continue; }
-      if (dv <= 3.75) { zone[i] = ZONE.rim; continue; }
+      if (dv <= 3.75) { zone[i] = ZONE.rim; near[i] = nv; continue; }
+      // A path leads from every beach to the village (with several villages: to the middle, and from there to each).
+      const wide = 0.5 + 0.22 * noise(px, py, 10, seed + 7) + rough;
       let onPath = false;
       for (const l of lands) {
         const ex = w.c.x + Math.cos(l.a) * (w.R - BEACH + 0.2), ey = w.c.y + Math.sin(l.a) * (w.R - BEACH + 0.2);
-        if (segDist(x, y, ex, ey, w.village.x, w.village.y) < 0.5 + 0.22 * noise(px, py, 10, seed + 7) + rough) { onPath = true; break; }
+        if (segDist(x, y, ex, ey, hub.x, hub.y) < wide) { onPath = true; break; }
       }
+      if (!onPath && many) onPath = villages.some((o2) => segDist(x, y, o2.x, o2.y, hub.x, hub.y) < wide);
       zone[i] = onPath ? ZONE.path : ZONE.grass;
     }
 
     const Z = (px, py) => (px < 0 || py < 0 || px >= N || py >= N ? ZONE.sea : zone[py * N + px]);
     const c = RGB, sea = Object.fromEntries(Object.entries(SEA).map(([k, v]) => [k, rgb(v)]));
     const sideRgb = (s) => (o.sides && o.sides[s] ? rgb(o.sides[s]) : c.w);
-    const storeRgb = (k) => (o.stores && o.stores[k] ? rgb(o.stores[k]) : c.o);
+    const storeRgb = (k) => (o.stores && o.stores[k % 5] ? rgb(o.stores[k % 5]) : c.o);
+    const kerbRgb = (v) => (many && o.villages && o.villages[v] ? rgb(o.villages[v]) : null);
     for (let py = 0; py < N; py++) for (let px = 0; px < N; px++) {
       const i = py * N + px, z = zone[i];
       const r1 = hash(px, py, seed), r2 = hash(px, py, seed + 1);
@@ -545,10 +558,11 @@ const TidePixels = (() => {
         const row = Math.floor(py / 8), joint = py % 8 === 0 || (px + (row % 2) * 6) % 12 === 0;
         col = joint ? c.s : r1 < 0.05 ? c.T : r1 < 0.12 ? c.S : c.t;
       } else if (z === ZONE.rim) {
-        const a = Math.atan2(y - w.village.y, x - w.village.x);
+        const vil = villages[near[i]], tint = kerbRgb(near[i]);
+        const a = Math.atan2(y - vil.y, x - vil.x);
         const slab = Math.floor(((a + Math.PI) * 3.6 * UNIT) / 9);
         const jointA = Math.floor(((a + Math.PI) * 3.6 * UNIT + 1) / 9) !== slab;
-        col = jointA ? c.e : slab % 2 ? c.h : c.l;
+        col = jointA ? c.e : tint ? (slab % 2 ? tint : shade(tint, -0.28)) : slab % 2 ? c.h : c.l;
         if (Z(px, py + 1) === ZONE.grass || Z(px, py + 1) === ZONE.path) col = c.e;
       } else if (z === ZONE.mat) {
         const s = w.stores[owner[i]];
@@ -598,7 +612,7 @@ const TidePixels = (() => {
     const decor = [];
     const free = (x, y, room) => !w.huts.some((h) => Math.hypot(x - h.x, y - h.y) < h.r + room)
       && !(w.shore || []).some((q) => Math.hypot(x - q.x, y - q.y) < 2 + room) // where a wreck may come ashore
-      && Math.hypot(x - w.village.x, y - w.village.y) > 3.75 + room
+      && villages.every((o2) => Math.hypot(x - o2.x, y - o2.y) > 3.75 + room)
       && !decor.some((q) => Math.hypot(x - q.x, y - q.y) < room + 0.6);
     const zoneAt = (x, y) => Z(Math.floor(x * UNIT), Math.floor(y * UNIT));
     // palms along the shore, but not on a beach

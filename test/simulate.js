@@ -71,17 +71,23 @@ function checkInvariants(state) {
   } else {
     assert(!state.duel && E.viewFor(state, 0).duel === null, 'a raid is left open outside its step');
   }
-  // A live raid: the whole table is in it, everyone on their own side, and the stakes fit the raided player's hand.
+  // A live raid: the whole table is in it, everyone on their own side; whoever has built on the fogged tile has a
+  // village in it, and the stakes fit what each of them holds.
   if (state.phase === 'play' && state.turn.step === 'skirmish') {
     const k = state.skirmish;
     const all = k ? k.sides.flat() : [];
     assert(k && all.length === state.players.length && new Set(all).size === all.length && E.actors(state).length === all.length, 'a live raid does not have the whole table in it');
-    assert(k.sides[k.lead].includes(k.leader) && k.sides[k.guard].includes(k.victim) && k.lead !== k.guard && k.cap >= 1 && k.cap <= E.handSize(state.players[k.victim].hand), 'a live raid is set up wrongly');
+    const hosts = k.hosts || [];
+    const built = [...new Set(state.board.hexes[state.fog].verts.map((v) => state.buildings[v]).filter(Boolean).map((b) => b.owner))].sort((a, b) => a - b);
+    assert(k.sides[k.lead].includes(k.leader) && check.deepEqual(hosts.map((o) => o.pi), built) === undefined
+      && hosts.every((o) => o.cap >= 0 && o.cap <= Math.min(2, E.handSize(state.players[o.pi].hand)))
+      && hosts.some((o) => o.cap >= 1 && !E.allied(state, o.pi, k.leader)), 'a live raid is set up wrongly');
     assert(k.sides.every((x, a) => k.sides.every((y, b) => x.every((i) => y.every((j) => E.allied(state, i, j) === (a === b))))), 'a live raid has somebody on the wrong side');
     assert(Object.values(E.skirmishSetup(state).heroes).every(arena.isHero) && Object.keys(E.skirmishSetup(state).heroes).length === all.length, 'somebody has no character in a live raid');
     for (let i = -1; i < state.players.length; i++) {
       const seen = E.viewFor(state, i).skirmish;
-      assert(seen.role === (i < 0 ? null : E.allied(state, i, k.victim) ? 'guard' : 'raid') && seen.you === (i < 0 ? -1 : k.sides.findIndex((x) => x.includes(i))), 'a live raid view puts a player on the wrong side');
+      assert(seen.role === (i < 0 ? null : hosts.some((o) => E.allied(state, i, o.pi)) ? 'guard' : 'raid') && seen.you === (i < 0 ? -1 : k.sides.findIndex((x) => x.includes(i))), 'a live raid view puts a player on the wrong side');
+      check.deepEqual(seen.hosts, hosts.map((o) => ({ pi: o.pi, side: k.sides.findIndex((x) => x.includes(o.pi)), cap: o.cap })));
     }
   } else {
     assert(!state.skirmish && E.viewFor(state, 0).skirmish === null, 'a live raid is left open outside its step');
@@ -106,25 +112,27 @@ function checkInvariants(state) {
 
 // A live raid has no move in the rules: whoever runs the game fights it out and
 // reports the loot. Here the figures steer themselves. Returns whether one was fought.
-let liveRaids = 0, liveLoot = 0;
+let liveRaids = 0, liveLoot = 0, liveShared = 0; // (shared: raids with more than one village on the island)
 let trainings = 0; // things the bots' characters learned in the whole games
 function fightOut(state, rng) {
   if (state.phase !== 'play' || state.turn.step !== 'skirmish') return false;
   checkInvariants(state);
   const before = state.players.map((p) => E.handSize(p.hand));
-  const victim = state.skirmish.victim;
   const setup = E.skirmishSetup(state);
   const sim = arena.play(setup, rng);
   const how = arena.outcome(sim);
-  assert(sim.over && sim.loot.length <= setup.cap && how.haul.length <= setup.wreck.length && setup.time === E.raidTime(state) && sim.t <= setup.time + 0.1, 'a live raid carried off more than it may, or ran over its time');
+  const from = (pi) => how.loot.filter((l) => l.from === pi).length; // how many cards went out of a player's village
+  assert(sim.over && how.loot.every((l) => setup.villages.some((v) => v.pi === l.from)) && setup.villages.every((v) => from(v.pi) <= v.cap)
+    && how.haul.length <= setup.wreck.length && setup.time === E.raidTime(state) && sim.t <= setup.time + 0.1, 'a live raid carried off more than it may, or ran over its time');
   assert(E.settleSkirmish(state, how.loot, how.haul) === true && state.turn.step !== 'skirmish' && state.skirmish === null, 'a live raid was not settled');
   assert(state.lastSkirmish.taken === sim.loot.length && state.lastSkirmish.haul.length === how.haul.length, 'the loot of a live raid was not handed over');
   state.players.forEach((p, i) => {
     const got = sim.loot.filter((l) => l.pi === i).length, sea = how.haul.filter((l) => l.pi === i).length;
-    assert(E.handSize(p.hand) === before[i] + sea + (i === victim ? -sim.loot.length : got), 'the cards of a live raid went to the wrong player');
-    assert(!got || !E.allied(state, i, victim), 'a defender carried off a card');
+    assert(E.handSize(p.hand) === before[i] + sea + got - from(i), 'the cards of a live raid went to the wrong player');
   });
+  assert(how.loot.every((l) => !E.allied(state, l.pi, l.from)), 'somebody carried off a card of their own side');
   liveRaids++;
+  if (setup.villages.length > 1) liveShared++;
   liveLoot += sim.loot.length;
   return true;
 }
@@ -800,7 +808,7 @@ function liveScenario() {
   // (with it: what the sea will bring, one card for each wreck)
   const adrift = s.skirmish.wreck;
   assert(Array.isArray(adrift) && adrift.length === arena.WRECKS.reduce((n, x) => n + x.cards, 0) && adrift.every((r) => E.rulesFor(s).resources.includes(r)), 'a live raid knows what its wrecks hold');
-  check.deepEqual(s.skirmish, { id: 1, leader: A, victim: B, cap: 1, sides: [[0], [1], [2]], lead: A, guard: B, wreck: adrift });
+  check.deepEqual(s.skirmish, { id: 1, leader: A, sides: [[0], [1], [2]], lead: A, hosts: [{ pi: B, cap: 1 }], wreck: adrift });
   check.deepEqual(E.actors(s), [0, 1, 2]);
   check.equal(s.log.slice(-1)[0].text, "Ann raids Ben's stores. The whole table lands on the island.");
   check.equal(E.handSize(s.players[B].hand), 3); // nothing is taken before the raid is fought
@@ -822,8 +830,9 @@ function liveScenario() {
   check.deepEqual(E.createGame([{ id: 'a', name: 'Ann', hero: 'warden' }, { id: 'b', name: 'Ben', hero: 'smuggler' }, { id: 'c', name: 'Cy', hero: 'runner' }], {}, mulberry32(3))
     .players.map((p) => p.name + ' ' + p.hero).sort(), ['Ann knight', 'Ben thief', 'Cy ranger']);
   // what the fight is about, as the arena wants it: the game steers for the bots
-  check.deepEqual(E.skirmishSetup(s), { id: 1, sides: [[0], [1], [2]], lead: A, guard: B, cap: 1, heroes: { 0: 'knight', 1: 'wizard', 2: 'druid' },
-    hand: { timber: 2, stone: 0, reed: 0, fish: 1, pearl: 0 }, resources: ['timber', 'stone', 'reed', 'fish', 'pearl'], auto: [0, 1, 2], time: 60, wreck: adrift, trained: { 0: [], 1: [], 2: [] } });
+  check.deepEqual(E.skirmishSetup(s), { id: 1, sides: [[0], [1], [2]], lead: A, heroes: { 0: 'knight', 1: 'wizard', 2: 'druid' },
+    villages: [{ pi: B, cap: 1, hand: { timber: 2, stone: 0, reed: 0, fish: 1, pearl: 0 } }], resources: ['timber', 'stone', 'reed', 'fish', 'pearl'], auto: [0, 1, 2], time: 60, wreck: adrift, trained: { 0: [], 1: [], 2: [] } });
+  assert(E.skirmishSetup(s).villages[0].hand !== s.players[B].hand, 'the fight gets its own copy of the cards');
   assert(E.skirmishSetup(s).wreck !== adrift, 'the fight gets its own list of what the sea brings');
   // how long it is fought for is the table's choice; a game from before there was one keeps its half minute
   check.deepEqual([30, 45, 60, 90, 20, '45', undefined].map((raidTime) => E.normalizeOptions({ raidTime }).raidTime), [30, 45, 60, 90, 60, 60, 60]);
@@ -849,8 +858,8 @@ function liveScenario() {
   check.equal(t.said(C), 'Ann raids Ben. You take 1 fish.');
   check.equal(t.said(-1), 'Ann raids Ben. Cy takes 1 card.');
   const seen = (i) => E.viewFor(s, i).lastSkirmish;
-  for (const i of [A, B, C]) check.deepEqual(seen(i).loot, [{ pi: C, res: 'fish' }]); // everybody was there and saw it
-  check.deepEqual(seen(-1).loot, [{ pi: C, res: null }]);
+  for (const i of [A, B, C]) check.deepEqual(seen(i).loot, [{ pi: C, res: 'fish', from: B }]); // everybody was there and saw it
+  check.deepEqual(seen(-1).loot, [{ pi: C, res: null, from: B }]);
   assert(seen(-1).taken === 1 && seen(A).taken === 1 && seen(A).role === 'raid' && seen(B).role === 'guard' && seen(-1).role === null, 'the outcome says how many cards went and what you were there for');
   assert(!/fish/.test(JSON.stringify(seen(-1))) && !/1 fish/.test(JSON.stringify(E.viewFor(s, -1).log.slice(-1))), 'which card went is shown to somebody who only watches');
   assert(E.settleSkirmish(s, [{ pi: A, res: 'timber' }]) === false && s.players[B].hand.timber === 2, 'a raid is settled once');
@@ -916,7 +925,7 @@ function liveScenario() {
   t.put(B, t.corner, 'keep');
   t.set(A, {}); t.set(C, {}); t.set(B, { pearl: 1, fish: 2 });
   t.raid(A);
-  check.equal(s.skirmish.cap, 2);
+  check.deepEqual(s.skirmish.hosts, [{ pi: B, cap: 2 }]);
   checkInvariants(s);
   E.settleSkirmish(s, [{ pi: A, res: 'fish' }, { pi: C, res: 'fish' }, { pi: A, res: 'pearl' }]);
   assert(s.players[A].hand.fish === 1 && s.players[C].hand.fish === 1 && s.players[B].hand.pearl === 1 && s.players[B].hand.fish === 0, 'a keep loses 2 cards at most');
@@ -931,7 +940,7 @@ function liveScenario() {
   check.equal(t.said(-1), 'Ann raids Ben and takes 2 cards.');
   t.set(A, {}); t.set(B, { pearl: 1 });
   t.raid(A);
-  check.equal(s.skirmish.cap, 1);
+  check.deepEqual(s.skirmish.hosts, [{ pi: B, cap: 1 }]); // (a keep, but only one card in hand)
   E.settleSkirmish(s, []);
   t.set(B, {});
   t.raid(A);
@@ -955,29 +964,93 @@ function liveScenario() {
   t.raid(A);
   s.skirmish = { id: s.skirmish.id, leader: A, victim: B, cap: 1, raiders: [A], guards: [B] };
   check.deepEqual(E.actors(s), [A, B]);
-  check.deepEqual([E.skirmishSetup(s).sides, E.skirmishSetup(s).lead, E.skirmishSetup(s).guard], [[[A], [B]], 0, 1]);
+  check.deepEqual([E.skirmishSetup(s).sides, E.skirmishSetup(s).lead, E.skirmishSetup(s).villages.map((v) => [v.pi, v.cap])], [[[A], [B]], 0, [[B, 1]]]);
   assert(open(C).role === null && open(C).you === -1 && open(A).you === 0 && open(B).role === 'guard', 'in a raid from an older save the others watch');
   E.settleSkirmish(s, [{ pi: C, res: 'pearl' }, { pi: A, res: 'pearl' }]);
   assert(s.players[A].hand.pearl === 1 && s.players[C].hand.pearl === 0, 'and only who was in it takes a card');
   check.equal(t.said(A), 'You raid Ben and take 1 pearl.');
   check.equal(t.said(C), 'Ann raids Ben and takes 1 card.'); // which card, is for those who were in the fight
   s.lastSkirmish = { id: 3, turn: 1, leader: A, victim: B, cap: 1, raiders: [A], guards: [B], cards: ['pearl'], taken: 1 };
-  check.deepEqual(seen(A).loot, [{ pi: A, res: 'pearl' }]);
-  check.deepEqual(seen(C).loot, [{ pi: A, res: null }]);
+  check.deepEqual(seen(A).loot, [{ pi: A, res: 'pearl', from: B }]);
+  check.deepEqual(seen(C).loot, [{ pi: A, res: null, from: B }]);
+  // and one from before several villages could be on the island is a raid on its one victim
+  s.lastSkirmish = { id: 3, turn: 1, leader: A, victim: B, cap: 2, sides: [[A], [B], [C]], lead: 0, guard: 1, loot: [{ pi: C, res: 'fish' }], taken: 1, haul: [] };
+  check.deepEqual([seen(C).hosts, seen(C).loot, seen(B).role, seen(C).role], [[{ pi: B, side: 1, cap: 2 }], [{ pi: C, res: 'fish', from: B }], 'guard', 'raid']);
+  t.set(A, {}); t.set(C, {}); t.set(B, { pearl: 2 });
+  t.raid(A);
+  s.skirmish = { id: s.skirmish.id, leader: A, victim: B, cap: 2, sides: [[A], [B], [C]], lead: 0, guard: 1, wreck: [] };
+  check.deepEqual(E.skirmishSetup(s).villages, [{ pi: B, cap: 2, hand: { timber: 0, stone: 0, reed: 0, fish: 0, pearl: 2 } }]);
+  E.settleSkirmish(s, [{ pi: C, res: 'pearl' }, { pi: A, res: 'pearl' }, { pi: A, res: 'pearl' }]);
+  assert(s.players[C].hand.pearl === 1 && s.players[A].hand.pearl === 1 && s.players[B].hand.pearl === 0, 'a raid saved in the older form is settled as it was set up');
 
-  // ---- two players on the tile: the raider chooses, and is told what each raid could take
+  // ---- two players on the tile: both have a village in the raid, and nobody is chosen
   t.put(C, t.far, 'hut');
   t.set(A, {}); t.set(B, { fish: 2 }); t.set(C, { stone: 2 });
   t.raid(A);
-  assert(s.turn.step === 'raid' && s.skirmish === null, 'with two players on the tile the raider chooses');
-  check.deepEqual(E.viewFor(s, A).raidCaps, { [B]: 2, [C]: 1 });
-  E.applyAction(s, A, { type: 'raid', target: C }, t.rng);
-  assert(s.turn.step === 'skirmish' && s.skirmish.victim === C && s.skirmish.cap === 1 && s.turn.raidTargets.length === 0, 'choosing starts the raid');
-  check.deepEqual([s.skirmish.lead, s.skirmish.guard], [A, C]);
-  assert(open(B).role === 'raid' && open(C).role === 'guard', 'the player who was not chosen raids too');
+  assert(s.turn.step === 'skirmish' && s.turn.raidTargets.length === 0 && E.viewFor(s, A).raidCaps === null, 'with two players on the tile both are raided at once');
+  check.deepEqual(s.skirmish.hosts, [{ pi: B, cap: 2 }, { pi: C, cap: 1 }]); // Ben has a keep there, Cy a hut
+  check.equal(s.log.slice(-1)[0].text, 'Ann raids the stores of Ben and Cy. The whole table lands on the island.');
+  check.deepEqual(E.skirmishSetup(s).villages, [
+    { pi: B, cap: 2, hand: { timber: 0, stone: 0, reed: 0, fish: 2, pearl: 0 } }, { pi: C, cap: 1, hand: { timber: 0, stone: 2, reed: 0, fish: 0, pearl: 0 } }]);
+  assert(open(A).role === 'raid' && open(B).role === 'guard' && open(C).role === 'guard' && open(-1).role === null, 'whoever has a village on the island guards it');
+  check.deepEqual(open(-1).hosts, [{ pi: B, side: B, cap: 2 }, { pi: C, side: C, cap: 1 }]);
   checkInvariants(s);
-  E.settleSkirmish(s, [{ pi: B, res: 'stone' }]);
-  assert(s.players[B].hand.stone === 1 && s.players[C].hand.stone === 1 && s.players[B].hand.fish === 2 && E.handSize(s.players[A].hand) === 0, 'only the chosen player is raided');
+  // Ann takes from Ben, Ben from Cy and Cy from Ben: a card comes out of the village it was taken from, and no village loses more than it may
+  E.settleSkirmish(s, [
+    { pi: A, res: 'fish', from: B }, { pi: B, res: 'stone', from: C }, { pi: C, res: 'fish', from: B },
+    { pi: A, res: 'stone', from: B },  // a third card out of Ben's keep (he has a stone by now)
+    { pi: A, res: 'stone', from: C },  // a second out of Cy's hut
+    { pi: A, res: 'stone' }, { pi: A, res: 'stone', from: A }, { pi: A, res: 'stone', from: 7 }, { pi: A, res: 'stone', from: String(C) }, // out of nobody's village
+  ]);
+  check.deepEqual([s.players[A].hand, s.players[B].hand, s.players[C].hand].map((h) => Object.entries(h).filter(([, n]) => n).map(([r, n]) => r + n).join()), ['fish1', 'stone1', 'stone1,fish1']);
+  check.equal(t.said(A), 'You take 1 fish from Ben. Ben takes 1 stone from Cy. Cy takes 1 fish from Ben.');
+  check.equal(t.said(B), 'Ann takes 1 fish from you. You take 1 stone from Cy. Cy takes 1 fish from you.');
+  check.equal(t.said(-1), 'Ann takes 1 card from Ben. Ben takes 1 card from Cy. Cy takes 1 card from Ben.');
+  check.deepEqual(seen(C).loot, [{ pi: A, res: 'fish', from: B }, { pi: B, res: 'stone', from: C }, { pi: C, res: 'fish', from: B }]);
+  check.deepEqual([seen(-1).loot[1], seen(-1).taken, seen(B).role], [{ pi: B, res: null, from: C }, 3, 'guard']);
+  checkInvariants(s);
+  // nobody carries off a card of their own village, and a village that is not touched is said to be safe
+  t.set(A, {}); t.set(B, { fish: 2 }); t.set(C, { stone: 2 });
+  t.raid(A);
+  E.settleSkirmish(s, [{ pi: B, res: 'fish', from: B }, { pi: C, res: 'stone', from: C }, { pi: A, res: 'fish', from: C }, { pi: A, res: 'stone', from: C }]);
+  assert(s.players[A].hand.stone === 1 && E.handSize(s.players[A].hand) === 1 && s.players[B].hand.fish === 2 && s.players[C].hand.stone === 1, 'a card of their own is nobody\'s loot, and a village loses only what it holds');
+  check.equal(t.said(A), 'You take 1 stone from Cy. Ben loses nothing.');
+  check.equal(t.said(B), 'Ann takes 1 stone from Cy. You lose nothing.');
+  check.equal(t.said(-1), 'Ann takes 1 card from Cy. Ben loses nothing.');
+  t.set(A, {}); t.set(B, { fish: 2 }); t.set(C, { stone: 2 });
+  t.raid(A);
+  E.settleSkirmish(s, []);
+  check.equal(t.said(B), 'The raid on you and Cy is beaten back. Nothing is taken.');
+  check.equal(t.said(-1), 'The raid on Ben and Cy is beaten back. Nothing is taken.');
+  // one of the two has no cards: their village is there, with nothing in it
+  t.set(A, {}); t.set(B, {}); t.set(C, { stone: 2 });
+  t.raid(A);
+  check.deepEqual(s.skirmish.hosts, [{ pi: B, cap: 0 }, { pi: C, cap: 1 }]);
+  checkInvariants(s);
+  E.settleSkirmish(s, [{ pi: B, res: 'stone', from: C }, { pi: A, res: 'stone', from: C }]);
+  check.equal(t.said(-1), 'Ben takes 1 card from Cy.');
+  // whoever moves the fog onto a tile they have built on themselves has a village in the raid too, and can lose a card
+  t.put(A, s.board.hexes[s.fog].verts.find((v) => !s.buildings[v] && [t.corner, t.far].every((u) => !s.board.vertices[u].adj.includes(v))), 'hut');
+  t.set(A, { timber: 1 }); t.set(B, { fish: 2 }); t.set(C, {});
+  t.raid(A);
+  check.deepEqual(s.skirmish.hosts, [{ pi: A, cap: 1 }, { pi: B, cap: 2 }, { pi: C, cap: 0 }]);
+  check.equal(s.log.slice(-1)[0].text, 'Ann raids the stores of Ben and Cy. Their own village is on the island too. The whole table lands on the island.');
+  assert([A, B, C].every((i) => open(i).role === 'guard'), 'everybody has a village in this raid');
+  checkInvariants(s);
+  E.settleSkirmish(s, [{ pi: B, res: 'timber', from: A }, { pi: A, res: 'fish', from: B }, { pi: C, res: 'timber', from: A }]);
+  assert(s.players[B].hand.timber === 1 && s.players[A].hand.fish === 1 && s.players[A].hand.timber === 0 && s.players[B].hand.fish === 1 && E.handSize(s.players[C].hand) === 0, 'the fog mover lost a card of their own');
+  check.equal(t.said(A), 'Ben takes 1 timber from you. You take 1 fish from Ben.');
+  // but the fog starts no raid where only its mover (or nobody) has cards to lose
+  t.set(A, { timber: 3 }); t.set(B, {}); t.set(C, {});
+  t.raid(A);
+  assert(s.turn.step === 'main' && s.skirmish === null && s.players[A].hand.timber === 3, 'a raid needs somebody else with cards');
+  // a raid that was waiting for the raider to choose when the game was saved is on every village as well
+  t.set(A, {}); t.set(B, { fish: 1 }); t.set(C, { stone: 1 });
+  s.turn.step = 'raid'; s.turn.raidTargets = [B, C];
+  E.applyAction(s, A, { type: 'raid', target: C }, t.rng);
+  assert(s.turn.step === 'skirmish' && s.turn.raidTargets.length === 0, 'choosing starts the raid');
+  check.deepEqual(s.skirmish.hosts, [{ pi: A, cap: 0 }, { pi: B, cap: 1 }, { pi: C, cap: 1 }]);
+  E.settleSkirmish(s, []);
 
   // ---- a team game: the two teams fight, and a card belongs to the teammate who carried it
   t = raidTable(['Ann', 'Ben', 'Cy', 'Dee'], { mode: '2v2', raids: 'live' }, [0, 1, 1, 0]);
@@ -988,11 +1061,12 @@ function liveScenario() {
   t.raid(An);
   check.equal(s.skirmish.sides.length, 2);
   check.deepEqual(s.skirmish.sides[s.skirmish.lead], sorted([An, De]));
-  check.deepEqual(s.skirmish.sides[s.skirmish.guard], sorted([Be, Cy]));
+  check.deepEqual(s.skirmish.sides.find((x) => x.includes(Be)), sorted([Be, Cy]));
+  check.deepEqual(s.skirmish.hosts, [{ pi: Be, cap: 1 }]);
   check.deepEqual(sorted(E.actors(s)), [0, 1, 2, 3]);
   check.equal(s.log.slice(-1)[0].text, "Ann raids Ben's stores. The whole table lands on the island.");
   assert(E.viewFor(s, De).skirmish.role === 'raid' && E.viewFor(s, Cy).skirmish.role === 'guard' && E.viewFor(s, De).skirmish.you === s.skirmish.lead, 'teammates are on the same side');
-  check.deepEqual(E.skirmishSetup(s).hand, { timber: 1, stone: 0, reed: 0, fish: 1, pearl: 0 }); // only the raided player's cards are at stake
+  check.deepEqual(E.skirmishSetup(s).villages.map((v) => v.hand), [{ timber: 1, stone: 0, reed: 0, fish: 1, pearl: 0 }]); // only the raided player's cards are at stake
   checkInvariants(s);
   E.settleSkirmish(s, [{ pi: Cy, res: 'fish' }, { pi: An, res: 'pearl' }, { pi: De, res: 'timber' }, { pi: An, res: 'fish' }]);
   assert(s.players[De].hand.timber === 1 && E.handSize(s.players[De].hand) === 1 && E.handSize(s.players[An].hand) === 0, 'the card goes to the teammate who carried it');
@@ -1001,8 +1075,26 @@ function liveScenario() {
   check.equal(t.said(De), 'Ann raids Ben. You take 1 timber.');
   check.equal(t.said(Cy), 'Ann raids Ben. Dee takes 1 timber.');
   check.equal(t.said(-1), 'Ann raids Ben. Dee takes 1 card.');
-  check.deepEqual(E.viewFor(s, Cy).lastSkirmish.loot, [{ pi: De, res: 'timber' }]);
-  check.deepEqual(E.viewFor(s, -1).lastSkirmish.loot, [{ pi: De, res: null }]);
+  check.deepEqual(E.viewFor(s, Cy).lastSkirmish.loot, [{ pi: De, res: 'timber', from: Be }]);
+  check.deepEqual(E.viewFor(s, -1).lastSkirmish.loot, [{ pi: De, res: null, from: Be }]);
+  // the teammate has built on the tile too: two villages on one side, each with its own cards, and neither takes from the other
+  t.put(Cy, t.far, 'hut');
+  t.set(An, {}); t.set(De, {}); t.set(Be, { timber: 1 }); t.set(Cy, { pearl: 4 });
+  t.raid(An);
+  check.deepEqual(s.skirmish.hosts, sorted([Be, Cy]).map((pi) => ({ pi, cap: 1 })));
+  check.equal(s.log.slice(-1)[0].text, 'Ann raids the stores of ' + sorted([Be, Cy]).map((i) => s.players[i].name).join(' and ') + '. The whole table lands on the island.');
+  assert(E.viewFor(s, Cy).skirmish.role === 'guard' && E.viewFor(s, De).skirmish.role === 'raid', 'both teammates have a village to guard');
+  checkInvariants(s);
+  E.settleSkirmish(s, [{ pi: Cy, res: 'timber', from: Be }, { pi: An, res: 'timber', from: Be }, { pi: De, res: 'pearl', from: Cy }, { pi: An, res: 'pearl', from: Cy }]);
+  assert(s.players[An].hand.timber === 1 && s.players[De].hand.pearl === 1 && s.players[Cy].hand.pearl === 3 && E.handSize(s.players[An].hand) === 1, 'each village of a team loses its own card, and a teammate takes none');
+  // and when the fog mover's teammate has built there, that village is on the island with the others
+  t.put(De, s.board.hexes[s.fog].verts.find((v) => !s.buildings[v] && [t.corner, t.far].every((u) => !s.board.vertices[u].adj.includes(v))), 'hut');
+  t.set(An, {}); t.set(De, { reed: 1 }); t.set(Be, { timber: 1 }); t.set(Cy, {});
+  t.raid(An);
+  check.equal(s.log.slice(-1)[0].text, 'Ann raids the stores of ' + sorted([Be, Cy]).map((i) => s.players[i].name).join(' and ') + ". Their teammate's village is on the island too. The whole table lands on the island.");
+  assert([An, Be, Cy, De].every((i) => E.viewFor(s, i).skirmish.role === 'guard'), 'both teams have a village');
+  E.settleSkirmish(s, [{ pi: An, res: 'reed', from: De }, { pi: Cy, res: 'reed', from: De }]);
+  assert(s.players[Cy].hand.reed === 1 && s.players[De].hand.reed === 0 && s.players[An].hand.reed === 0, 'the fog mover\'s team can lose a card too');
 
   // ---- three teams: the third one raids for itself
   t = raidTable(['Ann', 'Ben', 'Cy', 'Dee', 'Eve', 'Fay'], { mode: '2v2v2', raids: 'live' }, [0, 1, 2, 0, 1, 2]);
@@ -1011,7 +1103,7 @@ function liveScenario() {
   t.raid(t.who('Ann'));
   check.equal(s.skirmish.sides.length, 3);
   check.deepEqual(sorted(s.skirmish.sides.flat()), [0, 1, 2, 3, 4, 5]);
-  check.deepEqual(s.skirmish.sides[s.skirmish.guard], sorted([t.who('Ben'), t.who('Eve')]));
+  check.deepEqual(s.skirmish.sides.find((x) => x.includes(t.who('Ben'))), sorted([t.who('Ben'), t.who('Eve')]));
   assert(E.viewFor(s, t.who('Cy')).skirmish.role === 'raid' && E.viewFor(s, t.who('Fay')).skirmish.role === 'raid' && E.viewFor(s, t.who('Eve')).skirmish.role === 'guard', 'a team that did not move the fog raids too');
   assert(E.viewFor(s, t.who('Cy')).skirmish.you !== s.skirmish.lead && E.viewFor(s, t.who('Cy')).skirmish.you === E.viewFor(s, t.who('Fay')).skirmish.you, 'as a side of its own');
   checkInvariants(s);
@@ -1060,7 +1152,7 @@ function arenaScenario() {
   const face = (f, x, y) => { f.dx = x; f.dy = y; };
   const happened = (sim, ...e) => sim.events.some((x) => e.every((v, k) => x[k] === v));
   const act = (sim, pi, what) => { arena.input(sim, pi, what); arena.step(sim, TICK, rng); };
-  const give = (sim, f, res) => { f.carry = res; sim.pool[res]--; };
+  const give = (sim, f, res, v = 0) => { f.carry = res; f.from = v; sim.villages[v].pool[res]--; }; // (a card out of the stores of village `v`)
   const clearOfHuts = (f) => f.w.huts.concat(f.w.walls).every((o) => dist(f, o) >= o.r + arena.BODY - 1e-6);
   // Open ground below the village: no store, hut or beach near. And a corner where a figure is out of the way.
   const ground = (sim) => ({ x: sim.w.village.x, y: sim.w.village.y + 4 });
@@ -1174,7 +1266,7 @@ function arenaScenario() {
   run(sim, 0.5);
   assert(near(dist(r, top), arena.LOADED * 0.5, 0.03), 'a raider with a card is slower');
   until(sim, () => sim.over);
-  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish' }], haul: [], why: 'full' });
+  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish', from: 1 }], haul: [], why: 'full' });
   assert(happened(sim, 'home', 0) && happened(sim, 'over', 'full') && arena.frame(sim, -1).ph === 2 && arena.frame(sim, -1).got === 1 && r.took === 1 && r.carry === null,
     'a card that reaches the raider\'s own beach is theirs, and with that the raid on a hut is over');
   const done = JSON.stringify(sim.figures);
@@ -1199,7 +1291,7 @@ function arenaScenario() {
     arena.step(sim, TICK, rng);
     check.equal(sim.loot.length, n);
   }
-  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish' }, { pi: 0, res: 'fish' }], haul: [], why: 'full' });
+  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish', from: 1 }, { pi: 0, res: 'fish', from: 1 }], haul: [], why: 'full' });
   check.equal(make({ cap: 2, hand: { fish: 1 } }).cap, 1); // never more than there is
 
   // ---- strikes
@@ -1257,7 +1349,7 @@ function arenaScenario() {
   act(sim, 1, { strike: true });
   assert(r.carry === null && sim.pool.fish === 1 && sim.cards.length === 1 && near(sim.cards[0].x, P.x) && near(sim.cards[0].y, P.y) && sim.cards[0].res === 'fish'
     && happened(sim, 'hit', 1, 0, 1), 'a raider who is hit drops the card where they stood');
-  check.deepEqual([arena.frame(sim, 0).c, arena.frame(sim, 1).c, arena.frame(sim, -1).c], [[[n2(P.x), n2(P.y), 4, 0]], [[n2(P.x), n2(P.y), 4, 0]], [[n2(P.x), n2(P.y), 9, 0]]]); // which card it is, is not for somebody watching (the last says whether the sea brought it)
+  check.deepEqual([arena.frame(sim, 0).c, arena.frame(sim, 1).c, arena.frame(sim, -1).c], [[[n2(P.x), n2(P.y), 4, 0, 1]], [[n2(P.x), n2(P.y), 4, 0, 1]], [[n2(P.x), n2(P.y), 9, 0, 1]]]); // which card it is, is not for somebody watching (the last two say whether the sea brought it, and otherwise out of which village it is, counted from 1)
   arena.input(sim, 1, { x: P.x + 0.3, y: P.y });
   run(sim, arena.LOOSE - 2 * TICK);
   assert(sim.cards.length === 1 && dist(g, sim.cards[0]) < arena.PICK, 'a card that was dropped lies for a moment before anybody can take it');
@@ -1305,11 +1397,11 @@ function arenaScenario() {
   assert(r.carry === 'fish' && !sim.cards.length && happened(sim, 'pick', 0) && sim.t - struck >= arena.LOOSE - 1e-9 && sim.t - struck < arena.LOOSE + 0.1, 'another raider who is by the card picks it up');
   arena.input(sim, 0, shore(sim, 0, w.R - 1));
   until(sim, () => sim.over);
-  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish' }], haul: [], why: 'full' }); // it is theirs now
+  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish', from: 1 }], haul: [], why: 'full' }); // it is theirs now
   sim = three({ cap: 2 });
   [r, g, c] = sim.figures;
   park(sim, g);
-  sim.cards.push({ x: Q.x, y: Q.y, res: 'fish', t: 1 });
+  sim.cards.push({ x: Q.x, y: Q.y, res: 'fish', t: 1, from: 0 });
   sim.pool.fish--;
   place(r, Q.x, Q.y); place(c, Q.x + 0.3, Q.y);
   r.stun = 0.5; c.root = 0.5;
@@ -1317,7 +1409,7 @@ function arenaScenario() {
   assert(sim.cards.length === 1, 'somebody who is down or in a net picks nothing up');
   run(sim, 0.2);
   assert(!sim.cards.length && r.carry === 'fish' && c.carry === null, 'the nearest raider picks a card up');
-  sim.cards.push({ x: r.x, y: r.y, res: 'fish', t: 1 });
+  sim.cards.push({ x: r.x, y: r.y, res: 'fish', t: 1, from: 0 });
   sim.pool.fish--;
   place(c, Q.x + 3, Q.y);
   run(sim, 0.3);
@@ -1335,7 +1427,7 @@ function arenaScenario() {
   give(sim, r2, 'fish');
   arena.input(sim, 2, shore(sim, 0, w.R - 1));
   until(sim, () => sim.over);
-  check.deepEqual(arena.outcome(sim).loot, [{ pi: 2, res: 'fish' }]); // the card is the teammate's who carried it home
+  check.deepEqual(arena.outcome(sim).loot, [{ pi: 2, res: 'fish', from: 1 }]); // the card is the teammate's who carried it home
 
   // ---- a beach is out of the fight
   sim = duel('barbarian', 'barbarian');
@@ -1434,7 +1526,7 @@ function arenaScenario() {
   until(sim, () => c.carry !== null);
   arena.input(sim, 2, shore(sim, 2, w.R - 1));
   until(sim, () => sim.over);
-  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 2, res: 'fish' }], haul: [], why: 'full' }); // one of the two it might have taken: there is nothing more to be had
+  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 2, res: 'fish', from: 1 }], haul: [], why: 'full' }); // one of the two it might have taken: there is nothing more to be had
   // a raid that has taken nothing by then is beaten back
   sim = make();
   sim.t = sim.shutAt - TICK / 2;
@@ -1444,7 +1536,7 @@ function arenaScenario() {
   // and so is one whose last card was put back
   sim = make();
   [r, g] = sim.figures;
-  sim.cards.push({ x: P.x, y: P.y, res: 'fish', t: 1 });
+  sim.cards.push({ x: P.x, y: P.y, res: 'fish', t: 1, from: 0 });
   sim.pool.fish--;
   park(sim, r);
   place(g, P.x + 2, P.y);
@@ -1530,7 +1622,7 @@ function arenaScenario() {
   until(sim, () => c.carry !== null);
   arena.input(sim, 2, shore(sim, 2, w.R - 1));
   until(sim, () => sim.over);
-  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish' }], haul: [{ pi: 2, res: 'pearl' }], why: 'full' });
+  check.deepEqual(arena.outcome(sim), { loot: [{ pi: 0, res: 'fish', from: 1 }], haul: [{ pi: 2, res: 'pearl' }], why: 'full' });
   // a wreck nobody goes to keeps the raid open until time is up
   sim = make({ time: 20, wreck: ['pearl'] });
   run(sim, 25);
@@ -1540,7 +1632,7 @@ function arenaScenario() {
   sim = three({ heroes: { 0: 'ranger', 1: 'ranger', 2: 'ranger' } }); // (nobody here hides by themselves)
   [r, g, c] = sim.figures;
   place(r, Q.x, Q.y); place(g, Q.x + arena.FOG.see - 0.5, Q.y); park(sim, c);
-  sim.cards.push({ x: c.x + 2, y: c.y, res: 'fish', t: 0 });
+  sim.cards.push({ x: c.x + 2, y: c.y, res: 'fish', t: 0, from: 0 });
   sim.pool.fish--;
   sim.t = sim.fogAt - 1.5 * TICK;
   arena.step(sim, TICK, rng);
@@ -1791,7 +1883,7 @@ function arenaScenario() {
   sim = duel('thief', 'ranger', { cap: 2 });
   [r, g] = sim.figures;
   park(sim, g);
-  sim.cards.push({ x: P.x, y: P.y, res: 'fish', t: 1 });
+  sim.cards.push({ x: P.x, y: P.y, res: 'fish', t: 1, from: 0 });
   sim.pool.fish--;
   place(r, P.x + arena.PICK * 2 - 0.1, P.y);
   arena.step(sim, TICK, rng);
@@ -1915,7 +2007,7 @@ function arenaScenario() {
     sim = duel('thief', 'ranger', { cap: 2, trained });
     [r, g] = sim.figures;
     park(sim, g);
-    sim.cards.push({ x: P.x, y: P.y, res: 'fish', t: 1 });
+    sim.cards.push({ x: P.x, y: P.y, res: 'fish', t: 1, from: 0 });
     sim.pool.fish--;
     place(r, P.x + arena.PICK * arena.MASTER.pick - 0.1, P.y);
     arena.step(sim, TICK, rng);
@@ -1939,7 +2031,7 @@ function arenaScenario() {
   act(sim, 0, { strike: true });
   assert(near(g.block, arena.BLOCK) && arena.reach(r) === arena.REACH && arena.grabTime(r) === arena.GRAB && arena.grabTime(g) === arena.GRAB, 'mastery changed something that is not the character\'s own trait');
   // everybody's picture says who has learned what
-  check.deepEqual(arena.frame(sim, 0).who, [[0, 0, arena.HERO_IDS.indexOf('ranger'), 4], [1, 1, arena.HERO_IDS.indexOf('knight'), 3]]);
+  check.deepEqual(arena.frame(sim, 0).who, [[0, 0, arena.HERO_IDS.indexOf('ranger'), 4, -1], [1, 1, arena.HERO_IDS.indexOf('knight'), 3, 0]]); // (the last: the village it lives in)
   check.deepEqual(arena.frame(sim, -1).who, arena.frame(sim, 1).who);
 
   // ---- what each screen is shown
@@ -1950,9 +2042,9 @@ function arenaScenario() {
   arena.step(sim, TICK, rng);
   const fr = arena.frame(sim, 0), fg = arena.frame(sim, 1), fw = arena.frame(sim, -1);
   assert(fr.f[0][3] === 4 && fg.f[0][3] === 4 && fw.f[0][3] === 9 && fw.f[1][3] === 0, 'which card is carried is for those in the fight to see');
-  check.deepEqual(fg.pool, [1, 0, 0, 1, 0]);
-  assert(!('pool' in JSON.parse(JSON.stringify(fr))) && !('pool' in JSON.parse(JSON.stringify(fw))), 'what is left in the stores is for the defenders alone');
-  check.deepEqual([fr.id, fr.cap, fr.got, fr.ph, fr.lead, fr.guard, fr.n, fr.who, fr.f[0].slice(0, 2)], [9, 2, 0, 1, 0, 1, arena.TIME * 1000, [[0, 0, arena.HERO_IDS.indexOf('wizard'), 0], [1, 1, arena.HERO_IDS.indexOf('ranger'), 0]], [n2(P.x), n2(P.y)]]);
+  check.deepEqual(fg.pools, [[1, 0, 0, 1, 0]]);
+  check.deepEqual([fr.pools, fw.pools, 'pool' in fg], [[0], [0], false]); // what is left in the stores is for the defenders alone
+  check.deepEqual([fr.id, fr.cap, fr.got, fr.ph, fr.lead, fr.guard, fr.n, fr.who, fr.f[0].slice(0, 2)], [9, 2, 0, 1, 0, 1, arena.TIME * 1000, [[0, 0, arena.HERO_IDS.indexOf('wizard'), 0, -1], [1, 1, arena.HERO_IDS.indexOf('ranger'), 0, 0]], [n2(P.x), n2(P.y)]]);
   assert(fr.t === Math.round(sim.t * 1000) && JSON.stringify(fr).length < 300, 'a picture of the island is small: ' + JSON.stringify(fr).length);
   const crowd = arena.create({ id: 1, sides: [[0], [1], [2], [3], [4], [5]], lead: 0, guard: 1, cap: 2, hand: { fish: 2 }, resources: R, ready: 0, auto: [0, 1, 2, 3, 4, 5] }, rng);
   let most = 0;
@@ -2046,7 +2138,7 @@ function arenaScenario() {
       const p = arena.create(setup, rng);
       const [me, b1, b2] = p.figures;
       assert(me.pi === 0 && me.guard === (role === 'guard') && me.hero === mine && !me.auto && b1.auto && b2.auto && p.t === -arena.READY && p.wrecks.length === arena.WRECKS.length, 'a practice raid does not start as a raid does');
-      assert(arena.frame(p, 0).who.length === 3 && (role === 'guard') === Array.isArray(arena.frame(p, 0).pool), 'the player of a practice raid is shown the wrong side of it');
+      assert(arena.frame(p, 0).who.length === 3 && (role === 'guard') === Array.isArray(arena.frame(p, 0).pools[0]), 'the player of a practice raid is shown the wrong side of it');
       arena.input(p, 0, { x: me.x, y: me.y });
       run(p, arena.READY + arena.IDLE + 1);
       assert(!me.auto && p.t > arena.IDLE, 'the game steers a figure its player is holding');
@@ -2058,6 +2150,19 @@ function arenaScenario() {
       assert(q.figures[0].auto && q.t <= q.time + 0.1 && how.loot.length <= 2 && how.loot.every((l) => l.pi !== q.figures.find((f) => f.guard).pi && [0, 1, 2].includes(l.pi))
         && how.haul.length <= 2 && how.haul.every((l) => [0, 1, 2].includes(l.pi)), 'a practice raid ends wrongly: ' + JSON.stringify(how));
     }
+  }
+  // and one with two villages: the player's and a neighbour's, and a third who comes from the beach
+  for (const hero of arena.HERO_IDS) {
+    const setup = arena.practice(hero, 'both', { resources: R, time: 45 }, rng);
+    check.deepEqual([setup.sides, setup.auto, setup.lead, setup.villages.map((v) => [v.pi, v.cap]), setup.time, setup.guard, setup.hand, setup.heroes[0]], [[[0], [1], [2]], [1, 2], 2, [[0, 2], [1, 2]], 45, undefined, undefined, hero]);
+    assert(arena.isPractice(setup.id) && setup.villages.every((v) => R.every((r) => v.hand[r] >= 1 && v.hand[r] <= 2)) && setup.villages[0].hand !== setup.villages[1].hand, 'the two villages of a practice raid are empty, or share their stores');
+    const p = arena.create(setup, rng);
+    const [me, b1, b2] = p.figures;
+    assert(me.home === 0 && b1.home === 1 && b2.home === -1 && arena.atHome(b2) && !me.auto && b1.auto && b2.auto && p.w.villages.length === 2 && p.cap === 4, 'a practice raid with two villages does not start as one');
+    check.deepEqual([arena.frame(p, 0).pools.map(Array.isArray), arena.frame(p, 0).vil.map((v) => v.slice(0, 3))], [[true, false], [[0, 0, 2], [1, 1, 2]]]);
+    while (!p.over) arena.step(p, 1 / 15, rng);
+    const how = arena.outcome(p);
+    assert(p.figures[0].auto && how.loot.every((l) => [0, 1].includes(l.from) && l.pi !== l.from) && [0, 1].every((v) => how.loot.filter((l) => l.from === v).length <= 2), 'a practice raid with two villages ends wrongly: ' + JSON.stringify(how));
   }
   assert(!arena.isPractice(1) && !arena.isPractice(0) && !arena.isPractice(999999) && !arena.isPractice('1000000') && !arena.isPractice(1e6 + 0.5), 'a real raid is taken for a practice raid');
   check.deepEqual(arena.practice('thief', 'raid', {}, rng).resources, []); // (without stores there is nothing to practise on, and nothing breaks)
@@ -2097,12 +2202,208 @@ checkStyle('tidewrights', ['timber', 'stone', 'reed', 'fish', 'pearl'], {
   walkway: { timber: 1, reed: 1 }, hut: { timber: 1, reed: 1, fish: 2 },
   keep: { stone: 2, pearl: 2, fish: 1 }, lore: { pearl: 1, stone: 1, reed: 1 },
 });
+// Scripted check of a fight with several villages on the island: where they
+// lie, who lives where, who may take a card from whom and where it goes, what
+// each screen is told, and how such fights come out when nobody steers.
+function villagesScenario() {
+  const R = ['timber', 'stone', 'reed', 'fish', 'pearl'];
+  const rng = mulberry32(78);
+  const TICK = 1 / 30;
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const sum = (o) => Object.values(o).reduce((a, b) => a + b, 0);
+  const near = (a, b, eps = 0.02) => Math.abs(a - b) <= eps;
+  const PLAIN = { 0: 'ranger', 1: 'ranger', 2: 'ranger', 3: 'ranger' }; // (nobody has a trait that changes how a card is taken)
+  const still = (sim) => { for (const f of sim.figures) arena.input(sim, f.pi, { x: f.x, y: f.y }); return sim; };
+  // Players 0 and 1 each have a village (a hut and a keep), player 2 moved the fog and has none.
+  const make = (over) => still(arena.create({ id: 11, sides: [[0], [1], [2]], lead: 2, heroes: PLAIN, resources: R, ready: 0,
+    villages: [{ pi: 0, cap: 1, hand: { timber: 2 } }, { pi: 1, cap: 2, hand: { fish: 3 } }], ...over }, rng));
+  const run = (sim, secs) => { for (let n = Math.round(secs / TICK); n > 0 && !sim.over; n--) arena.step(sim, TICK, rng); };
+  const until = (sim, cond) => { for (let n = 0; n < 2500 && !cond(); n++) arena.step(sim, TICK, rng); assert(cond(), 'something never happened in a fight with several villages'); };
+  const place = (f, x, y) => { f.x = f.tx = x; f.y = f.ty = y; };
+  const happened = (sim, ...e) => sim.events.some((x) => e.every((v, k) => x[k] === v));
+  const store = (sim, v, res) => sim.w.stores[v * 5 + R.indexOf(res)];
+
+  // ---- the island: the villages lie apart, each with its stores and huts, and all of it is well inside the shore
+  for (const [count, sides, lead, hosts] of [[2, 2, 0, [0, 1]], [3, 3, 2, [0, 1]], [3, 3, 0, [0, 1, 2]], [4, 4, 3, [0, 1, 2]], [6, 6, 5, [1, 3]], [4, 2, 0, [0, 1]], [4, 2, 0, [1, 1]], [6, 3, 0, [1, 1, 2]]]) {
+    const w = arena.plan(count, sides, lead, hosts), V = hosts.length;
+    const owned = new Set(hosts), beaches = w.lands.map((l, s) => (l ? s : -1)).filter((s) => s >= 0);
+    check.deepEqual([w.villages.length, w.villages.map((v) => v.side), w.stores.length, w.huts.length, w.village], [V, hosts, 5 * V, 4 * V, w.villages[0]]);
+    check.deepEqual(beaches, [...Array(sides).keys()].filter((s) => !owned.has(s))); // a beach for every side that has no village, and for no other
+    assert(beaches.every((s) => arena.beachAt(w, w.lands[s].x, w.lands[s].y) === s), 'a landing place is not on its own beach');
+    assert(w.villages.every((a, i) => w.villages.every((b, j) => i === j || dist(a, b) >= arena.RING.apart - 1e-9)), 'two villages lie too near each other');
+    assert(w.villages.every((v, i) => dist(v, w.c) + 3.75 < w.R - arena.BEACH - 1 && arena.beachAt(w, v.x, v.y) === -1
+      && w.stores.slice(i * 5, i * 5 + 5).every((s) => s.v === i && near(dist(s, v), 2.3, 1e-9))), 'a village lies on the shore, or its stores are not around it');
+    assert(w.huts.every((o) => w.villages[o.v] && near(dist(o, w.villages[o.v]), 4.9, 1e-9) && dist(o, w.c) + o.r < w.R - arena.BEACH
+      && w.stores.every((s) => dist(o, s) > o.r + arena.STORE + arena.BODY) && beaches.every((s) => dist(o, w.lands[s]) > o.r + 2)), 'a hut stands in a store, on a beach or on a landing place');
+    assert(w.huts.every((o, i) => w.huts.every((q, j) => i === j || dist(o, q) > o.r + q.r + 2 * arena.BODY + 0.2)), 'there is no way through between two huts');
+    // the way from every village to the middle, and so to every other, is open
+    assert(w.villages.every((v) => w.huts.every((o) => { const t = Math.max(0, Math.min(1, ((o.x - v.x) * (w.mid.x - v.x) + (o.y - v.y) * (w.mid.y - v.y)) / (dist(v, w.mid) ** 2)));
+      return Math.hypot(o.x - v.x - t * (w.mid.x - v.x), o.y - v.y - t * (w.mid.y - v.y)) > o.r + arena.BODY + 0.5; })), 'a hut stands in the way between two villages');
+    assert(w.R > arena.plan(count, sides, lead, hosts[0]).R + 2 && w.size === 2 * (w.R + arena.RIM), 'the island does not grow with the villages on it');
+    assert(w.shore.length >= 2 && w.shore.every((p) => arena.beachAt(w, p.x, p.y) === -1 && w.villages.every((v) => dist(p, v) > 5) && w.huts.every((o) => dist(o, p) > o.r + arena.STORE + arena.BODY))
+      && w.shore.every((p, i) => w.shore.every((q, j) => i === j || dist(p, q) > 4)), 'a wreck comes ashore in a village, in a hut, on a beach or on another wreck');
+    // whoever moved the fog and has no village lands as near to one village as to the next
+    if (!owned.has(lead)) { const d = w.villages.map((v) => dist(v, w.lands[lead])).sort((a, b) => a - b); assert(near(d[0], d[1], 1e-6), 'the fog mover lands nearer one village than the other'); }
+  }
+  check.deepEqual(arena.plan(3, 3, 0, [1]), arena.plan(3, 3, 0, 1)); // one village is the island it always was
+
+  // ---- who lives where
+  let sim = make();
+  let [a, b, c] = sim.figures;
+  let w = sim.w;
+  assert(a.home === 0 && b.home === 1 && c.home === -1 && near(dist(a, w.villages[0]), 0) && near(dist(b, w.villages[1]), 0) && arena.atHome(c) && !arena.atHome(a), 'whoever has a village starts in it, and anybody else on their beach');
+  check.deepEqual([sim.villages.map((v) => [v.pi, v.side, v.cap, v.got]), sim.cap, sim.villages.map((v) => sum(v.pool))], [[[0, 0, 1, 0], [1, 1, 2, 0]], 3, [2, 3]]);
+  check.deepEqual([arena.homePoint(a), arena.homePoint(b)], [{ x: w.villages[0].x, y: w.villages[0].y }, { x: w.villages[1].x, y: w.villages[1].y }]);
+  check.deepEqual(arena.planOf(arena.frame(sim, 0)), w); // a screen works out the same island
+  assert(sim.shutAt === Math.max(arena.STORES_FAR.least, sim.time * arena.STORES_FAR.share) && sim.shutAt > make({ villages: null, guard: 0, cap: 1, hand: { fish: 1 } }).shutAt, 'with further to go, the stores are open for longer');
+  // what the screens are told: the villages, who lives in which, and what is in the stores of your own alone
+  let fr = arena.frame(sim, 0);
+  check.deepEqual([fr.vil, fr.who.map((x) => x[4]), fr.cap, fr.got, fr.pools], [[[0, 0, 1, 0], [1, 1, 2, 0]], [0, 1, -1], 3, 0, [[2, 0, 0, 0, 0], 0]]);
+  check.deepEqual([arena.frame(sim, 1).pools, arena.frame(sim, 2).pools, arena.frame(sim, -1).pools], [[0, [0, 0, 0, 3, 0]], [0, 0], [0, 0]]);
+  // a teammate without a village lives in their teammate's; two teammates with a village each live in their own
+  let t2 = still(arena.create({ id: 12, sides: [[0, 2], [1, 3]], lead: 0, heroes: PLAIN, resources: R, ready: 0, villages: [{ pi: 0, cap: 1, hand: { timber: 1 } }, { pi: 1, cap: 1, hand: { fish: 1 } }, { pi: 3, cap: 1, hand: { reed: 1 } }] }, rng));
+  check.deepEqual(t2.figures.map((f) => [f.pi, f.home]), [[0, 0], [2, 0], [1, 1], [3, 2]]);
+  assert(t2.figures.every((f) => f.guard) && t2.w.lands.every((l) => l === null) && dist(t2.figures[0], t2.figures[1]) > 1 && dist(t2.figures[0], t2.w.villages[0]) < 1, 'teammates in one village stand side by side in it');
+  // a player named twice, or one who is not in the fight, has no village
+  check.deepEqual(arena.create({ id: 13, sides: [[0], [1]], lead: 0, heroes: PLAIN, resources: R, villages: [{ pi: 1, cap: 1, hand: { fish: 1 } }, { pi: 1, cap: 1, hand: { fish: 1 } }, { pi: 7, cap: 1, hand: { fish: 1 } }, null] }, rng).villages.map((v) => v.pi), [1]);
+
+  // ---- nobody takes from their own stores, anybody takes from the others', and a card goes home to the village
+  sim = make();
+  [a, b, c] = sim.figures;
+  w = sim.w;
+  place(a, store(sim, 0, 'timber').x, store(sim, 0, 'timber').y);
+  run(sim, arena.GRAB + 0.3);
+  assert(a.carry === null && a.store === -1 && a.grab === 0 && sim.villages[0].pool.timber === 2, 'somebody took a card out of their own store');
+  place(a, store(sim, 1, 'fish').x, store(sim, 1, 'fish').y);
+  place(b, w.villages[0].x + 6, w.villages[0].y); // (the owner is out)
+  until(sim, () => a.carry !== null);
+  assert(a.carry === 'fish' && a.from === 1 && !a.sea && sim.villages[1].pool.fish === 2 && sim.villages[0].pool.timber === 2 && happened(sim, 'grab', 0, 5 + 3), 'a neighbour takes a card out of the other village');
+  fr = arena.frame(sim, 1);
+  check.deepEqual([fr.f[0][3], fr.f[0][13], fr.pools[1]], [R.indexOf('fish') + 1, 2, [0, 0, 0, 2, 0]]); // (which card, and out of which village, counted from 1)
+  arena.input(sim, 0, w.villages[0]);
+  until(sim, () => a.carry === null);
+  check.deepEqual([arena.outcome(sim).loot, sim.villages.map((v) => v.got), a.took, dist(a, w.villages[0]) <= arena.DROP, happened(sim, 'home', 0, null, 0), sim.over],
+    [[{ pi: 0, res: 'fish', from: 1 }], [0, 1], 1, true, true, false]);
+  check.deepEqual([arena.frame(sim, 2).vil, arena.frame(sim, 2).got], [[[0, 0, 1, 0], [1, 1, 2, 1]], 1]);
+  // the one from the beach takes from either village, and brings it to the beach
+  place(c, store(sim, 0, 'timber').x, store(sim, 0, 'timber').y);
+  place(a, w.villages[1].x, w.villages[1].y + 6); // (and this owner is out too)
+  run(sim, arena.GRAB + 0.1);
+  assert(c.carry === 'timber' && c.from === 0 && sim.villages[0].pool.timber === 1, 'a raider from the beach takes from a village');
+  // while that card is out, the hut has no other to give; the keep still has
+  place(b, store(sim, 0, 'timber').x, store(sim, 0, 'timber').y);
+  run(sim, arena.GRAB + 0.3);
+  assert(b.carry === null && b.grab === 0 && sim.villages[0].pool.timber === 1, 'a village gave more cards than it may lose');
+  arena.input(sim, 2, arena.homePoint(c));
+  until(sim, () => c.carry === null);
+  check.deepEqual([arena.outcome(sim).loot, sim.villages.map((v) => v.got), sim.over], [[{ pi: 0, res: 'fish', from: 1 }, { pi: 2, res: 'timber', from: 0 }], [1, 1], false]);
+  assert(arena.atHome(c), 'the card of a raider from the beach is home on the beach');
+  // the hut has lost its card: nothing more comes out of it, though the stores are open; the keep has one more to lose
+  place(c, store(sim, 0, 'timber').x, store(sim, 0, 'timber').y);
+  run(sim, arena.GRAB + 0.3);
+  assert(c.carry === null && sim.villages[0].pool.timber === 1 && sim.t < sim.shutAt, 'a village that has lost what it may lose gave another card');
+  place(c, store(sim, 1, 'fish').x, store(sim, 1, 'fish').y);
+  place(b, w.villages[0].x, w.villages[0].y + 6);
+  run(sim, arena.GRAB + 0.1);
+  assert(c.carry === 'fish' && c.from === 1, 'the keep did not give its second card');
+  place(c, arena.homePoint(c).x, arena.homePoint(c).y);
+  arena.step(sim, TICK, rng);
+  check.deepEqual([sim.villages.map((v) => v.got), sim.loot.length, sim.over, sim.why], [[1, 2], 3, true, 'full']); // all that may go from every village has gone (and no wreck is to come): it is over
+  assert(arena.frame(sim, 0).got === 3 && arena.frame(sim, 0).cap === 3 && arena.frame(sim, 0).ph === 2, 'the screens are not told that all is gone');
+
+  // ---- a card on the ground: its owner puts it back, anybody else has it
+  sim = make();
+  [a, b, c] = sim.figures;
+  w = sim.w;
+  const spot = { x: w.mid.x, y: w.mid.y };
+  sim.villages[1].pool.fish--;
+  sim.cards.push({ x: spot.x, y: spot.y, res: 'fish', t: 1, from: 1 });
+  check.deepEqual([arena.frame(sim, 0).c, arena.frame(sim, -1).c[0][4]], [[[Math.round(spot.x * 100) / 100, Math.round(spot.y * 100) / 100, 4, 0, 2]], 2]);
+  place(b, spot.x + 0.2, spot.y);
+  arena.step(sim, TICK, rng);
+  assert(sim.villages[1].pool.fish === 3 && !sim.cards.length && !b.carry && happened(sim, 'back', 1), 'the owner of a card did not put it back in its store');
+  sim.villages[1].pool.fish--;
+  sim.cards.push({ x: spot.x, y: spot.y, res: 'fish', t: 1, from: 1 });
+  place(b, spot.x + 5, spot.y);
+  place(a, spot.x - 0.2, spot.y);
+  arena.step(sim, TICK, rng);
+  assert(a.carry === 'fish' && a.from === 1 && sim.villages[1].pool.fish === 2 && happened(sim, 'pick', 0), 'a neighbour who finds a card of the other village has it');
+  // a hit knocks it out of their hands, and it is still a card of the village it came from
+  place(b, a.x + 0.8, a.y);
+  b.dx = -1; b.dy = 0; b.cd = 0;
+  arena.input(sim, 1, { x: b.x, y: b.y, strike: true });
+  arena.step(sim, TICK, rng);
+  assert(a.carry === null && a.from === -1 && sim.cards.length === 1 && sim.cards[0].from === 1 && a.stun > 0, 'a card that is knocked out of somebody\'s hands has lost where it came from');
+  place(b, sim.cards[0].x, sim.cards[0].y);
+  until(sim, () => !sim.cards.length);
+  assert(sim.villages[1].pool.fish === 3 && !b.carry, 'and the owner, who stands on it, puts it back');
+
+  // ---- a card that is not home by the end is nobody's; one village beaten back and one not
+  sim = make({ time: 30 });
+  [a, b, c] = sim.figures;
+  sim.villages[1].pool.fish--; c.carry = 'fish'; c.from = 1;
+  place(c, arena.homePoint(c).x, arena.homePoint(c).y);
+  arena.step(sim, TICK, rng);
+  sim.villages[0].pool.timber--; b.carry = 'timber'; b.from = 0;
+  place(b, sim.w.mid.x, sim.w.mid.y);
+  arena.input(sim, 1, { x: b.x, y: b.y });
+  while (!sim.over) arena.step(sim, TICK, rng);
+  check.deepEqual([arena.outcome(sim).loot, arena.outcome(sim).why, sim.villages.map((v) => v.got)], [[{ pi: 2, res: 'fish', from: 1 }], 'time', [0, 1]]);
+  // with nothing in any village and nothing at sea, there is nothing to fight over
+  sim = make({ villages: [{ pi: 0, cap: 1, hand: {} }, { pi: 1, cap: 2, hand: {} }] });
+  arena.step(sim, TICK, rng);
+  assert(sim.over && sim.cap === 0 && sim.why === 'full', 'a raid on empty villages went on');
+
+  // ---- how it comes out when nobody steers: every village can be raided, none loses more than it may, and whoever has a village takes cards too
+  const fights = (sides, lead, villages, n) => {
+    const out = { lost: 0, may: 0, clean: 0, hosts: 0, others: 0, sea: 0, time: 0 };
+    const all = sides.flat(), owners = villages.map((v) => v.pi);
+    for (let i = 0; i < n; i++) {
+      const hand = () => { const h = Object.fromEntries(R.map((r) => [r, 0])); for (let k = 0; k < 6; k++) h[R[Math.floor(rng() * 5)]]++; return h; };
+      const setup = { id: i + 1, sides, lead, villages: villages.map((v) => ({ ...v, hand: hand() })), heroes: Object.fromEntries(all.map((p, k) => [p, arena.HERO_IDS[(k + i) % arena.HERO_IDS.length]])),
+        resources: R, auto: all, time: 60, wreck: ['fish', 'pearl'] };
+      const s = arena.play(setup, rng), how = arena.outcome(s);
+      assert(s.over && s.t <= 60.1, 'a fight with several villages ran over its time');
+      for (const v of villages) {
+        const gone = how.loot.filter((l) => l.from === v.pi);
+        assert(gone.length <= v.cap && gone.every((l) => setup.villages.find((x) => x.pi === v.pi).hand[l.res] > 0), 'a village lost more than it may, or a card it never had');
+        out.may += v.cap; out.lost += gone.length; if (!gone.length) out.clean++;
+      }
+      for (const l of how.loot) {
+        assert(owners.includes(l.from) && all.includes(l.pi) && sides.findIndex((x) => x.includes(l.pi)) !== sides.findIndex((x) => x.includes(l.from)), 'a card went to its own side, or came from nowhere');
+        if (owners.some((o) => sides.find((x) => x.includes(o)).includes(l.pi))) out.hosts++; else out.others++; // (by somebody who lives in a village, or by somebody from a beach)
+      }
+      out.sea += how.haul.length; out.time += s.t;
+    }
+    return { lost: out.lost / out.may, clean: out.clean / (n * villages.length), hosts: out.hosts / n, others: out.others / n, sea: out.sea / n, time: out.time / n };
+  };
+  const all = {
+    two: fights([[0], [1]], 0, [{ pi: 0, cap: 1 }, { pi: 1, cap: 1 }], 150),
+    three: fights([[0], [1], [2]], 0, [{ pi: 1, cap: 1 }, { pi: 2, cap: 2 }], 150),
+    mover: fights([[0], [1], [2]], 0, [{ pi: 0, cap: 1 }, { pi: 1, cap: 2 }], 150),
+    four: fights([[0], [1], [2], [3]], 0, [{ pi: 1, cap: 1 }, { pi: 2, cap: 1 }, { pi: 3, cap: 2 }], 120),
+    six: fights([[0], [1], [2], [3], [4], [5]], 0, [{ pi: 1, cap: 1 }, { pi: 2, cap: 2 }, { pi: 3, cap: 1 }], 80),
+    teams: fights([[0, 2], [1, 3]], 0, [{ pi: 0, cap: 1 }, { pi: 1, cap: 1 }], 120),
+    oneTeam: fights([[0, 2], [1, 3]], 0, [{ pi: 1, cap: 1 }, { pi: 3, cap: 2 }], 120),
+  };
+  const told = JSON.stringify(all, (k, v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v));
+  assert(Object.values(all).every((x) => x.lost > 0.1 && x.lost < 0.97 && x.clean > 0.02 && x.sea > 1.4 && x.time > 40), 'a raid on several villages is a walkover, or hopeless: ' + told);
+  assert([all.two, all.three, all.mover, all.four, all.teams].every((x) => x.hosts > 0.1) && [all.three, all.four, all.six, all.oneTeam].every((x) => x.others > 0.3) && all.two.others === 0 && all.oneTeam.hosts === 0,
+    'whoever has a village never goes raiding, or nobody else does: ' + told);
+  // the same dice give the same fight
+  const again = () => JSON.stringify(arena.play({ id: 1, sides: [[0], [1], [2]], lead: 2, villages: [{ pi: 0, cap: 1, hand: { fish: 2 } }, { pi: 1, cap: 2, hand: { reed: 3 } }], resources: R }, mulberry32(5)));
+  check.equal(again(), again());
+  console.log('Several villages: the island, who lives where, whose card goes where, and what each screen is told behave.');
+  console.log('  Of what may go, a raid on several villages carries off ' + Object.entries(all).map(([k, x]) => k + ' ' + Math.round(x.lost * 100) + '%').join(', ') + '.');
+}
+
 tradeScenario();
 teamScenario();
 trainingScenario();
 duelScenario();
 liveScenario();
 arenaScenario();
+villagesScenario();
 
 const games = Number(process.argv[2]) || 300;
 const stats = {};
@@ -2142,7 +2443,8 @@ for (let g = 0; g < teamGames; g++) {
 console.log(teamGames + ' team games played without a rule violation.');
 assert(duels > 0 && liveRaids > 0, 'no raid was ever fought');
 assert(trainings > 0, 'no bot ever trained its character');
-console.log('  ' + liveRaids + ' raids were fought live along the way and ' + duels + ' as duels. The bots\' characters learned ' + trainings + ' things.');
+assert(liveShared > 0, 'no live raid ever had more than one village in it');
+console.log('  ' + liveRaids + ' raids were fought live along the way (' + liveShared + ' of them with several villages on the island) and ' + duels + ' as duels. The bots\' characters learned ' + trainings + ' things.');
 for (const mode of Object.keys(teamStats)) {
   const a = teamStats[mode].sort((x, y) => x - y);
   console.log('  ' + mode + ', first team to 16: ' + Math.round(a.reduce((x, y) => x + y, 0) / a.length) + ' rounds on average (' + Math.round(a[0]) + '-' + Math.round(a[a.length - 1]) + ')');

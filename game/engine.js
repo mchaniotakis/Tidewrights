@@ -451,6 +451,35 @@ function raidCap(state, victim) {
   return keep ? 2 : 1;
 }
 
+// A live raid begins (see "live raids" below): everybody who has built on the
+// fogged tile has a village in it, whoever moved the fog included.
+function startSkirmish(state, thief, rng) {
+  state.duelSeq = (state.duelSeq || 0) + 1;
+  state.turn.raidTargets = [];
+  const sides = fightSides(state);
+  // What the sea will bring during the fight: cards from the bank, for whoever brings them home.
+  const resources = rulesFor(state).resources;
+  const wreck = Array.from({ length: WRECKS.reduce((n, x) => n + x.cards, 0) }, () => resources[Math.floor(rng() * resources.length)]);
+  const hosts = builtOnFog(state).map((pi) => ({ pi, cap: Math.min(raidCap(state, pi), handSize(state.players[pi].hand)) }));
+  state.skirmish = { id: state.duelSeq, leader: thief, sides, lead: sides.findIndex((s) => s.includes(thief)), hosts, wreck };
+  state.turn.step = 'skirmish';
+  const prey = hosts.filter((h) => !allied(state, thief, h.pi)).map((h) => nm(state, h.pi));
+  const own = hosts.some((h) => allied(state, thief, h.pi));
+  log(state, thief, nm(state, thief) + ' raids ' + (prey.length === 1 ? prey[0] + "'s stores." : 'the stores of ' + listOf(prey) + '.')
+    + (own ? ' ' + (hosts.some((h) => h.pi === thief) ? 'Their own village' : "Their teammate's village") + ' is on the island too.' : '')
+    + (state.players.length > 2 ? ' The whole table lands on the island.' : ''));
+}
+
+// Who has built on the fogged tile, in the order they sit.
+function builtOnFog(state) {
+  const who = new Set();
+  for (const v of state.board.hexes[state.fog].verts) { const b = state.buildings[v]; if (b) who.add(b.owner); }
+  return [...who].sort((a, b) => a - b);
+}
+
+// 'Ann', 'Ann and Ben', 'Ann, Ben and Cy'.
+const listOf = (names) => (names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]);
+
 function startRaid(state, thief, victim, rng) {
   const mode = raidMode(state);
   const held = handSize(state.players[victim].hand);
@@ -458,19 +487,9 @@ function startRaid(state, thief, victim, rng) {
     stealRandom(state, thief, victim, rng);
     return finishFog(state);
   }
+  if (mode === 'live') return startSkirmish(state, thief, rng);
   state.duelSeq = (state.duelSeq || 0) + 1;
   state.turn.raidTargets = [];
-  if (mode === 'live') {
-    const sides = fightSides(state);
-    const at = (pi) => sides.findIndex((s) => s.includes(pi));
-    // What the sea will bring during the fight: cards from the bank, for whoever brings them home.
-    const resources = rulesFor(state).resources;
-    const wreck = Array.from({ length: WRECKS.reduce((n, x) => n + x.cards, 0) }, () => resources[Math.floor(rng() * resources.length)]);
-    state.skirmish = { id: state.duelSeq, leader: thief, victim, cap: Math.min(raidCap(state, victim), held), sides, lead: at(thief), guard: at(victim), wreck };
-    state.turn.step = 'skirmish';
-    log(state, thief, nm(state, thief) + ' raids ' + nm(state, victim) + "'s stores." + (state.players.length > 2 ? ' The whole table lands on the island.' : ''));
-    return;
-  }
   const part = (pi) => ({ who: duelCrew(state, pi), picks: Array(DUEL_PICKS).fill(null), auto: Array(DUEL_PICKS).fill(false) });
   const d = { id: state.duelSeq, leader: thief, victim, cap: raidCap(state, victim), strike: part(thief), guard: part(victim) };
   state.duel = d;
@@ -549,11 +568,17 @@ function settleDuel(state, rng = Math.random) {
 // as the table chose) everybody at the table steers a character around the
 // raided player's island (public/arena.js has the fight itself). The raided
 // player defends the stores, with their teammate in a team game. Every other
-// side raids for itself: a card belongs to whoever carries it back to their
-// own beach. The rules in here only open the raid and take its result. As in
-// a duel, a hut on the fogged tile lets at most 1 card go and a keep at most
-// 2. During the fight the sea also brings cards from the bank, which are for
-// whoever brings them home, the defenders too (`wreck` lists them).
+// side raids for itself: a card belongs to whoever carries it home. The rules
+// in here only open the raid and take its result.
+//
+// Everybody who has built on the fogged tile has a village on the island
+// (`hosts`: the player, and how many cards may be carried off from it), whoever
+// moved the fog included, and the stores of a village hold what its owner has
+// in hand. Anybody may raid any village but their own side's. As in a duel, a
+// hut on the fogged tile lets at most 1 card go and a keep at most 2: that is
+// for each village, so nobody loses more than they would alone. During the
+// fight the sea also brings cards from the bank, which are for whoever brings
+// them home (`wreck` lists them).
 //
 // The game waits in the step 'skirmish' while the fight is on. There is no
 // clock in here and no action for it: the server runs the fight and calls
@@ -572,12 +597,20 @@ function fightSides(state) {
   return sides;
 }
 
-// A raid saved before the whole table took part has only its two sides in
-// it, and its loot all went to the raid leader.
+// A raid as it is kept now, whatever it was saved as. One from before several
+// villages has a `victim` and a `cap` in place of `hosts`; one from before the
+// whole table took part has only its two sides in it, and its loot all went
+// to the raid leader.
 function sidesOf(k) {
-  if (Array.isArray(k.sides)) return k;
-  const out = { ...k, sides: [k.raiders || [k.leader], k.guards || [k.victim]], lead: 0, guard: 1 };
-  if (Array.isArray(k.cards)) out.loot = k.cards.map((res) => ({ pi: k.leader, res }));
+  let out = k;
+  if (!Array.isArray(k.sides)) {
+    out = { ...k, sides: [k.raiders || [k.leader], k.guards || [k.victim]], lead: 0 };
+    if (Array.isArray(k.cards)) out.loot = k.cards.map((res) => ({ pi: k.leader, res }));
+  }
+  if (!Array.isArray(out.hosts)) {
+    out = { ...out, hosts: [{ pi: k.victim, cap: k.cap }] };
+    if (Array.isArray(out.loot)) out.loot = out.loot.map((l) => ({ ...l, from: k.victim }));
+  }
   return out;
 }
 
@@ -587,11 +620,12 @@ function skirmishSetup(state) {
   if (!k) return null;
   const all = k.sides.flat();
   return {
-    id: k.id, sides: k.sides.map((x) => x.slice()), lead: k.lead, guard: k.guard, cap: k.cap,
+    id: k.id, sides: k.sides.map((x) => x.slice()), lead: k.lead,
+    villages: k.hosts.map((o) => ({ pi: o.pi, cap: o.cap, hand: { ...state.players[o.pi].hand } })),
     time: raidTime(state), wreck: Array.isArray(k.wreck) ? k.wreck.slice() : [],
     heroes: Object.fromEntries(all.map((i) => [i, heroOf(state, i)])),
     trained: Object.fromEntries(all.map((i) => [i, trainedOf(state, i)])),
-    hand: { ...state.players[k.victim].hand }, resources: rulesFor(state).resources.slice(),
+    resources: rulesFor(state).resources.slice(),
     auto: all.filter((i) => state.players[i].bot),
   };
 }
@@ -599,59 +633,68 @@ function skirmishSetup(state) {
 // Tells the table how a live raid ended. Whoever was in it saw the cards;
 // anybody else is told how many went.
 function brawlLog(state, k, loot, haul) {
-  const L = k.leader, V = k.victim;
-  const tally = (list) => {
-    const per = new Map(); // who got what
+  const L = k.leader;
+  const tally = (list, key) => {
+    const per = new Map(); // who got what (and from whom)
     for (const l of list) {
-      if (!per.has(l.pi)) per.set(l.pi, emptyHand(rulesFor(state)));
-      per.get(l.pi)[l.res]++;
+      const id = key(l);
+      if (!per.has(id)) per.set(id, { pi: l.pi, from: l.from, cards: emptyHand(rulesFor(state)) });
+      per.get(id).cards[l.res]++;
     }
-    return per;
+    return [...per.values()];
   };
-  const per = tally(loot), sea = tally(haul);
+  const sea = tally(haul, (l) => l.pi);
   // The sentence as player `v` reads it (or anybody else, for -1), with the cards named or only counted.
   const line = (v, named) => {
     const who = (i) => (i === v ? 'you' : nm(state, i));
     const Who = (i) => (i === v ? 'You' : nm(state, i));
+    const cardsOf = (cards) => { const n = handSize(cards); return named ? fmtCards(cards) : n + (n > 1 ? ' cards' : ' card'); };
     // What the sea brought, and to whom.
-    const wreck = sea.size ? ' From the wrecks: ' + [...sea].map(([i, cards], n) => {
-      const c = handSize(cards);
-      return (n ? who(i) : Who(i)) + (i === v ? ' save ' : ' saves ') + (named ? fmtCards(cards) : c + (c > 1 ? ' cards' : ' card'));
-    }).join(' and ') + '.' : '';
-    if (!loot.length) return (V === v ? 'You beat' : nm(state, V) + ' beats') + ' back ' + (L === v ? 'your' : nm(state, L) + "'s") + ' raid. Nothing is taken.' + wreck;
-    const head = Who(L) + (L === v ? ' raid ' : ' raids ') + who(V);
-    const takes = [...per].map(([i, cards]) => {
-      const n = handSize(cards);
-      return { i, text: (i === v ? ' take ' : ' takes ') + (named ? fmtCards(cards) : n + (n > 1 ? ' cards' : ' card')) };
-    });
-    if (takes.length === 1 && takes[0].i === L) return head + ' and' + takes[0].text + '.' + wreck;
-    return head + '. ' + takes.map((t, n) => (n ? who(t.i) : Who(t.i)) + t.text).join(' and ') + '.' + wreck;
+    const wreck = sea.length ? ' From the wrecks: ' + sea.map((x, n) => (n ? who(x.pi) : Who(x.pi)) + (x.pi === v ? ' save ' : ' saves ') + cardsOf(x.cards)).join(' and ') + '.' : '';
+    if (k.hosts.length === 1) {
+      // One village: it was a raid on its owner.
+      const V = k.hosts[0].pi;
+      if (!loot.length) return (V === v ? 'You beat' : nm(state, V) + ' beats') + ' back ' + (L === v ? 'your' : nm(state, L) + "'s") + ' raid. Nothing is taken.' + wreck;
+      const head = Who(L) + (L === v ? ' raid ' : ' raids ') + who(V);
+      const takes = tally(loot, (l) => l.pi).map((x) => ({ i: x.pi, text: (x.pi === v ? ' take ' : ' takes ') + cardsOf(x.cards) }));
+      if (takes.length === 1 && takes[0].i === L) return head + ' and' + takes[0].text + '.' + wreck;
+      return head + '. ' + takes.map((t, n) => (n ? who(t.i) : Who(t.i)) + t.text).join(' and ') + '.' + wreck;
+    }
+    // Several: who took what from whom, and who lost nothing.
+    const held = k.hosts.filter((o) => o.cap > 0), kept = held.filter((o) => !loot.some((l) => l.from === o.pi)).map((o) => o.pi);
+    const names = (list, first) => listOf(list.map((i, n) => (n || !first ? who(i) : Who(i))));
+    if (!loot.length) return 'The raid on ' + names(held.map((o) => o.pi), false) + ' is beaten back. Nothing is taken.' + wreck;
+    return tally(loot, (l) => l.pi + '/' + l.from).map((x) => Who(x.pi) + (x.pi === v ? ' take ' : ' takes ') + cardsOf(x.cards) + ' from ' + who(x.from) + '.').join(' ')
+      + (kept.length ? ' ' + names(kept, true) + (kept.length > 1 || kept[0] === v ? ' lose' : ' loses') + ' nothing.' : '') + wreck;
   };
   const priv = {};
   for (const i of k.sides.flat()) priv[i] = line(i, true);
-  log(state, loot.length ? L : V, line(-1, false), priv);
+  log(state, loot.length || k.hosts.length > 1 ? L : k.hosts[0].pi, line(-1, false), priv);
 }
 
-// The fight is over: `loot` lists the cards that reached a beach, and who
-// carried each one ({ pi, res }). Only what the raided player really holds can
-// go, only to somebody who was raiding, and never more than the raid allows.
-// `haul` lists the cards out of the wrecks that somebody brought home: only
-// what the sea had in store for this raid, and only to somebody who was in it.
-// Returns whether there was a raid to settle.
+// The fight is over: `loot` lists the cards that were carried home, who
+// carried each one and out of whose village it came ({ pi, res, from }). Only
+// what the owner of that village really holds can go, only to somebody in the
+// fight who is not on their side, and never more than that village allows.
+// (With one village on the island, `from` may be left out.) `haul` lists the
+// cards out of the wrecks that somebody brought home: only what the sea had in
+// store for this raid, and only to somebody who was in it. Returns whether
+// there was a raid to settle.
 function settleSkirmish(state, loot, haul) {
   if (!state || state.phase !== 'play' || !state.turn || state.turn.step !== 'skirmish') return false;
   if (!state.skirmish) { finishFog(state); return true; } // a raid with nothing to fight over must never hold the game up
   const k = sidesOf(state.skirmish);
-  const owner = state.players[k.victim];
   const fighters = k.sides.flat();
   const took = [];
   for (const l of Array.isArray(loot) ? loot : []) {
-    if (took.length >= k.cap) break;
-    if (!l || !isInt(l.pi) || !fighters.includes(l.pi) || allied(state, l.pi, k.victim)) continue;
+    if (!l || !isInt(l.pi) || !fighters.includes(l.pi)) continue;
+    const host = l.from === undefined && k.hosts.length === 1 ? k.hosts[0] : k.hosts.find((o) => o.pi === l.from);
+    if (!host || allied(state, l.pi, host.pi) || took.filter((x) => x.from === host.pi).length >= host.cap) continue;
+    const owner = state.players[host.pi];
     if (!isRes(state, l.res) || owner.hand[l.res] <= 0) continue;
     owner.hand[l.res]--;
     state.players[l.pi].hand[l.res]++;
-    took.push({ pi: l.pi, res: l.res });
+    took.push({ pi: l.pi, res: l.res, from: host.pi });
   }
   const adrift = Array.isArray(k.wreck) ? k.wreck.slice() : [];
   const saved = [];
@@ -663,7 +706,7 @@ function settleSkirmish(state, loot, haul) {
     state.players[l.pi].hand[l.res]++;
     saved.push({ pi: l.pi, res: l.res });
   }
-  state.lastSkirmish = { id: k.id, turn: state.turn.number, leader: k.leader, victim: k.victim, cap: k.cap, sides: k.sides, lead: k.lead, guard: k.guard, loot: took, taken: took.length, haul: saved };
+  state.lastSkirmish = { id: k.id, turn: state.turn.number, leader: k.leader, sides: k.sides, lead: k.lead, hosts: k.hosts, loot: took, taken: took.length, haul: saved };
   state.skirmish = null;
   brawlLog(state, k, took, saved);
   finishFog(state);
@@ -805,7 +848,8 @@ const ACTIONS = {
       if (b && !allied(state, pi, b.owner) && !targets.includes(b.owner) && handSize(state.players[b.owner].hand) > 0) targets.push(b.owner);
     }
     if (targets.length === 0) return finishFog(state);
-    if (targets.length === 1) return startRaid(state, pi, targets[0], rng);
+    // A live raid is on every village on the tile at once: there is nobody to choose.
+    if (targets.length === 1 || raidMode(state) === 'live') return startRaid(state, pi, targets[0], rng);
     state.turn.raidTargets = targets;
     state.turn.step = 'raid';
   },
@@ -1112,20 +1156,25 @@ function lastDuelView(state, pi, seated) {
     hits: d.hits.map((h) => (involved ? h : { res: h.res, result: h.result })) };
 }
 
-// A live raid, being fought or just over: who is in it, on which side the
-// viewer stands (`you`, or -1) and what they are there for. Who carried off
-// how many cards is for all to see; which cards, for those who were in it.
+// A live raid, being fought or just over: who is in it, whose villages are
+// on the island (`hosts`: the player, their side, and how many cards may be
+// carried off), on which side the viewer stands (`you`, or -1) and what they
+// are there for: 'guard' when their side has a village, 'raid' when it has
+// none. Who carried off how many cards, and from whom, is for all to see;
+// which cards, for those who were in it.
 function skirmishView(state, pi, seated, raw) {
   if (!raw || (raw === state.skirmish && state.phase !== 'play')) return null;
   const k = sidesOf(raw);
-  const you = seated ? k.sides.findIndex((x) => x.includes(pi)) : -1;
+  const at = (i) => k.sides.findIndex((x) => x.includes(i));
+  const you = seated ? at(pi) : -1;
+  const hosts = k.hosts.map((o) => ({ pi: o.pi, side: at(o.pi), cap: o.cap }));
   const out = {
-    id: k.id, leader: k.leader, victim: k.victim, cap: k.cap, sides: k.sides, lead: k.lead, guard: k.guard,
-    you, role: you < 0 ? null : you === k.guard ? 'guard' : 'raid',
+    id: k.id, leader: k.leader, sides: k.sides, lead: k.lead, hosts,
+    you, role: you < 0 ? null : hosts.some((o) => o.side === you) ? 'guard' : 'raid',
   };
   if (k.loot) {
     const named = you >= 0 || state.phase === 'over';
-    const shown = (list) => list.map((l) => ({ pi: l.pi, res: named ? l.res : null }));
+    const shown = (list) => list.map((l) => ({ pi: l.pi, res: named ? l.res : null, ...(l.from === undefined ? {} : { from: l.from }) }));
     Object.assign(out, { turn: k.turn, taken: k.loot.length, loot: shown(k.loot), haul: shown(k.haul || []) });
   }
   return out;
